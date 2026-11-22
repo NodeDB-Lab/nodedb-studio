@@ -140,6 +140,7 @@ mod tests {
             config: true,
             credentials: true,
             explain_analyze: true,
+            streams: crate::state::caps::streams::StreamsCaps::all(),
         }
     }
 

@@ -628,7 +628,7 @@ mod tests {
         ));
         assert!(matches!(
             svc.notify_channels().await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Unsupported { .. })
         ));
     }
 

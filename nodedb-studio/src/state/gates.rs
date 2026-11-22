@@ -109,6 +109,7 @@ pub fn test_caps() -> Capabilities {
         config: true,
         credentials: true,
         explain_analyze: true,
+        streams: crate::state::caps::streams::StreamsCaps::all(),
     }
 }
 

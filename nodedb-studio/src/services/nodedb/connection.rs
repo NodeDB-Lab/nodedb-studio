@@ -17,6 +17,7 @@ use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
+use crate::state::caps::streams::StreamsCaps;
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
@@ -269,6 +270,7 @@ impl ConnectionService for NodeDbConnectionService {
                 credentials: false,
                 // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
+                streams: StreamsCaps::nodedb_0_6(),
             },
             current_database: database,
         })
