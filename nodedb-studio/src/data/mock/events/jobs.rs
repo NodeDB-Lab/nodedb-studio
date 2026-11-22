@@ -299,7 +299,9 @@ impl JobStore {
         job.cron = form.cron.trim().to_string();
         job.timezone = Some(form.timezone.clone());
         job.source = Some(form.source.trim().to_string());
-        job.sql = Some(form.sql.trim_end().to_string());
+        if let Some(sql) = &form.sql {
+            job.sql = Some(sql.trim_end().to_string());
+        }
         job.owner = form.owner.trim().to_string();
         job.timeout_secs = Some(form.timeout_secs);
         job.overlap = form.overlap;
@@ -553,7 +555,7 @@ mod tests {
         let mut s = JobStore::seeded();
         let mut f = JobForm::blank("analytics.sales", "rollup_service");
         f.name = "hourly_sales_check".into();
-        f.sql = "SELECT 1;".into();
+        f.sql = Some("SELECT 1;".into());
         let j = s.create(&f).expect("creates");
         assert_eq!((j.id.as_str(), j.enabled, j.revision), ("job_03", true, 1));
         assert!(s.create(&f).is_err());

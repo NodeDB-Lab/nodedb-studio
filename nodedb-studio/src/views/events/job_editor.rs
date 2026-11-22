@@ -25,6 +25,9 @@ use crate::views::events::job_tasks;
 
 /// Shown for a fact the server does not report.
 const NOT_REPORTED: &str = "Not reported";
+/// Shown for a stored job whose SQL the server does not report.
+pub const SQL_NOT_REPORTED: &str =
+    "Not reported. NodeDB does not return a job's SQL, and Studio keeps no copy of it.";
 
 /// Apply `change` to the form, starting an edit of `job` first when none is
 /// open.
@@ -407,16 +410,16 @@ pub fn JobDetails(
             }
             div { class: "field sql-field",
                 span { class: "field-label", id: "jd-sql-label", "SQL" }
-                if definition {
+                if let (true, Some(sql)) = (definition, form.sql.clone()) {
                     div { class: if sql_error.is_some() { "sql-box invalid" } else { "sql-box" },
                         CodeEditor {
-                            value: form.sql.clone(),
+                            value: sql,
                             protocol: Protocol::Sql,
                             label: "SQL the job runs",
                             placeholder: if caps.block_body { "BEGIN\n  INSERT INTO sales_daily SELECT …;\nEND" } else { "INSERT INTO sales_daily SELECT …" },
                             on_input: {
                                 let j = job_for_edit.clone();
-                                move |t: String| edit(ui, j.as_ref(), |f| f.sql = t)
+                                move |t: String| edit(ui, j.as_ref(), |f| f.sql = Some(t))
                             },
                         }
                     }
@@ -424,9 +427,7 @@ pub fn JobDetails(
                         div { class: "error", role: "alert", "{m}" }
                     }
                 } else {
-                    div { class: "sql-box muted", "aria-labelledby": "jd-sql-label",
-                        "{NOT_REPORTED}. NodeDB does not return a job's SQL, and Studio keeps no copy of it."
-                    }
+                    div { class: "sql-box muted", "aria-labelledby": "jd-sql-label", "{SQL_NOT_REPORTED}" }
                 }
             }
         }

@@ -165,7 +165,9 @@ pub struct JobForm {
     pub cron: String,
     pub timezone: String,
     pub source: String,
-    pub sql: String,
+    /// `None`: a stored job whose SQL the server does not report. It is
+    /// neither shown nor sent, and never reads as empty SQL.
+    pub sql: Option<String>,
     pub owner: String,
     pub timeout_secs: u32,
     pub overlap: OverlapPolicy,
@@ -180,7 +182,7 @@ impl JobForm {
             cron: "0 2 * * *".into(),
             timezone: Zone::Utc.name().into(),
             source: source.to_string(),
-            sql: String::new(),
+            sql: Some(String::new()),
             owner: owner.to_string(),
             timeout_secs: 300,
             overlap: OverlapPolicy::Skip,
@@ -197,7 +199,7 @@ impl JobForm {
             cron: job.cron.clone(),
             timezone: job.timezone.clone().unwrap_or_default(),
             source: job.source.clone().unwrap_or_default(),
-            sql: job.sql.clone().unwrap_or_default(),
+            sql: job.sql.clone(),
             owner: job.owner.clone(),
             timeout_secs: job.timeout_secs.unwrap_or_default(),
             overlap: job.overlap,
@@ -267,15 +269,20 @@ impl JobForm {
         // A stored job's SQL and policy are fixed where the server changes
         // only its schedule.
         let definition = editing.is_none() || caps.full_definition;
-        if definition && caps.block_body && !self.sql.trim().is_empty() && !is_block(&self.sql) {
-            out.push(issue(
-                JobField::Sql,
-                "Write the SQL as one block: BEGIN, the statements each ending in `;`, then END."
-                    .into(),
-            ));
-        }
-        if definition && self.sql.trim().is_empty() {
-            out.push(issue(JobField::Sql, "Enter the SQL the job runs.".into()));
+        if definition {
+            match self.sql.as_deref().map(str::trim) {
+                // A stored job keeps the SQL the server does not report.
+                None if editing.is_some() => {}
+                None | Some("") => {
+                    out.push(issue(JobField::Sql, "Enter the SQL the job runs.".into()));
+                }
+                Some(sql) if caps.block_body && !is_block(sql) => out.push(issue(
+                    JobField::Sql,
+                    "Write the SQL as one block: BEGIN, the statements each ending in `;`, then END."
+                        .into(),
+                )),
+                Some(_) => {}
+            }
         }
         if !caps.full_definition {
             return out;
@@ -337,7 +344,11 @@ impl JobForm {
             secs_label(was.backoff_secs),
             secs_label(self.backoff_secs),
         );
-        diff("SQL", line_summary(&was.sql), line_summary(&self.sql));
+        diff(
+            "SQL",
+            line_summary(was.sql.as_deref()),
+            line_summary(self.sql.as_deref()),
+        );
         out
     }
 }
@@ -353,7 +364,10 @@ pub fn is_block(sql: &str) -> bool {
         && last.trim_end_matches(';').eq_ignore_ascii_case("END")
 }
 
-fn line_summary(sql: &str) -> String {
+fn line_summary(sql: Option<&str>) -> String {
+    let Some(sql) = sql else {
+        return "Not reported".to_string();
+    };
     let n = sql.lines().count();
     format!("{n} line{}", if n == 1 { "" } else { "s" })
 }
@@ -494,14 +508,14 @@ mod tests {
         let mut f = JobForm::blank("", "nodedb");
         f.name = "nightly".into();
         f.cron = "0 2 * * mon".into();
-        f.sql = "INSERT INTO t (id) VALUES ('a');".into();
+        f.sql = Some("INSERT INTO t (id) VALUES ('a');".into());
         // An empty source and owner are no issue: NodeDB takes neither.
         f.source.clear();
         f.owner.clear();
         let at: Vec<_> = f.issues(&[], None, &n).iter().map(|i| i.at).collect();
         assert_eq!(at, [JobField::Schedule, JobField::Sql]);
         f.cron = "0 2 * * 1".into();
-        f.sql = "begin\n  INSERT INTO t (id) VALUES ('a');\nend;".into();
+        f.sql = Some("begin\n  INSERT INTO t (id) VALUES ('a');\nend;".into());
         assert!(f.issues(&[], None, &n).is_empty());
     }
 
@@ -510,7 +524,11 @@ mod tests {
         let n = JobsCaps::nodedb_0_6();
         let j = listed();
         let mut f = JobForm::of(&j);
-        assert_eq!(f.sql, "", "the SQL is not reported");
+        assert_eq!(f.sql, None, "the SQL is not reported, not empty");
+        assert!(f.changes_from(&j).is_empty(), "no SQL change is read");
+        let mut typed = f.clone();
+        typed.sql = Some(String::new());
+        assert_eq!(typed.changes_from(&j)[0].0, "SQL", "empty SQL is a change");
         assert!(
             f.issues(std::slice::from_ref(&j), Some(&j.id), &n)
                 .is_empty()

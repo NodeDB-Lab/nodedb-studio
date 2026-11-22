@@ -16,6 +16,7 @@ use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor};
 use crate::state::gates::use_caps;
 use crate::views::events::common::SqlBlock;
+use crate::views::events::job_editor::SQL_NOT_REPORTED;
 use crate::views::events::job_tasks;
 
 #[component]
@@ -131,7 +132,11 @@ pub fn ReviewSheet(
                 }
                 div { class: "review-block",
                     h3 { class: "section-title", "SQL" }
-                    SqlBlock { sql: form.sql.clone(), class: "review-sql" }
+                    if let Some(sql) = form.sql.clone() {
+                        SqlBlock { sql, class: "review-sql" }
+                    } else {
+                        div { class: "insp-sub", "{SQL_NOT_REPORTED}" }
+                    }
                 }
                 if caps.full_definition {
                     div { class: "callout info",
@@ -153,5 +158,86 @@ pub fn ReviewSheet(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::jobs::{JobForm, OverlapPolicy};
+    use crate::services::MockConnectionService;
+    use crate::state::caps::jobs::JobsCaps;
+    use crate::state::connection::{ActiveConnection, Capabilities};
+    use crate::state::gates::test_caps;
+
+    /// A job as NodeDB 0.6.2 lists it: no SQL.
+    fn listed() -> ScheduledJob {
+        ScheduledJob {
+            id: "nightly".into(),
+            name: "nightly".into(),
+            enabled: true,
+            cron: "0 2 * * *".into(),
+            timezone: None,
+            source: None,
+            sql: None,
+            owner: "nodedb".into(),
+            timeout_secs: None,
+            overlap: OverlapPolicy::Allow,
+            retries: None,
+            backoff_secs: None,
+            revision: 7,
+        }
+    }
+
+    /// The review of a cron edit to `listed()`, with the NodeDB 0.6 flags.
+    fn render_edit() -> String {
+        fn app() -> Element {
+            use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>);
+            EventsUi::provide();
+            use_context_provider(|| {
+                Signal::new(Some(ActiveConnection {
+                    name: "probe".into(),
+                    sub: String::new(),
+                    display_name: "nodedb".into(),
+                    user: "nodedb".into(),
+                    role: "superuser".into(),
+                    capabilities: Capabilities {
+                        jobs: JobsCaps::nodedb_0_6(),
+                        ..test_caps()
+                    },
+                    current_database: "default".into(),
+                }))
+            });
+            let job = listed();
+            let mut form = JobForm::of(&job);
+            form.cron = "30 2 * * *".into();
+            let editor = JobEditor {
+                target: Editing::Job {
+                    id: job.id.clone(),
+                    revision: job.revision,
+                },
+                form,
+                tried: true,
+                review: true,
+                busy: false,
+                error: None,
+            };
+            rsx! {
+                ReviewSheet { editor, job: Some(job.clone()), jobs: vec![job], now: 0 }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_review_of_a_stored_job_says_its_sql_is_not_reported() {
+        let html = render_edit();
+        assert!(
+            html.contains("Not reported. NodeDB does not return a job"),
+            "{html}"
+        );
+        assert!(!html.contains("review-sql"), "no empty SQL box");
     }
 }

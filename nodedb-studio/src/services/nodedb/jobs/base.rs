@@ -337,7 +337,7 @@ mod tests {
         form.cron = "0  0 30 2 *".into();
         form.overlap = OverlapPolicy::Skip;
         form.sql =
-            "BEGIN\n  UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1);\nEND".into();
+            Some("BEGIN\n  UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1);\nEND".into());
         let made = svc.create_job(&form).await.expect("creates");
         assert_eq!(
             (

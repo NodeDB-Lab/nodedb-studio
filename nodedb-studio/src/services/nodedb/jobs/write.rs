@@ -41,7 +41,7 @@ pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
     let sql = format!(
         "CREATE SCHEDULE {name} CRON {} WITH (ALLOW_OVERLAP = {allow}) AS {}",
         literal(&cron),
-        form.sql.trim()
+        form.sql.as_deref().unwrap_or_default().trim()
     );
     Ok((sql, cron))
 }
@@ -105,7 +105,7 @@ mod tests {
         let mut f = JobForm::blank("", "nodedb");
         f.name = "nightly".into();
         f.cron = " 0  2 * * 1 ".into();
-        f.sql = "BEGIN INSERT INTO t (id) VALUES ('it''s'); END".into();
+        f.sql = Some("BEGIN INSERT INTO t (id) VALUES ('it''s'); END".into());
         f
     }
 
@@ -133,7 +133,7 @@ mod tests {
         f.cron = "@daily".into();
         assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
         let mut f = form();
-        f.sql = "INSERT INTO t (id) VALUES ('a')".into();
+        f.sql = Some("INSERT INTO t (id) VALUES ('a')".into());
         assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
         let mut f = form();
         f.name = "Bad-Name".into();
