@@ -22,7 +22,7 @@ use crate::services::job_data::JobData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::admin::access;
 use crate::services::nodedb::jobs::decode;
-use crate::services::nodedb::jobs::write::{self, not_applied, outcome_unknown, unanswered};
+use crate::services::nodedb::jobs::write::{self, unanswered};
 use crate::services::nodedb::sql::ident;
 use crate::state::caps::jobs::JobsCaps;
 
@@ -71,13 +71,14 @@ impl NodeDbConnectionService {
     }
 
     /// Send `sql`, then read the jobs back. `applied` says whether the
-    /// listed job `name` shows the change. A lost answer is settled by the
-    /// read: the change shows, or the outcome is unknown.
+    /// listed job `name` shows the change. `lost_settles`: whether a list
+    /// that shows the change settles a lost answer (see `write::settle`).
     async fn write_job(
         &self,
         sql: &str,
         name: &str,
         what: &str,
+        lost_settles: bool,
         applied: impl Fn(&ScheduledJob) -> bool,
     ) -> Result<ScheduledJob, StudioError> {
         let sent = self.send_write(sql).await.map(drop);
@@ -86,17 +87,11 @@ impl NodeDbConnectionService {
         {
             return Err(e.clone());
         }
-        let listed = self.listed_jobs().await;
-        let shown = listed
-            .as_ref()
-            .ok()
-            .and_then(|jobs| jobs.iter().find(|j| j.name == name && applied(j)))
-            .cloned();
-        match (shown, sent, listed) {
-            (Some(job), _, _) => Ok(job),
-            (None, Ok(()), Ok(_)) => Err(not_applied(what)),
-            (None, Ok(()), Err(e)) | (None, Err(e), _) => Err(outcome_unknown(what, &e)),
-        }
+        let shown = self
+            .listed_jobs()
+            .await
+            .map(|jobs| jobs.into_iter().find(|j| j.name == name && applied(j)));
+        write::settle(sent, shown, what, lost_settles)
     }
 }
 
@@ -123,7 +118,12 @@ impl JobData for NodeDbConnectionService {
         self.may_change_jobs().await?;
         let (sql, cron) = write::create(form)?;
         let name = form.name.trim();
-        self.write_job(&sql, name, &format!("job {name}"), |j| {
+        // A free name before the send: after a lost answer a job of this
+        // name in the list is no proof Studio made it.
+        if self.listed_jobs().await?.iter().any(|j| j.name == name) {
+            return Err(write::name_taken(name));
+        }
+        self.write_job(&sql, name, &format!("job {name}"), false, |j| {
             j.cron == cron && j.overlap == form.overlap && j.enabled
         })
         .await
@@ -172,7 +172,7 @@ impl JobData for NodeDbConnectionService {
             return Ok(current);
         }
         let sql = write::set_cron(name, &cron)?;
-        self.write_job(&sql, name, &format!("the schedule of {name}"), |j| {
+        self.write_job(&sql, name, &format!("the schedule of {name}"), true, |j| {
             j.cron == cron
         })
         .await
@@ -186,6 +186,7 @@ impl JobData for NodeDbConnectionService {
             &write::set_enabled(name, enabled)?,
             name,
             &format!("{what} {name}"),
+            true,
             |j| j.enabled == enabled,
         )
         .await
@@ -364,10 +365,11 @@ mod tests {
             ("0 0 30 2 *", OverlapPolicy::Skip, true, None),
             "the cron as sent, and the SQL not reported"
         );
-        assert!(matches!(
-            svc.create_job(&form).await,
-            Err(StudioError::Conflict(_))
-        ));
+        let again = svc.create_job(&form).await;
+        assert!(
+            matches!(&again, Err(StudioError::Refused { reason }) if reason.contains("exists")),
+            "the name is checked before the send: {again:?}"
+        );
 
         let job = listed(&svc, name).await.expect("listed");
         let mut edit = JobForm::of(&job);
@@ -477,6 +479,7 @@ mod tests {
                 &format!("ALTER SCHEDULE {name} ENABLE"),
                 name,
                 "enabling",
+                true,
                 |j| j.enabled,
             )
             .await;

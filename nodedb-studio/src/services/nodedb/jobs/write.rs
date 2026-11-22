@@ -10,7 +10,7 @@
 use nodedb_types::error::ErrorDetails;
 
 use crate::models::cron::normalized;
-use crate::models::jobs::{JobForm, OverlapPolicy};
+use crate::models::jobs::{JobForm, OverlapPolicy, ScheduledJob};
 use crate::services::error::StudioError;
 use crate::services::nodedb::sql::{ident, literal};
 use crate::state::caps::jobs::JobsCaps;
@@ -86,6 +86,34 @@ pub(super) fn stale(name: &str) -> StudioError {
         reason: format!(
             "Job {name} changed since you opened it: its schedule, overlap, owner, scope, missed-run policy, or the collection the server names as its target. Nothing was saved. Reload it and make the edit again."
         ),
+    }
+}
+
+/// How a job write ended. `sent` is the send's answer, `shown` the job the
+/// list read after it shows with the change (`None`: not shown).
+/// `lost_settles`: whether a list that shows the change settles a lost
+/// answer. It does for an ALTER, whose end state is what the user asked
+/// for whoever set it. It does not for a create: another session can have
+/// made a job of that name meanwhile.
+pub(super) fn settle(
+    sent: Result<(), StudioError>,
+    shown: Result<Option<ScheduledJob>, StudioError>,
+    what: &str,
+    lost_settles: bool,
+) -> Result<ScheduledJob, StudioError> {
+    match (sent, shown) {
+        (Err(e), _) if !unanswered(&e) => Err(e),
+        (Ok(()), Ok(Some(job))) => Ok(job),
+        (Err(_), Ok(Some(job))) if lost_settles => Ok(job),
+        (Ok(()), Ok(None)) => Err(not_applied(what)),
+        (Ok(()), Err(e)) | (Err(e), _) => Err(outcome_unknown(what, &e)),
+    }
+}
+
+/// A job named `name` exists already.
+pub(super) fn name_taken(name: &str) -> StudioError {
+    StudioError::Refused {
+        reason: format!("A job named {name} exists. Choose another name."),
     }
 }
 
@@ -205,5 +233,62 @@ mod tests {
         ] {
             assert!(!unanswered(&answered), "{answered}");
         }
+    }
+
+    fn job() -> ScheduledJob {
+        ScheduledJob {
+            id: "nightly".into(),
+            name: "nightly".into(),
+            enabled: true,
+            cron: "0 2 * * 1".into(),
+            timezone: None,
+            source: None,
+            sql: None,
+            owner: "nodedb".into(),
+            timeout_secs: None,
+            overlap: OverlapPolicy::Skip,
+            retries: None,
+            backoff_secs: None,
+            revision: 1,
+        }
+    }
+
+    fn lost() -> StudioError {
+        StudioError::from(NodeDbError::deadline_exceeded())
+    }
+
+    /// A create whose answer was lost proves nothing by a matching job in
+    /// the list: another session can have made it. An ALTER's end state
+    /// is what the user asked for, whoever set it.
+    #[test]
+    fn a_lost_create_is_never_reported_as_created() {
+        let created = settle(Err(lost()), Ok(Some(job())), "job nightly", false);
+        assert!(
+            matches!(&created, Err(StudioError::Refused { reason }) if reason.contains("unknown")),
+            "{created:?}"
+        );
+        assert!(settle(Err(lost()), Ok(Some(job())), "enabling nightly", true).is_ok());
+    }
+
+    #[test]
+    fn a_write_settles_by_its_answer_and_the_list() {
+        assert!(settle(Ok(()), Ok(Some(job())), "w", false).is_ok());
+        assert!(matches!(
+            settle(Ok(()), Ok(None), "w", true),
+            Err(StudioError::Refused { reason }) if reason.contains("does not show")
+        ));
+        assert!(matches!(
+            settle(Ok(()), Err(StudioError::NotConnected), "w", true),
+            Err(StudioError::Refused { reason }) if reason.contains("unknown")
+        ));
+        assert!(matches!(
+            settle(Err(lost()), Ok(None), "w", true),
+            Err(StudioError::Refused { reason }) if reason.contains("unknown")
+        ));
+        let refused = StudioError::from(NodeDbError::bad_request("invalid cron"));
+        assert!(matches!(
+            settle(Err(refused), Ok(Some(job())), "w", true),
+            Err(StudioError::Setup(_))
+        ));
     }
 }
