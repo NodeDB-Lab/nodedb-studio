@@ -73,25 +73,25 @@ impl TimeseriesData for NodeDbConnectionService {
         self.dash(|d, db| d.delete(db, id))
     }
 
-    async fn lifecycle(&self, _collection: &str) -> Result<Lifecycle, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn lifecycle(&self, collection: &str) -> Result<Lifecycle, StudioError> {
+        self.ts_lifecycle(collection).await
     }
 
     async fn review_lifecycle(
         &self,
-        _collection: &str,
-        _changes: &[LifecycleChange],
+        collection: &str,
+        changes: &[LifecycleChange],
     ) -> Result<ChangeReview, StudioError> {
-        Err(StudioError::NotConnected)
+        self.ts_review(collection, changes).await
     }
 
     async fn apply_lifecycle(
         &self,
-        _collection: &str,
-        _changes: &[LifecycleChange],
-        _reviewed: u64,
+        collection: &str,
+        changes: &[LifecycleChange],
+        reviewed: u64,
     ) -> Result<Receipt, StudioError> {
-        Err(StudioError::NotConnected)
+        self.ts_apply(collection, changes, reviewed).await
     }
 
     async fn rollup_runs(
@@ -104,12 +104,8 @@ impl TimeseriesData for NodeDbConnectionService {
         ))
     }
 
-    async fn refresh_rollup(
-        &self,
-        _collection: &str,
-        _rollup: &str,
-    ) -> Result<Receipt, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn refresh_rollup(&self, collection: &str, rollup: &str) -> Result<Receipt, StudioError> {
+        self.ts_refresh(collection, rollup).await
     }
 
     async fn backfill_preview(&self, _spec: &BackfillSpec) -> Result<BackfillPreview, StudioError> {
