@@ -404,6 +404,7 @@ mod tests {
         full_definition: true,
         block_body: false,
         run_control: true,
+        history_limit: None,
         refresh_history: true,
         atomic_refresh: true,
     };

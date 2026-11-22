@@ -13,7 +13,7 @@ use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
 use crate::models::format::duration;
 use crate::models::jobs::{JobRun, LogLine, RunState, ScheduledJob};
 use crate::services::backend::Backend;
-use crate::state::caps::jobs::jobs_caps;
+use crate::state::caps::jobs::{JobsCaps, jobs_caps};
 use crate::state::events::EventsUi;
 use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
@@ -27,6 +27,17 @@ pub fn effective_run<'a>(runs: &'a [JobRun], chosen: Option<&str>) -> Option<&'a
     chosen
         .and_then(|id| runs.iter().find(|r| r.id == id))
         .or_else(|| runs.first())
+}
+
+/// The heading over the runs of `job`, `count` of them listed.
+pub fn runs_heading(job: &str, count: usize, caps: &JobsCaps) -> String {
+    match caps.history_limit {
+        Some(limit) if count >= limit as usize => {
+            format!("The newest {limit} finished runs of {job}. The server lists no older ones.")
+        }
+        _ if caps.run_control => format!("Runs of {job}, newest first"),
+        _ => format!("Finished runs of {job}, newest first"),
+    }
 }
 
 /// `1m 22s`, `45 ms` under a second, or an en dash while the run has no
@@ -79,9 +90,7 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
 
     rsx! {
         div { class: "toolbar nowrap runs-bar",
-            span { class: "muted",
-                if caps.run_control { "Runs of {job.name}, newest first" } else { "Finished runs of {job.name}, newest first" }
-            }
+            span { class: "muted", "{runs_heading(&job.name, list.len(), &caps)}" }
             div { class: "toolbar-spacer" }
             if caps.run_control {
                 button {
@@ -302,5 +311,23 @@ mod tests {
         assert_eq!(duration_label(Some(82_000)), "1m 22s");
         assert_eq!(duration_label(Some(45)), "45 ms");
         assert_eq!(duration_label(None), "–");
+    }
+
+    /// A list as long as the server's cap can be cut: the heading says so.
+    #[test]
+    fn a_history_at_the_server_cap_says_it_is_cut() {
+        let n = JobsCaps::nodedb_0_6();
+        assert_eq!(
+            runs_heading("nightly", 50, &n),
+            "The newest 50 finished runs of nightly. The server lists no older ones."
+        );
+        assert_eq!(
+            runs_heading("nightly", 49, &n),
+            "Finished runs of nightly, newest first"
+        );
+        assert_eq!(
+            runs_heading("nightly", 50, &JobsCaps::all()),
+            "Runs of nightly, newest first"
+        );
     }
 }

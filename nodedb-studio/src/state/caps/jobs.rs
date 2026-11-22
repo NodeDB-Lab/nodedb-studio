@@ -23,6 +23,9 @@ pub struct JobsCaps {
     /// Runs in progress, Run now, Cancel run, and the log of a run. Off: the
     /// server lists finished runs only.
     pub run_control: bool,
+    /// The most runs the server lists for a job. A list this long can be
+    /// cut. `None`: the server lists every run.
+    pub history_limit: Option<u32>,
     /// A materialized view's refresh history, watermark, lag and
     /// dependencies.
     pub refresh_history: bool,
@@ -39,6 +42,7 @@ impl JobsCaps {
             full_definition: true,
             block_body: false,
             run_control: true,
+            history_limit: None,
             refresh_history: true,
             atomic_refresh: true,
         }
@@ -56,6 +60,8 @@ impl JobsCaps {
             // SHOW SCHEDULE HISTORY lists finished runs. No statement runs,
             // cancels, or logs one.
             run_control: false,
+            // SHOW SCHEDULE HISTORY returns the newest 50 (`schedule/show.rs`).
+            history_limit: Some(50),
             // REFRESH writes no history and the catalog holds no watermark.
             refresh_history: false,
             // REFRESH truncates the view, then inserts each row.
