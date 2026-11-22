@@ -28,6 +28,7 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         config: true,
         credentials: true,
         explain_analyze: true,
+        timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::all(),
     }
 }
 

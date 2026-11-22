@@ -269,6 +269,7 @@ impl ConnectionService for NodeDbConnectionService {
                 credentials: false,
                 // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
+                timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::nodedb_0_6(),
             },
             current_database: database,
         })
