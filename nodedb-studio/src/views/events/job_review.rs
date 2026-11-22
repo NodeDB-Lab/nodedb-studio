@@ -17,7 +17,7 @@ use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor};
 use crate::state::gates::use_caps;
 use crate::views::events::common::SqlBlock;
-use crate::views::events::job_editor::{SQL_NOT_REPORTED, next_runs_label};
+use crate::views::events::job_editor::{DISABLED_NO_RUNS, SQL_NOT_REPORTED, next_runs_label};
 use crate::views::events::job_tasks;
 
 #[component]
@@ -39,6 +39,8 @@ pub fn ReviewSheet(
         .unwrap_or_default();
     let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()), &caps);
     let next = form.next_runs(now, 3, &caps).unwrap_or_default();
+    // An edit leaves a disabled job disabled: the server runs nothing.
+    let disabled = !creating && job.as_ref().is_some_and(|j| !j.enabled);
     let save_label = if creating {
         format!("Create job {name}")
     } else {
@@ -134,7 +136,9 @@ pub fn ReviewSheet(
                 }
                 div { class: "review-block",
                     h3 { class: "section-title", "{next_runs_label(&caps)}" }
-                    if next.is_empty() {
+                    if disabled {
+                        div { class: "insp-sub", "{DISABLED_NO_RUNS}" }
+                    } else if next.is_empty() {
                         div { class: "insp-sub", "{no_run_label()}" }
                     }
                     if !caps.full_definition {
@@ -143,7 +147,7 @@ pub fn ReviewSheet(
                         }
                     }
                     ul { class: "next-list",
-                        for t in next {
+                        for t in next.iter().copied().filter(|_| !disabled) {
                             li { key: "{t}", class: "mono", "{date_second(t, 0)}" }
                         }
                     }

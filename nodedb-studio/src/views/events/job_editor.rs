@@ -37,6 +37,9 @@ pub fn next_runs_label(caps: &JobsCaps) -> &'static str {
     }
 }
 
+/// Shown instead of next runs for a disabled job: the server runs nothing.
+pub const DISABLED_NO_RUNS: &str = "Disabled: no runs. Enable the job to run it on this schedule.";
+
 /// Shown for a stored job whose SQL the server does not report.
 pub const SQL_NOT_REPORTED: &str =
     "Not reported. NodeDB does not return a job's SQL, and Studio keeps no copy of it.";
@@ -368,16 +371,20 @@ pub fn JobDetails(
                 }
                 div { class: "field next-runs",
                     span { class: "field-label", "{next_runs_label(&caps)}" }
-                    match next.clone() {
-                        Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
-                        Ok(runs) => rsx! {
-                            ul { class: "next-list",
-                                for t in runs {
-                                    li { key: "{t}", class: "mono", "{date_second(t, 0)}" }
+                    if !drafting && !enabled {
+                        span { class: "muted", "{DISABLED_NO_RUNS}" }
+                    } else {
+                        match next.clone() {
+                            Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
+                            Ok(runs) => rsx! {
+                                ul { class: "next-list",
+                                    for t in runs {
+                                        li { key: "{t}", class: "mono", "{date_second(t, 0)}" }
+                                    }
                                 }
-                            }
-                        },
-                        Err(_) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
+                            },
+                            Err(_) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
+                        }
                     }
                 }
                 if caps.full_definition {
@@ -595,5 +602,16 @@ mod tests {
             "{html}"
         );
         assert!(render(JobsCaps::all()).contains("Next executions (UTC)<"));
+    }
+
+    /// The server runs nothing for a disabled job.
+    #[test]
+    fn a_disabled_job_lists_no_next_runs() {
+        let now = crate::models::format::epoch(2026, 11, 22, 0, 0, 0);
+        let html = render_job(JobsCaps::nodedb_0_6(), "0 2 * * *", false, now);
+        assert!(html.contains("Disabled: no runs."), "{html}");
+        assert!(!html.contains("2026-11-22 02:00:00"), "{html}");
+        let on = render_job(JobsCaps::nodedb_0_6(), "0 2 * * *", true, now);
+        assert!(on.contains("2026-11-22 02:00:00"), "{on}");
     }
 }
