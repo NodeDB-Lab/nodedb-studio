@@ -108,7 +108,7 @@ fn console_output(result: &QueryResult) -> ConsoleOutput {
 /// A cell as the grid shows it. A missing value is an en dash, which the
 /// grid's numeric alignment skips. A nested object or array is compact JSON,
 /// because `Display` for those is not valid JSON.
-fn render_cell(value: &Value) -> String {
+pub(in crate::services::nodedb) fn render_cell(value: &Value) -> String {
     match value {
         Value::Null => "\u{2013}".to_string(),
         Value::Object(_) | Value::Array(_) => {
