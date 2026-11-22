@@ -17,7 +17,7 @@ use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor};
 use crate::state::gates::use_caps;
 use crate::views::events::common::SqlBlock;
-use crate::views::events::job_editor::SQL_NOT_REPORTED;
+use crate::views::events::job_editor::{SQL_NOT_REPORTED, next_runs_label};
 use crate::views::events::job_tasks;
 
 #[component]
@@ -133,9 +133,14 @@ pub fn ReviewSheet(
                     }
                 }
                 div { class: "review-block",
-                    h3 { class: "section-title", "Next executions (UTC)" }
+                    h3 { class: "section-title", "{next_runs_label(&caps)}" }
                     if next.is_empty() {
                         div { class: "insp-sub", "{no_run_label()}" }
+                    }
+                    if !caps.full_definition {
+                        div { class: "insp-sub",
+                            "A server configured with another cron offset runs the job at other times. NodeDB does not report its offset."
+                        }
                     }
                     ul { class: "next-list",
                         for t in next {
@@ -252,6 +257,12 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("review-sql"), "no empty SQL box");
+        assert!(
+            html.contains(
+                "A server configured with another cron offset runs the job at other times"
+            ),
+            "{html}"
+        );
         assert!(
             html.contains("a changed SQL is not caught"),
             "the review says what the stale check covers: {html}"

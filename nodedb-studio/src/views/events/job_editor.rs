@@ -26,6 +26,17 @@ use crate::views::events::job_tasks;
 
 /// Shown for a fact the server does not report.
 const NOT_REPORTED: &str = "Not reported";
+/// The heading of a next-run preview. Studio computes it in UTC. NodeDB
+/// evaluates cron in a server-wide `scheduler.cron_timezone` offset, UTC
+/// unless configured, and no statement reports it.
+pub fn next_runs_label(caps: &JobsCaps) -> &'static str {
+    if caps.full_definition {
+        "Next executions (UTC)"
+    } else {
+        "Next executions (UTC, if the server uses its default time zone)"
+    }
+}
+
 /// Shown for a stored job whose SQL the server does not report.
 pub const SQL_NOT_REPORTED: &str =
     "Not reported. NodeDB does not return a job's SQL, and Studio keeps no copy of it.";
@@ -356,7 +367,7 @@ pub fn JobDetails(
                     }
                 }
                 div { class: "field next-runs",
-                    span { class: "field-label", "Next executions (UTC)" }
+                    span { class: "field-label", "{next_runs_label(&caps)}" }
                     match next.clone() {
                         Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
                         Ok(runs) => rsx! {
@@ -367,9 +378,6 @@ pub fn JobDetails(
                             }
                         },
                         Err(_) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
-                    }
-                    if !caps.full_definition {
-                        span { class: "hint", "If the server evaluates cron in UTC, its default." }
                     }
                 }
                 if caps.full_definition {
@@ -576,5 +584,16 @@ mod tests {
         let html = render_job(JobsCaps::nodedb_0_6(), "0 0 29 2 0", true, now);
         assert!(!html.contains("never runs"), "{html}");
         assert!(html.contains("No run in the next 5 years."), "{html}");
+    }
+
+    /// NodeDB evaluates cron in a server-wide offset no statement reports.
+    #[test]
+    fn the_preview_says_it_assumes_the_default_time_zone() {
+        let html = render(JobsCaps::nodedb_0_6());
+        assert!(
+            html.contains("Next executions (UTC, if the server uses its default time zone)"),
+            "{html}"
+        );
+        assert!(render(JobsCaps::all()).contains("Next executions (UTC)<"));
     }
 }
