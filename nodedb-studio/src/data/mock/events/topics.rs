@@ -181,6 +181,11 @@ impl TopicStore {
         self.topics.clone()
     }
 
+    /// The database every mock topic lives in.
+    pub fn database(&self) -> &'static str {
+        "analytics"
+    }
+
     fn find(&self, id: &str) -> Result<&Topic, StudioError> {
         self.topics
             .iter()

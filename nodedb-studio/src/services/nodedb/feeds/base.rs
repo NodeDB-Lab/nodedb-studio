@@ -10,7 +10,6 @@ use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::feeds::decode;
-use crate::services::nodedb::feeds::tail::object;
 
 fn no_source(what: &str) -> StudioError {
     StudioError::Unsupported {
@@ -25,7 +24,7 @@ impl FeedData for NodeDbConnectionService {
     }
 
     async fn feed_consumers(&self, feed: &str) -> Result<Vec<FeedConsumer>, StudioError> {
-        let name = object(feed, "change feed")?;
+        let name = self.listed(feed, "change feed")?;
         let table = self
             .table(&format!("SHOW CONSUMER GROUPS ON {name}"))
             .await?;

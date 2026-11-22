@@ -105,6 +105,7 @@ impl ConnectionService for MockConnectionService {
         }
         let session = entry.open().ok_or(StudioError::NotConnected)?;
         *self.session.borrow_mut() = Some(session.name.clone());
+        *self.database.borrow_mut() = Some(session.current_database.clone());
         Ok(session)
     }
 
@@ -249,12 +250,15 @@ impl ConnectionService for MockConnectionService {
     async fn select_database(&self, name: &str) -> Result<(), StudioError> {
         let listed = self.session_databases();
         let name = name.to_string();
+        let chosen = name.clone();
         apply_one(self.behavior, move || match listed {
             None => Err(StudioError::NotConnected),
             Some(dbs) if dbs.contains(&name) => Ok(()),
             Some(_) => Err(StudioError::UnknownDatabase(name)),
         })
-        .await?
+        .await??;
+        *self.database.borrow_mut() = Some(chosen);
+        Ok(())
     }
 }
 

@@ -69,6 +69,11 @@ async fn read_until(
     last
 }
 
+/// The list id of `name` in the probe's database.
+fn id(name: &str) -> String {
+    format!("default.{name}")
+}
+
 fn records(events: &[FeedEvent]) -> BTreeSet<String> {
     events.iter().map(|e| e.record_id.clone()).collect()
 }
@@ -126,7 +131,7 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     let session = svc
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect("the tail opens");
     assert!(groups_on(&svc, FEED).await.contains(&session.group));
@@ -190,7 +195,7 @@ async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
     buffered(&svc, FEED, WATCHER, 2).await;
 
     let now = svc
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect("opens from now");
     // Nothing is due: the open committed the server's own positions.
@@ -204,7 +209,7 @@ async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
     svc.close_feed_session(&now).await.expect("closes");
 
     let oldest = svc
-        .open_feed_session(FEED, TailStart::Oldest)
+        .open_feed_session(&id(FEED), TailStart::Oldest)
         .await
         .expect("opens from the oldest");
     let read = read_until(&svc, &oldest, 100, 3).await;
@@ -223,7 +228,7 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     let first = svc
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect("the tail opens");
     upsert(&svc, &["r1", "r2"]).await;
@@ -254,7 +259,7 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     )
     .await;
     let again = svc
-        .open_feed_session(FEED, TailStart::Oldest)
+        .open_feed_session(&id(FEED), TailStart::Oldest)
         .await
         .expect("reopens");
     assert_eq!(again.group, first.group, "one group per user, run and feed");
@@ -272,7 +277,7 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
         quietly(&svc, &[&format!("CREATE CONSUMER GROUP {g} ON {FEED}")]).await;
     }
     assert!(matches!(
-        svc.open_feed_session(FEED, TailStart::Now).await,
+        svc.open_feed_session(&id(FEED), TailStart::Now).await,
         Err(StudioError::Refused { .. })
     ));
     svc.close_feed_session(&again).await.expect("closes");
@@ -291,7 +296,7 @@ async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     let old = svc
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect("the tail opens");
     svc.connect("probe", &creds())
@@ -309,7 +314,7 @@ async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
         "it leaked"
     );
     let new = svc
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect("opens");
     assert_ne!(new.id, old.id);
@@ -333,7 +338,7 @@ async fn live_feeds_a_reader_cannot_open_a_tail() {
     .await;
     let (reader, _) = live_as("studio_probe_s_ro", "sprobe-ro-1").await;
     let e = reader
-        .open_feed_session(FEED, TailStart::Now)
+        .open_feed_session(&id(FEED), TailStart::Now)
         .await
         .expect_err("a readonly user cannot create a group");
     assert!(
@@ -377,6 +382,13 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
 
     let created = svc.create_feed(&draft).await.expect("creates");
     assert_eq!(created.name, FEED);
+    assert_eq!(created.id, id(FEED));
+    // A row of another database's list never reaches this one.
+    assert!(matches!(
+        svc.delete_feed(&format!("studio_probe_s_otherdb.{FEED}"))
+            .await,
+        Err(StudioError::Refused { .. })
+    ));
     assert_eq!(created.collection, COLL);
     assert_eq!(created.operations, [ChangeOp::Insert, ChangeOp::Update]);
     assert_eq!((created.delivery, created.settings), (None, None));
@@ -392,7 +404,7 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
     assert_eq!(names, sorted, "sorted by name");
     assert!(names.iter().any(|n| n == FEED));
     assert!(
-        svc.feed_consumers(FEED)
+        svc.feed_consumers(&id(FEED))
             .await
             .expect("consumers")
             .is_empty()
@@ -431,7 +443,7 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
             .any(|f| f.name == "studio_probe_s_ghost")
     );
 
-    svc.delete_feed(FEED).await.expect("deletes");
+    svc.delete_feed(&id(FEED)).await.expect("deletes");
     assert!(
         !svc.change_feeds()
             .await
@@ -440,7 +452,7 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
             .any(|f| f.name == FEED)
     );
     assert!(
-        svc.delete_feed(FEED).await.is_err(),
+        svc.delete_feed(&id(FEED)).await.is_err(),
         "a missing feed is an error"
     );
     quietly(&svc, &[&format!("DROP TOPIC {TOPIC}")]).await;

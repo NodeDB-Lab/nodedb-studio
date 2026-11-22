@@ -64,7 +64,12 @@ async fn live_topics_create_publish_and_read_back() {
     sorted.sort();
     assert_eq!(names, sorted, "sorted by name");
     assert!(names.iter().any(|n| n == TOPIC));
-    assert!(svc.consumer_groups(TOPIC).await.expect("groups").is_empty());
+    assert!(
+        svc.consumer_groups(&format!("default.{TOPIC}"))
+            .await
+            .expect("groups")
+            .is_empty()
+    );
 
     for (bad, why) in [
         (form(TOPIC, "1", "3"), "a duplicate"),
@@ -93,7 +98,10 @@ async fn live_topics_create_publish_and_read_back() {
         key: String::new(),
         value: value.into(),
     };
-    let sent = svc.publish_message(TOPIC, &draft).await.expect("publishes");
+    let sent = svc
+        .publish_message(&format!("default.{TOPIC}"), &draft)
+        .await
+        .expect("publishes");
     assert_eq!(
         (sent.partition, sent.offset, sent.timestamp),
         (None, None, None)
@@ -103,11 +111,15 @@ async fn live_topics_create_publish_and_read_back() {
         ..draft.clone()
     };
     assert!(matches!(
-        svc.publish_message(TOPIC, &keyed).await,
+        svc.publish_message(&format!("default.{TOPIC}"), &keyed)
+            .await,
         Err(StudioError::Refused { .. })
     ));
 
-    let groups = svc.consumer_groups(TOPIC).await.expect("groups");
+    let groups = svc
+        .consumer_groups(&format!("default.{TOPIC}"))
+        .await
+        .expect("groups");
     assert_eq!(groups.len(), 1);
     assert_eq!(
         (groups[0].name.as_str(), groups[0].offsets.clone()),

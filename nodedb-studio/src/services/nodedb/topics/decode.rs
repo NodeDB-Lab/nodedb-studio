@@ -4,8 +4,12 @@ use crate::models::topics::{ConsumerGroup, Topic};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 
-/// `SHOW TOPICS`, sorted by name: the server lists them in no order.
-pub(in crate::services::nodedb) fn topics(table: &Table) -> Result<Vec<Topic>, StudioError> {
+/// `SHOW TOPICS` of `database`, sorted by name: the server lists them in
+/// no order.
+pub(in crate::services::nodedb) fn topics(
+    table: &Table,
+    database: &str,
+) -> Result<Vec<Topic>, StudioError> {
     let mut out = decode_rows(
         table,
         &["name", "retention_secs", "buffered_events", "owner"],
@@ -13,7 +17,8 @@ pub(in crate::services::nodedb) fn topics(table: &Table) -> Result<Vec<Topic>, S
             let name = r.field("name")?.to_string();
             let secs = r.field("retention_secs")?;
             Ok(Topic {
-                id: name.clone(),
+                // The database rides in the id: see `tail::scoped`.
+                id: format!("{database}.{name}"),
                 name,
                 partitions: None,
                 retention_secs: secs.parse().map_err(|_| StudioError::MalformedRows {
@@ -83,8 +88,9 @@ mod tests {
             &cols,
             &[&["t2", "7200", "3", "n"], &["t1", "259200", "0", "n"]],
         );
-        let out = topics(&t).expect("decodes");
+        let out = topics(&t, "default").expect("decodes");
         assert_eq!(out[0].name, "t1");
+        assert_eq!(out[0].id, "default.t1", "the id names its database");
         assert_eq!(out[0].retention_label(), "3 days");
         assert_eq!(out[1].retention_secs, 7200);
         assert!(
@@ -92,8 +98,8 @@ mod tests {
                 && t.created.is_none()
                 && t.replicated_to.is_none())
         );
-        assert!(topics(&table(&cols, &[&["t", "soon", "0", "n"]])).is_err());
-        assert!(topics(&table(&["setting"], &[&[""]])).is_err());
+        assert!(topics(&table(&cols, &[&["t", "soon", "0", "n"]]), "d").is_err());
+        assert!(topics(&table(&["setting"], &[&[""]]), "d").is_err());
     }
 
     #[test]

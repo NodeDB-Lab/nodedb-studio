@@ -247,6 +247,38 @@ mod tests {
         assert_eq!(read.len(), held.len() + 8, "then what arrived after");
     }
 
+    /// A list read on one database never acts on another: after a switch,
+    /// the old rows are refused, and the new database lists its own feeds.
+    #[tokio::test]
+    async fn an_action_on_a_feed_of_another_database_is_refused() {
+        use crate::services::connection_service::ConnectionService;
+        use crate::state::connections_registry::Credentials;
+        let svc = MockConnectionService::ready();
+        let creds = Credentials {
+            username: "hana".into(),
+            password: None,
+        };
+        svc.connect("Local development", &creds)
+            .await
+            .expect("connects");
+        assert!(!svc.change_feeds().await.expect("feeds").is_empty());
+        svc.select_database("events_log").await.expect("switches");
+        assert!(svc.change_feeds().await.expect("feeds").is_empty());
+        for r in [
+            svc.delete_feed("feed_01").await,
+            svc.feed_consumers("feed_01").await.map(drop),
+            svc.open_feed_session("feed_01", TailStart::Now)
+                .await
+                .map(drop),
+        ] {
+            assert!(matches!(r, Err(StudioError::Refused { .. })), "{r:?}");
+        }
+        svc.select_database("analytics")
+            .await
+            .expect("switches back");
+        assert!(svc.feed_consumers("feed_01").await.is_ok());
+    }
+
     #[tokio::test]
     async fn limit_is_respected() {
         let svc = MockConnectionService::ready();

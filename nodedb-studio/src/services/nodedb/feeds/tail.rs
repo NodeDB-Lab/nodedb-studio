@@ -60,6 +60,32 @@ pub(in crate::services::nodedb) fn object<'a>(
     Ok(name)
 }
 
+/// The object name in `id`, an id a list of database `current` issued.
+///
+/// A list id is `<database>.<name>`. A view can still hold a list read
+/// before a database switch: acting on its row by name would reach the
+/// object of that name in the new database. So a row of another database
+/// is refused.
+pub(in crate::services::nodedb) fn scoped<'a>(
+    id: &'a str,
+    current: &str,
+    what: &str,
+) -> Result<&'a str, StudioError> {
+    let Some((database, name)) = id.rsplit_once('.') else {
+        return Err(StudioError::Refused {
+            reason: format!("`{id}` is not a {what} Studio listed. Refresh the list."),
+        });
+    };
+    if database != current {
+        return Err(StudioError::Refused {
+            reason: format!(
+                "This list is from database `{database}`, and the connection is now on `{current}`. Refresh the list."
+            ),
+        });
+    }
+    object(name, what)
+}
+
 /// How many groups of the same user's other Studio runs may sit on one
 /// feed before Studio refuses to add another.
 const MAX_OTHER_RUNS: usize = 4;
@@ -167,6 +193,22 @@ fn gone() -> StudioError {
 }
 
 impl NodeDbConnectionService {
+    /// The object name in list id `id`, checked against the session's
+    /// current database.
+    pub(in crate::services::nodedb) fn listed<'a>(
+        &self,
+        id: &'a str,
+        what: &str,
+    ) -> Result<&'a str, StudioError> {
+        let current = self
+            .session
+            .borrow()
+            .as_ref()
+            .map(|s| s.database.clone())
+            .ok_or(StudioError::NotConnected)?;
+        scoped(id, &current, what)
+    }
+
     /// The session id, feed, group and client of open tail `session`.
     fn tail_of(
         &self,
@@ -178,7 +220,9 @@ impl NodeDbConnectionService {
             let t = s
                 .tails
                 .get(&session.id)
-                .filter(|t| t.feed == session.feed && t.group == session.group)
+                .filter(|t| {
+                    format!("{}.{}", t.database, t.feed) == session.feed && t.group == session.group
+                })
                 .ok_or_else(gone)?;
             (s.id, t.feed.clone(), t.group.clone(), t.database.clone())
         };
@@ -204,15 +248,15 @@ impl NodeDbConnectionService {
     /// not create a group gets the server's error.
     pub(in crate::services::nodedb) async fn open_tail(
         &self,
-        feed: &str,
+        id: &str,
         start: TailStart,
     ) -> Result<FeedSession, StudioError> {
-        let feed = object(feed, "change feed")?.to_string();
         let (sid, user, database) = {
             let s = self.session.borrow();
             let s = s.as_ref().ok_or(StudioError::NotConnected)?;
             (s.id, s.user.clone(), s.database.clone())
         };
+        let feed = scoped(id, &database, "change feed")?.to_string();
         let group = group_name(&user, run_id());
         if self.topic_names().await?.contains(&feed) {
             return Err(StudioError::Refused {
@@ -264,7 +308,7 @@ impl NodeDbConnectionService {
                         id,
                         Tail {
                             feed: feed.clone(),
-                            database,
+                            database: database.clone(),
                             group: group.clone(),
                             cursor,
                         },
@@ -282,7 +326,8 @@ impl NodeDbConnectionService {
         }
         Ok(FeedSession {
             id,
-            feed,
+            // The list id, so the view can match the session to its row.
+            feed: format!("{database}.{feed}"),
             group,
             others,
         })
@@ -397,6 +442,24 @@ mod tests {
         ];
         assert_eq!(others_of(&listed, "a", run), [group_name("a", "11111111")]);
         assert!(others_of(&listed, "b", run).is_empty());
+    }
+
+    #[test]
+    fn an_action_runs_only_on_the_database_its_list_came_from() {
+        assert_eq!(
+            scoped("analytics.orders", "analytics", "feed").ok(),
+            Some("orders")
+        );
+        let e = scoped("staging.orders", "prod", "feed").expect_err("another database");
+        assert!(matches!(e, StudioError::Refused { .. }), "{e:?}");
+        let text = e.to_string();
+        assert!(
+            text.contains("`staging`") && text.contains("`prod`") && text.contains("Refresh"),
+            "{text}"
+        );
+        for bad in ["orders", "prod.Orders", "prod.a-b", ".orders"] {
+            assert!(scoped(bad, "prod", "feed").is_err(), "{bad}");
+        }
     }
 
     #[test]

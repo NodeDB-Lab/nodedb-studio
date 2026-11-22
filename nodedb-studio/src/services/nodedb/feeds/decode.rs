@@ -73,7 +73,9 @@ pub(in crate::services::nodedb) fn feeds(
         |r| {
             let name = r.field("name")?.to_string();
             Ok(ChangeFeed {
-                id: name.clone(),
+                // The database rides in the id, so an action on a row can
+                // tell the database its list came from (`tail::scoped`).
+                id: format!("{database}.{name}"),
                 name,
                 database: database.to_string(),
                 collection: r.field("collection")?.to_string(),
@@ -362,6 +364,7 @@ mod tests {
         );
         let out = feeds(&t, "default").expect("decodes");
         assert_eq!(out[0].name, "a_feed");
+        assert_eq!(out[0].id, "default.a_feed", "the id names its database");
         assert_eq!(out[0].operations, ChangeOp::ALL);
         assert_eq!(out[1].collection, "*");
         assert_eq!(out[1].operations, [ChangeOp::Insert]);

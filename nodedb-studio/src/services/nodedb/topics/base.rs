@@ -79,11 +79,17 @@ impl NodeDbConnectionService {
 #[async_trait(?Send)]
 impl TopicData for NodeDbConnectionService {
     async fn topics(&self) -> Result<Vec<Topic>, StudioError> {
-        decode::topics(&self.table("SHOW TOPICS").await?)
+        let database = self
+            .session
+            .borrow()
+            .as_ref()
+            .map(|s| s.database.clone())
+            .ok_or(StudioError::NotConnected)?;
+        decode::topics(&self.table("SHOW TOPICS").await?, &database)
     }
 
     async fn consumer_groups(&self, topic: &str) -> Result<Vec<ConsumerGroup>, StudioError> {
-        let name = object(topic, "topic")?;
+        let name = self.listed(topic, "topic")?;
         let table = self
             .table(&format!("SHOW CONSUMER GROUPS ON {name}"))
             .await?;
@@ -134,7 +140,8 @@ impl TopicData for NodeDbConnectionService {
         draft: &PublishDraft,
     ) -> Result<TopicMessage, StudioError> {
         self.outside_tx()?;
-        self.table(&publish_statement(topic, draft)?).await?;
+        let name = self.listed(topic, "topic")?;
+        self.table(&publish_statement(name, draft)?).await?;
         Ok(TopicMessage {
             partition: None,
             offset: None,
