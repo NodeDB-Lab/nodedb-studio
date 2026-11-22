@@ -85,7 +85,15 @@ pub fn JobsTab() -> Element {
     let state = resource_state(&jobs);
     let list = state.loaded().cloned();
     let all: Vec<ScheduledJob> = list.as_ref().map(|l| l.jobs.clone()).unwrap_or_default();
-    let now = list.as_ref().map_or(0, |l| l.observed_at);
+    // The list's clock moved on by the time since it was read, so a preview
+    // drawn later never shows a run already past.
+    let read_at = use_memo(move || {
+        let _ = jobs.read();
+        std::time::Instant::now()
+    });
+    let now = list
+        .as_ref()
+        .map_or(0, |l| l.clock(read_at.read().elapsed()));
 
     let selected_id = use_memo(move || {
         let (chosen, drafting) = {

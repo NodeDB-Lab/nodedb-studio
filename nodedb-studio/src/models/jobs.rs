@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::cron::{CronError, Schedule};
+use crate::models::cron::{CronDialect, CronError, Schedule};
 use crate::models::feeds::Tone;
 use crate::models::zone::Zone;
 use crate::state::caps::jobs::JobsCaps;
@@ -123,6 +123,15 @@ pub struct JobList {
     pub jobs: Vec<ScheduledJob>,
 }
 
+impl JobList {
+    /// The clock a preview counts from, `since_read` after the list was
+    /// read: an edit made later must not show a run already past.
+    pub fn clock(&self, since_read: std::time::Duration) -> i64 {
+        self.observed_at
+            .saturating_add(i64::try_from(since_read.as_secs()).unwrap_or(i64::MAX))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobRun {
     pub id: String,
@@ -231,6 +240,18 @@ impl JobForm {
             false => Zone::Utc,
         };
         Ok(schedule.next_runs(now, zone, count))
+    }
+
+    /// Whether a job created at `now` can run before its first listed run,
+    /// in the current minute. NodeDB fires a new schedule in the minute it
+    /// is created when the cron matches it.
+    pub fn runs_this_minute(&self, now: i64, caps: &JobsCaps) -> bool {
+        if caps.cron != CronDialect::NodeDb {
+            return false;
+        }
+        let minute = now - now.rem_euclid(60);
+        self.next_runs(minute - 1, 1, caps)
+            .is_ok_and(|runs| runs.first() == Some(&minute))
     }
 
     /// What stops the form from saving, against the server `caps` describes.
@@ -574,5 +595,42 @@ mod tests {
         ] {
             assert!(!is_block(bad), "{bad}");
         }
+    }
+
+    /// A list read at 01:55 and an edit at 02:30: the next run of
+    /// `0 2 * * *` is tomorrow, not 02:00 today.
+    #[test]
+    fn a_preview_counts_from_now_not_from_the_read() {
+        let list = JobList {
+            observed_at: epoch(2026, 6, 13, 1, 55, 0),
+            jobs: Vec::new(),
+        };
+        let now = list.clock(std::time::Duration::from_secs(35 * 60));
+        assert_eq!(now, epoch(2026, 6, 13, 2, 30, 0));
+        let mut f = JobForm::of(&listed());
+        f.cron = "0 2 * * *".into();
+        let next = f
+            .next_runs(now, 1, &JobsCaps::nodedb_0_6())
+            .expect("parses");
+        assert_eq!(date_minute(next[0], 0), "2026-06-14 02:00");
+    }
+
+    /// NodeDB considers the current minute for a schedule it has not fired
+    /// yet (`pending_minute_ticks` with no last tick): a new job whose cron
+    /// matches this minute runs in it.
+    #[test]
+    fn a_new_job_can_run_in_the_minute_it_is_created_on_nodedb() {
+        let n = JobsCaps::nodedb_0_6();
+        let at = epoch(2026, 6, 13, 2, 0, 40);
+        let mut f = JobForm::of(&listed());
+        f.cron = "0 2 * * *".into();
+        assert!(f.runs_this_minute(at, &n));
+        assert!(!f.runs_this_minute(at + 60, &n));
+        assert!(
+            !f.runs_this_minute(at, &JobsCaps::all()),
+            "the mock runs nothing"
+        );
+        f.cron = "@daily".into();
+        assert!(!f.runs_this_minute(at, &n));
     }
 }

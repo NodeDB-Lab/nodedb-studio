@@ -124,6 +124,14 @@ pub fn ReviewSheet(
                         }
                     }
                 }
+                if creating && form.runs_this_minute(now, &caps) {
+                    div { class: "callout warn",
+                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                        span {
+                            "{form.cron} matches the current minute. NodeDB runs a new job in the minute it is created, so {name} can run at once, before the first run listed below."
+                        }
+                    }
+                }
                 div { class: "review-block",
                     h3 { class: "section-title", "Next executions (UTC)" }
                     if next.is_empty() {
