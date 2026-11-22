@@ -233,6 +233,12 @@ fn field_bits(field: Field, text: &str, dialect: CronDialect) -> Result<u64, Cro
     Ok(bits)
 }
 
+/// The five fields of `expression` joined by one space, the form Studio
+/// sends: `"0  2 * * *\n"` is `"0 2 * * *"`.
+pub fn normalized(expression: &str) -> String {
+    expression.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Schedule {
     pub fn parse(expression: &str, dialect: CronDialect) -> Result<Schedule, CronError> {
         let trimmed = expression.trim();
@@ -620,5 +626,10 @@ mod tests {
             runs_in(N, "0 9 * * 1-5", now(), Zone::Utc, 3),
             runs("0 9 * * mon-fri", now(), Zone::Utc, 3)
         );
+    }
+
+    #[test]
+    fn the_sent_form_has_single_spaces() {
+        assert_eq!(normalized("  0   2 *\t* *\n"), "0 2 * * *");
     }
 }

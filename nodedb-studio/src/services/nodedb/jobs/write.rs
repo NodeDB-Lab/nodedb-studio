@@ -1,0 +1,183 @@
+//! The statements a job change sends, and what Studio says when the server
+//! did not confirm one.
+//!
+//! NodeDB 0.6.2 binds no `$n` in schedule statements. The name passes the
+//! identifier check, the cron passes the NodeDB dialect and goes in as a
+//! string literal, and the SQL body is the user's own block after `AS`: the
+//! parser reads everything after the header's `AS` as the body, so the body
+//! never reaches the header.
+
+use nodedb_types::error::ErrorDetails;
+
+use crate::models::cron::normalized;
+use crate::models::jobs::{JobForm, OverlapPolicy};
+use crate::services::error::StudioError;
+use crate::services::nodedb::sql::{ident, literal};
+use crate::state::caps::jobs::JobsCaps;
+
+/// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.6.2's rules
+/// first. Returns the statement and the cron it sends.
+pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
+    if let Some(issue) = form
+        .issues(&[], None, &JobsCaps::nodedb_0_6())
+        .into_iter()
+        .next()
+    {
+        return Err(StudioError::Refused {
+            reason: issue.message,
+        });
+    }
+    let allow = match form.overlap {
+        OverlapPolicy::Skip => false,
+        OverlapPolicy::Allow => true,
+        OverlapPolicy::Queue => {
+            return Err(StudioError::Unsupported {
+                what: "the Queue overlap policy: NodeDB 0.6.2 either skips a run while one is running or runs both".to_string(),
+            });
+        }
+    };
+    let name = ident(form.name.trim(), "job")?;
+    let cron = normalized(&form.cron);
+    let sql = format!(
+        "CREATE SCHEDULE {name} CRON {} WITH (ALLOW_OVERLAP = {allow}) AS {}",
+        literal(&cron),
+        form.sql.trim()
+    );
+    Ok((sql, cron))
+}
+
+/// `ALTER SCHEDULE ... SET CRON` with the cron as sent.
+pub(super) fn set_cron(name: &str, cron: &str) -> Result<String, StudioError> {
+    Ok(format!(
+        "ALTER SCHEDULE {} SET CRON {}",
+        ident(name, "job")?,
+        literal(cron)
+    ))
+}
+
+/// `ALTER SCHEDULE ... ENABLE` or `DISABLE`.
+pub(super) fn set_enabled(name: &str, enabled: bool) -> Result<String, StudioError> {
+    let action = if enabled { "ENABLE" } else { "DISABLE" };
+    Ok(format!("ALTER SCHEDULE {} {action}", ident(name, "job")?))
+}
+
+/// Whether `e` leaves a write's outcome unknown: the statement can have run
+/// before the answer was lost. A server's refusal is a known outcome.
+pub(in crate::services::nodedb) fn unanswered(e: &StudioError) -> bool {
+    let (StudioError::Connection(n) | StudioError::Server(n)) = e else {
+        return false;
+    };
+    matches!(
+        n.details(),
+        ErrorDetails::SyncConnectionFailed
+            | ErrorDetails::NodeUnreachable
+            | ErrorDetails::NotLeader { .. }
+            | ErrorDetails::DeadlineExceeded
+            | ErrorDetails::Dispatch { .. }
+    )
+}
+
+/// The server accepted `what` and the job list does not show it.
+pub(super) fn not_applied(what: &str) -> StudioError {
+    StudioError::Refused {
+        reason: format!(
+            "The server accepted {what}, but its job list does not show the change. NodeDB 0.6.2 can accept a statement and not apply it. Read the list again before you try again."
+        ),
+    }
+}
+
+/// Studio cannot tell whether `what` applied.
+pub(super) fn outcome_unknown(what: &str, cause: &StudioError) -> StudioError {
+    StudioError::Refused {
+        reason: format!(
+            "The outcome of {what} is unknown: {cause}. Read the job list before you try again."
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nodedb_client::NodeDbError;
+
+    use super::*;
+
+    fn form() -> JobForm {
+        let mut f = JobForm::blank("", "nodedb");
+        f.name = "nightly".into();
+        f.cron = " 0  2 * * 1 ".into();
+        f.sql = "BEGIN INSERT INTO t (id) VALUES ('it''s'); END".into();
+        f
+    }
+
+    #[test]
+    fn create_sends_the_name_the_normal_cron_the_overlap_and_the_block() {
+        let (sql, cron) = create(&form()).expect("builds");
+        assert_eq!(cron, "0 2 * * 1");
+        assert_eq!(
+            sql,
+            "CREATE SCHEDULE nightly CRON '0 2 * * 1' WITH (ALLOW_OVERLAP = false) AS BEGIN INSERT INTO t (id) VALUES ('it''s'); END"
+        );
+        let mut f = form();
+        f.overlap = OverlapPolicy::Allow;
+        assert!(
+            create(&f)
+                .expect("builds")
+                .0
+                .contains("ALLOW_OVERLAP = true")
+        );
+    }
+
+    #[test]
+    fn create_refuses_what_nodedb_would_refuse_or_ignore() {
+        let mut f = form();
+        f.cron = "@daily".into();
+        assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
+        let mut f = form();
+        f.sql = "INSERT INTO t (id) VALUES ('a')".into();
+        assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
+        let mut f = form();
+        f.name = "Bad-Name".into();
+        assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
+        let mut f = form();
+        f.overlap = OverlapPolicy::Queue;
+        assert!(matches!(create(&f), Err(StudioError::Unsupported { .. })));
+    }
+
+    #[test]
+    fn alter_statements_check_the_name() {
+        assert_eq!(
+            set_cron("nightly", "0 2 * * *").expect("builds"),
+            "ALTER SCHEDULE nightly SET CRON '0 2 * * *'"
+        );
+        assert_eq!(
+            set_enabled("nightly", false).expect("builds"),
+            "ALTER SCHEDULE nightly DISABLE"
+        );
+        assert_eq!(
+            set_enabled("nightly", true).expect("builds"),
+            "ALTER SCHEDULE nightly ENABLE"
+        );
+        assert!(set_enabled("a; DROP SCHEDULE b", true).is_err());
+        assert!(set_cron("a b", "* * * * *").is_err());
+    }
+
+    #[test]
+    fn only_a_lost_answer_leaves_the_outcome_unknown() {
+        for lost in [
+            NodeDbError::deadline_exceeded(),
+            NodeDbError::sync_connection_failed("I/O: early eof"),
+            NodeDbError::node_unreachable("gone"),
+            NodeDbError::dispatch("channel closed"),
+        ] {
+            assert!(unanswered(&StudioError::from(lost.clone())), "{lost}");
+        }
+        for answered in [
+            StudioError::from(NodeDbError::bad_request("invalid cron")),
+            StudioError::from(NodeDbError::authorization_denied("schedule")),
+            StudioError::NotConnected,
+            StudioError::TransactionOpen,
+        ] {
+            assert!(!unanswered(&answered), "{answered}");
+        }
+    }
+}
