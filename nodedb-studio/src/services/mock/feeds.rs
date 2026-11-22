@@ -4,7 +4,9 @@ use async_trait::async_trait;
 
 use crate::data::mock;
 use crate::models::feeds::draft::{FeedDraft, FeedPreview};
-use crate::models::feeds::{ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession};
+use crate::models::feeds::{
+    ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession, TailStart,
+};
 use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
 use crate::services::mock::MockConnectionService;
@@ -62,9 +64,13 @@ impl FeedData for MockConnectionService {
         apply_write(self.behavior, || self.feeds.borrow_mut().delete(id)).await
     }
 
-    async fn open_feed_session(&self, feed: &str) -> Result<FeedSession, StudioError> {
+    async fn open_feed_session(
+        &self,
+        feed: &str,
+        start: TailStart,
+    ) -> Result<FeedSession, StudioError> {
         // Opening a session is not a read: it works while reads fail.
-        self.feeds.borrow().consumers(feed)?;
+        self.feeds.borrow_mut().open(feed, start)?;
         Ok(FeedSession {
             id: 0,
             feed: feed.to_string(),

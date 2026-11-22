@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use nodedb_client::{NativeClient, NodeDbError};
 
-use crate::models::feeds::{FeedEvent, FeedSession};
+use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::feeds::cursor::Cursor;
@@ -135,6 +135,31 @@ async fn drop_group(client: &NativeClient, group: &str, feed: &str) -> Result<()
     Ok(())
 }
 
+/// Move a new group's cursor to the newest change the server holds, per
+/// partition, and return the cursor that says so.
+///
+/// Each position comes from the server's own `SHOW PARTITIONS`, so the
+/// commit never names a position the server did not report. An event that
+/// arrives after the `SHOW` has a higher position and stays readable. A
+/// partition with no retained event is not listed and stays at its start.
+/// `SHOW PARTITIONS` scans the whole buffer: it runs once, at open.
+async fn start_now(client: &NativeClient, feed: &str, group: &str) -> Result<Cursor, StudioError> {
+    let latest = decode::latest_positions(&to_table(
+        &client.query(&format!("SHOW PARTITIONS ON {feed}")).await?,
+    ))?;
+    let mut cursor = Cursor::default();
+    for (partition, pos) in latest {
+        client
+            .query(&format!(
+                "COMMIT OFFSET PARTITION {partition} AT {pos} ON {feed} CONSUMER GROUP {group}"
+            ))
+            .await?;
+        cursor.returned([(partition, pos)]);
+        cursor.committed(partition, pos);
+    }
+    Ok(cursor)
+}
+
 fn gone() -> StudioError {
     StudioError::Refused {
         reason: "This tail is no longer open: it was stopped, or Studio connected again since it opened. Start the tail again.".to_string(),
@@ -173,12 +198,14 @@ impl NodeDbConnectionService {
         }
     }
 
-    /// Drop and create the user's group on `feed`, then remember the tail.
-    /// The cursor of a new group is the oldest event the server still
-    /// holds. A user who may not create a group gets the server's error.
+    /// Drop and create this run's group on `feed`, then remember the tail.
+    /// A new group's cursor is the oldest event the server still holds:
+    /// `TailStart::Now` moves it to the newest one first. A user who may
+    /// not create a group gets the server's error.
     pub(in crate::services::nodedb) async fn open_tail(
         &self,
         feed: &str,
+        start: TailStart,
     ) -> Result<FeedSession, StudioError> {
         let feed = object(feed, "change feed")?.to_string();
         let (sid, user, database) = {
@@ -212,6 +239,17 @@ impl NodeDbConnectionService {
         if !groups_on(&client, &feed).await?.contains(&group) {
             return Err(not_applied(&format!("CREATE CONSUMER GROUP {group}")));
         }
+        let cursor = match start {
+            TailStart::Oldest => Cursor::default(),
+            TailStart::Now => match start_now(&client, &feed, &group).await {
+                Ok(cursor) => cursor,
+                Err(e) => {
+                    // Half a start is no start: nothing reads this group.
+                    let _ = drop_group(&client, &group, &feed).await;
+                    return Err(e);
+                }
+            },
+        };
         let id = next_id();
         let registered = {
             let mut s = self.session.borrow_mut();
@@ -228,7 +266,7 @@ impl NodeDbConnectionService {
                             feed: feed.clone(),
                             database,
                             group: group.clone(),
-                            cursor: Cursor::default(),
+                            cursor,
                         },
                     );
                     true

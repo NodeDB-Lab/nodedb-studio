@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::models::feeds::draft::{CheckStatus, FeedDraft};
-use crate::models::feeds::{ChangeOp, FeedEvent, FeedSession};
+use crate::models::feeds::{ChangeOp, FeedEvent, FeedSession, TailStart};
 use crate::services::connection_service::ConnectionService;
 use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
@@ -125,7 +125,10 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     const FEED: &str = "studio_probe_s_skip";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
-    let session = svc.open_feed_session(FEED).await.expect("the tail opens");
+    let session = svc
+        .open_feed_session(FEED, TailStart::Now)
+        .await
+        .expect("the tail opens");
     assert!(groups_on(&svc, FEED).await.contains(&session.group));
     const WATCHER: &str = "studio_probe_s_watch";
     quietly(
@@ -169,6 +172,47 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 
+/// A tail from now skips what the server held when it opened, and shows
+/// what arrives after. A tail from the oldest change shows both.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
+    const FEED: &str = "studio_probe_s_start";
+    const WATCHER: &str = "studio_probe_s_startw";
+    let svc = live().await;
+    fresh_feed(&svc, FEED).await;
+    quietly(
+        &svc,
+        &[&format!("CREATE CONSUMER GROUP {WATCHER} ON {FEED}")],
+    )
+    .await;
+    upsert(&svc, &["s1", "s2"]).await;
+    buffered(&svc, FEED, WATCHER, 2).await;
+
+    let now = svc
+        .open_feed_session(FEED, TailStart::Now)
+        .await
+        .expect("opens from now");
+    // Nothing is due: the open committed the server's own positions.
+    svc.commit_feed_offsets(&now)
+        .await
+        .expect("nothing to commit");
+    upsert(&svc, &["s3"]).await;
+    buffered(&svc, FEED, WATCHER, 3).await;
+    let read = read_until(&svc, &now, 100, 1).await;
+    assert_eq!(records(&read), records_of(&["s3"]), "only what came after");
+    svc.close_feed_session(&now).await.expect("closes");
+
+    let oldest = svc
+        .open_feed_session(FEED, TailStart::Oldest)
+        .await
+        .expect("opens from the oldest");
+    let read = read_until(&svc, &oldest, 100, 3).await;
+    assert_eq!(records(&read), records_of(&["s1", "s2", "s3"]));
+    svc.close_feed_session(&oldest).await.expect("closes");
+    quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
 /// Reads repeat until a commit. Reopening in one Studio run replaces the
 /// run's own group. Groups of the user's other runs are reported, left
 /// alone, and capped.
@@ -178,7 +222,10 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     const FEED: &str = "studio_probe_s_rep";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
-    let first = svc.open_feed_session(FEED).await.expect("the tail opens");
+    let first = svc
+        .open_feed_session(FEED, TailStart::Now)
+        .await
+        .expect("the tail opens");
     upsert(&svc, &["r1", "r2"]).await;
     let once = read_until(&svc, &first, 100, 2).await;
     let twice = svc.read_feed_events(&first, 100).await.expect("a read");
@@ -206,7 +253,10 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
         &[&format!("CREATE CONSUMER GROUP {} ON {FEED}", ghosts[0])],
     )
     .await;
-    let again = svc.open_feed_session(FEED).await.expect("reopens");
+    let again = svc
+        .open_feed_session(FEED, TailStart::Oldest)
+        .await
+        .expect("reopens");
     assert_eq!(again.group, first.group, "one group per user, run and feed");
     assert_eq!(again.others, ghosts[..1], "another run's group is reported");
     let replay = read_until(&svc, &again, 100, 2).await;
@@ -222,7 +272,7 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
         quietly(&svc, &[&format!("CREATE CONSUMER GROUP {g} ON {FEED}")]).await;
     }
     assert!(matches!(
-        svc.open_feed_session(FEED).await,
+        svc.open_feed_session(FEED, TailStart::Now).await,
         Err(StudioError::Refused { .. })
     ));
     svc.close_feed_session(&again).await.expect("closes");
@@ -240,7 +290,10 @@ async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
     const FEED: &str = "studio_probe_s_stale";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
-    let old = svc.open_feed_session(FEED).await.expect("the tail opens");
+    let old = svc
+        .open_feed_session(FEED, TailStart::Now)
+        .await
+        .expect("the tail opens");
     svc.connect("probe", &creds())
         .await
         .expect("connects again");
@@ -255,7 +308,10 @@ async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
         groups_on(&svc, FEED).await.contains(&old.group),
         "it leaked"
     );
-    let new = svc.open_feed_session(FEED).await.expect("opens");
+    let new = svc
+        .open_feed_session(FEED, TailStart::Now)
+        .await
+        .expect("opens");
     assert_ne!(new.id, old.id);
     svc.close_feed_session(&new).await.expect("closes");
     assert!(groups_on(&svc, FEED).await.is_empty());
@@ -277,7 +333,7 @@ async fn live_feeds_a_reader_cannot_open_a_tail() {
     .await;
     let (reader, _) = live_as("studio_probe_s_ro", "sprobe-ro-1").await;
     let e = reader
-        .open_feed_session(FEED)
+        .open_feed_session(FEED, TailStart::Now)
         .await
         .expect_err("a readonly user cannot create a group");
     assert!(

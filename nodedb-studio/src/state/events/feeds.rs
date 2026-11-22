@@ -4,7 +4,7 @@
 //! window shows and never what the server delivers.
 
 use crate::models::feeds::draft::FeedDraft;
-use crate::models::feeds::{FeedEvent, FeedSession};
+use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
 
 /// The most events the tail holds on screen. The oldest drop first.
 pub const TAIL_LIMIT: usize = 200;
@@ -47,6 +47,10 @@ pub struct Tail {
     /// Why the last read or commit failed, as a sentence. The events
     /// already shown stay, marked stale.
     pub error: Option<String>,
+    /// Where the tail started reading.
+    pub start: TailStart,
+    /// When the tail opened: `13:40:04`, UTC.
+    pub opened_at: String,
 }
 
 impl Tail {
@@ -94,11 +98,14 @@ impl Tail {
         self.shown.truncate(TAIL_LIMIT);
     }
 
-    /// Start observing `feed` with `session`. The old buffer goes.
-    pub fn start(&mut self, feed: &str, session: FeedSession) {
+    /// Start observing `feed` with `session`, read from `start`, opened at
+    /// `opened_at`. The old buffer goes.
+    pub fn start(&mut self, feed: &str, session: FeedSession, start: TailStart, opened_at: &str) {
         *self = Tail {
             feed: Some(feed.to_string()),
             session: Some(session),
+            start,
+            opened_at: opened_at.to_string(),
             ..Tail::default()
         };
     }
@@ -262,6 +269,8 @@ mod tests {
                 group: "studio_feed_01".into(),
                 others: Vec::new(),
             },
+            TailStart::Now,
+            "13:40:04",
         );
         t
     }
@@ -331,6 +340,8 @@ mod tests {
                 group: "g".into(),
                 others: Vec::new(),
             },
+            TailStart::Now,
+            "13:40:04",
         );
         assert!(t.shown.is_empty());
         assert!(t.is_for("feed_02"));

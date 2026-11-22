@@ -4,13 +4,13 @@
 //! three retained events on `sales_changes`, and a warehouse webhook that
 //! retried one of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::feed_history::{attempts, consumers, retained, upcoming};
 use crate::models::feeds::draft::FeedDraft;
 use crate::models::feeds::{
     Backoff, ChangeFeed, ChangeOp, DeliveryAttempt, DeliveryKind, FeedConsumer, FeedDelivery,
-    FeedEvent, FeedSettings, FeedState, StartPosition,
+    FeedEvent, FeedSettings, FeedState, StartPosition, TailStart,
 };
 use crate::services::error::StudioError;
 
@@ -133,6 +133,8 @@ pub struct FeedStore {
     extra_consumers: BTreeMap<String, Vec<FeedConsumer>>,
     committed: BTreeMap<String, usize>,
     read_end: BTreeMap<String, usize>,
+    /// Feeds whose tail started at the oldest retained event.
+    from_oldest: BTreeSet<String>,
 }
 
 impl FeedStore {
@@ -143,6 +145,7 @@ impl FeedStore {
             extra_consumers: BTreeMap::new(),
             committed: BTreeMap::new(),
             read_end: BTreeMap::new(),
+            from_oldest: BTreeSet::new(),
         }
     }
 
@@ -291,11 +294,32 @@ impl FeedStore {
         Ok(())
     }
 
+    /// Start a tail on `id` at `start`, with a fresh cursor.
+    pub fn open(&mut self, id: &str, start: TailStart) -> Result<(), StudioError> {
+        self.find(id)?;
+        self.reset(id);
+        match start {
+            TailStart::Now => {}
+            TailStart::Oldest => {
+                self.from_oldest.insert(id.to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Up to `limit` events from the committed cursor. Reading never moves it.
     pub fn peek(&self, id: &str, limit: usize) -> Result<Vec<FeedEvent>, StudioError> {
+        let feed = self.find(id)?;
         let start = self.committed.get(id).copied().unwrap_or(0);
-        Ok(upcoming(self.find(id)?)
+        // The retained events are newest first: a tail reads oldest first.
+        let held = if self.from_oldest.contains(id) {
+            retained(feed).into_iter().rev().collect()
+        } else {
+            Vec::new()
+        };
+        Ok(held
             .into_iter()
+            .chain(upcoming(feed))
             .skip(start)
             .take(limit)
             .collect())
@@ -316,6 +340,7 @@ impl FeedStore {
     pub fn reset(&mut self, id: &str) {
         self.committed.remove(id);
         self.read_end.remove(id);
+        self.from_oldest.remove(id);
     }
 }
 

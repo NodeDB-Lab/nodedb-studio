@@ -125,6 +125,29 @@ pub(in crate::services::nodedb) fn group_names(table: &Table) -> Result<Vec<Stri
     })
 }
 
+/// `SHOW PARTITIONS ON <feed>`: each partition that holds an event, with
+/// the position of its newest one. A partition with no retained event is
+/// not listed.
+pub(in crate::services::nodedb) fn latest_positions(
+    table: &Table,
+) -> Result<Vec<(u32, Pos)>, StudioError> {
+    decode_rows(
+        table,
+        &[
+            "partition_id",
+            "earliest_offset",
+            "latest_offset",
+            "event_count",
+        ],
+        |r| {
+            Ok((
+                number(r.field("partition_id")?, "partition_id")?,
+                Pos::parse(r.field("latest_offset")?)?,
+            ))
+        },
+    )
+}
+
 /// `2026-06-13 13:40:04.100`, UTC, from epoch milliseconds.
 fn received_at(ms: u64) -> String {
     let secs = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
@@ -348,6 +371,22 @@ mod tests {
         );
         let bad = table(&cols, &[&["x", "src", "INSERT,TRUNCATE", "json", "n", "1"]]);
         assert!(feeds(&bad, "default").is_err());
+    }
+
+    #[test]
+    fn partitions_give_their_newest_position() {
+        let cols = [
+            "partition_id",
+            "earliest_offset",
+            "latest_offset",
+            "event_count",
+        ];
+        let t = table(&cols, &[&["0", "0:874:1", "0:875:2", "2"]]);
+        let out = latest_positions(&t).expect("decodes");
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].0, out[0].1.to_string()), (0, "0:875:2".into()));
+        assert!(latest_positions(&table(&cols, &[&["0", "0:1:2", "0:875", "1"]])).is_err());
+        assert!(latest_positions(&table(&["setting"], &[&[""]])).is_err());
     }
 
     #[test]

@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 
 use crate::models::feeds::draft::{FeedDraft, FeedPreview};
-use crate::models::feeds::{ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession};
+use crate::models::feeds::{
+    ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession, TailStart,
+};
 use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -69,8 +71,12 @@ impl FeedData for NodeDbConnectionService {
         self.stream_drop(id).await
     }
 
-    async fn open_feed_session(&self, feed: &str) -> Result<FeedSession, StudioError> {
-        self.open_tail(feed).await
+    async fn open_feed_session(
+        &self,
+        feed: &str,
+        start: TailStart,
+    ) -> Result<FeedSession, StudioError> {
+        self.open_tail(feed, start).await
     }
 
     async fn read_feed_events(

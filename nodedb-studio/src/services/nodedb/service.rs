@@ -605,7 +605,8 @@ mod tests {
             others: Vec::new(),
         };
         assert!(matches!(
-            svc.open_feed_session("feed_01").await,
+            svc.open_feed_session("feed_01", crate::models::feeds::TailStart::Now)
+                .await,
             Err(StudioError::NotConnected)
         ));
         assert!(matches!(

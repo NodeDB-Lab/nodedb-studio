@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
-use crate::models::feeds::{ChangeFeed, FeedEvent, export_jsonl};
+use crate::models::feeds::{ChangeFeed, FeedEvent, TailStart, export_jsonl};
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
@@ -48,6 +48,18 @@ pub fn empty_label(history: bool, running: bool) -> &'static str {
         (false, false) => {
             "Start the tail to read this feed's events. This server reads a feed only through Studio's tail."
         }
+    }
+}
+
+/// Which changes the tail shows, by where it started.
+pub fn since_label(start: TailStart, opened_at: &str) -> String {
+    match start {
+        TailStart::Now => format!(
+            "Showing changes since {opened_at} UTC, when this tail opened. The server still holds earlier changes (up to 24 h or 1,000,000 events), and Studio does not show them."
+        ),
+        TailStart::Oldest => format!(
+            "Showing changes from the oldest one the server still held when this tail opened at {opened_at} UTC."
+        ),
     }
 }
 
@@ -219,18 +231,34 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 button {
                     class: "btn",
                     disabled: selected.is_none(),
-                    title: if history { format!("Open a Studio session on {feed_name}, starting at the latest event") } else { format!("Open a Studio session on {feed_name}. It reads from the oldest event the server still holds, then new ones as they arrive.") },
+                    title: "Open a Studio session on {feed_name}, starting after the newest change",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
                             let backend = backend.clone();
-                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id).await });
+                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Now).await });
                         }
                     },
                     Ico { icon: Icon::Play, size: 16 }
                     "Start tail"
+                }
+                button {
+                    class: "btn",
+                    disabled: selected.is_none(),
+                    title: "Open a Studio session on {feed_name}, starting at the oldest change the server still holds",
+                    onclick: {
+                        let backend = backend.clone();
+                        let id = selected_id.clone();
+                        move |_| {
+                            let Some(id) = id.clone() else { return };
+                            let backend = backend.clone();
+                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Oldest).await });
+                        }
+                    },
+                    Ico { icon: Icon::History, size: 16 }
+                    "Start from the oldest retained change"
                 }
             }
             button {
@@ -304,6 +332,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                     }
                 }
             }
+        }
+        if own_tail && !history && !tail.opened_at.is_empty() {
+            div { class: "insp-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
         }
         if let Some(e) = tail.error.clone() {
             div { class: "callout warn notice-line", role: "alert",
@@ -399,7 +430,10 @@ mod tests {
     async fn tail_events_sit_above_the_retained_ones_without_repeats() {
         let svc = MockConnectionService::ready();
         let retained = svc.recent_events("feed_01").await.expect("events");
-        let session = svc.open_feed_session("feed_01").await.expect("session");
+        let session = svc
+            .open_feed_session("feed_01", crate::models::feeds::TailStart::Now)
+            .await
+            .expect("session");
         let live = svc.read_feed_events(&session, 2).await.expect("read");
         let all = displayed(&live, &retained);
         assert_eq!(all.len(), 5);
@@ -416,6 +450,14 @@ mod tests {
             assert!(!text.contains("retained"), "{text}");
         }
         assert!(empty_label(false, true).starts_with("No new events yet"));
+    }
+
+    #[test]
+    fn the_panel_says_where_the_tail_started() {
+        let now = since_label(TailStart::Now, "13:40:04");
+        assert!(now.starts_with("Showing changes since 13:40:04 UTC, when this tail opened."));
+        assert!(now.contains("Studio does not show them"));
+        assert!(since_label(TailStart::Oldest, "13:40:04").contains("oldest"));
     }
 
     #[test]

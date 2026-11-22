@@ -434,6 +434,16 @@ pub struct DeliveryAttempt {
     pub detail: String,
 }
 
+/// Where Studio's tail starts reading a feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TailStart {
+    /// After the newest change the server holds when the tail opens.
+    #[default]
+    Now,
+    /// At the oldest change the server still holds.
+    Oldest,
+}
+
 /// A Studio observation session on a feed. Studio reads under its own
 /// consumer group and never advances a production consumer's checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

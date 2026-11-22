@@ -5,9 +5,17 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
-use crate::models::feeds::DeliveryKind;
+use crate::models::feeds::{DeliveryKind, TailStart};
+use crate::models::format::clock_second;
 use crate::services::backend::Backend;
 use crate::state::events::feeds::{EditorMode, FeedsUi, Notice};
+
+/// Seconds since the epoch, UTC.
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
 
 /// Select feed `id`. The tail belongs to one feed, so selecting another
 /// ends it.
@@ -30,11 +38,18 @@ pub async fn select(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
     }
 }
 
-/// Open a Studio observation session on `feed` and start the tail.
-pub async fn start_tail(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, feed: String) {
+/// Open a Studio observation session on `feed`, reading from `start`, and
+/// start the tail.
+pub async fn start_tail(
+    mut ui: Signal<FeedsUi>,
+    backend: Rc<dyn Backend>,
+    feed: String,
+    start: TailStart,
+) {
     // The previous session, if any, ends first: one tail at a time.
     stop_tail(ui, backend.clone()).await;
-    match backend.open_feed_session(&feed).await {
+    let opened_at = clock_second(now_secs(), 0);
+    match backend.open_feed_session(&feed, start).await {
         Ok(session) => {
             let mut w = ui.write();
             if !session.others.is_empty() {
@@ -43,7 +58,7 @@ pub async fn start_tail(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, feed:
                     session.others.join(", ")
                 )));
             }
-            w.tail.start(&feed, session);
+            w.tail.start(&feed, session, start, &opened_at);
         }
         Err(e) => {
             ui.write().notice = Some(Notice::err(format!("Could not start the tail: {e}")));
