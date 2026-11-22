@@ -11,11 +11,7 @@ use crate::state::events::matviews::ViewsUi;
 
 /// Start a manual refresh of `view`.
 pub async fn refresh(mut ui: Signal<ViewsUi>, backend: Rc<dyn Backend>, view: MaterializedView) {
-    {
-        let mut w = ui.write();
-        w.refreshing = true;
-        w.confirm_refresh = false;
-    }
+    let key = ui.write().start_refresh(&view.id);
     let result = backend.refresh_view(&view.id).await;
-    ui.write().refreshed(&view.name, result);
+    ui.write().refreshed(&key, &view.name, result);
 }

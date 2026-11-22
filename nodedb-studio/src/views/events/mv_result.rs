@@ -9,11 +9,12 @@ use crate::components::pager::Pager;
 use crate::models::matviews::MaterializedView;
 use crate::services::backend::Backend;
 use crate::state::events::EventsUi;
+use crate::state::events::jobs::use_scope;
 
 #[component]
 pub fn ResultRows(view: MaterializedView, page: usize, page_size: usize) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().views;
     let epoch = use_memo(move || ui.read().epoch);
     let key = (view.id.clone(), page, page_size);
@@ -21,7 +22,7 @@ pub fn ResultRows(view: MaterializedView, page: usize, page_size: usize) -> Elem
         let backend = backend.clone();
         use_resource(use_reactive!(|key| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move {
                 let (id, page, size) = key;
                 backend.view_rows(&id, page, size).await

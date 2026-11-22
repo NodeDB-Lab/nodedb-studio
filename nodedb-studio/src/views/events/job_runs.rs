@@ -15,6 +15,7 @@ use crate::models::jobs::{JobRun, LogLine, RunState, ScheduledJob};
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::{JobsCaps, jobs_caps};
 use crate::state::events::EventsUi;
+use crate::state::events::jobs::use_scope;
 use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::job_tasks;
@@ -53,7 +54,7 @@ pub fn duration_label(ms: Option<u64>) -> String {
 #[component]
 pub fn RunsPanel(job: ScheduledJob) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().jobs;
     let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
@@ -62,7 +63,7 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.job_runs(&id).await }
         }))
     };
@@ -191,7 +192,7 @@ fn LogLines(lines: Vec<LogLine>) -> Element {
 #[component]
 pub fn LogPanel(job: ScheduledJob, full: bool) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().jobs;
     let copier = use_copier();
     let epoch = use_memo(move || ui.read().epoch);
@@ -200,7 +201,7 @@ pub fn LogPanel(job: ScheduledJob, full: bool) -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.job_runs(&id).await }
         }))
     };
@@ -217,7 +218,7 @@ pub fn LogPanel(job: ScheduledJob, full: bool) -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|run_id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move {
                 match run_id {
                     Some(id) => backend.job_log(&id).await,

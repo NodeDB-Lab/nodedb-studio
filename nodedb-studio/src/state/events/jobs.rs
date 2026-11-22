@@ -1,9 +1,41 @@
 //! Scheduled jobs page state: the selection, the edit buffer, and the
 //! review step.
 
+use dioxus::prelude::*;
+
 use crate::models::jobs::{JobForm, ScheduledJob};
 use crate::services::error::StudioError;
+use crate::state::connection::ActiveConnection;
 use crate::state::events::feeds::Notice;
+
+/// The connection and database a list was read on. Schedules and
+/// materialized views are per database, so a list belongs to both.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scope {
+    pub connection: Option<String>,
+    pub database: Option<String>,
+}
+
+impl Scope {
+    /// `On database x: ` before a notice from another scope.
+    fn prefix(&self) -> String {
+        match &self.database {
+            Some(db) => format!("On database {db}: "),
+            None => String::new(),
+        }
+    }
+}
+
+/// The connection name and its current database, read reactively. A read
+/// of per-database data depends on it, so a database switch reads again.
+pub fn use_scope() -> Memo<Scope> {
+    let conn = use_context::<Memo<Option<String>>>();
+    let active = use_context::<Signal<Option<ActiveConnection>>>();
+    use_memo(move || Scope {
+        connection: conn(),
+        database: active.read().as_ref().map(|c| c.current_database.clone()),
+    })
+}
 
 /// What the editor holds: edits to one job, or a new job.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,12 +75,50 @@ pub struct JobsUi {
     pub notice: Option<crate::state::events::feeds::Notice>,
     /// Bumps after a write, so reads run again.
     pub epoch: u32,
+    /// The scope the state above belongs to.
+    pub scope: Option<Scope>,
 }
 
 impl JobsUi {
-    /// Record how a create or save of the editor's job ended. Either way the
-    /// list is read again: a change whose answer was lost can have applied.
-    pub fn saved(&mut self, target: &Editing, result: Result<ScheduledJob, StudioError>) {
+    /// Enter `scope`. A change of connection or database clears what names
+    /// a server object: the selection, the editor and its review, the run,
+    /// the log and the notice. The filter stays.
+    pub fn enter(&mut self, scope: &Scope) {
+        // The first scope a state sees is its own: nothing was read before.
+        if self.scope.is_none() {
+            self.scope = Some(scope.clone());
+            return;
+        }
+        if self.scope.as_ref() == Some(scope) {
+            return;
+        }
+        *self = JobsUi {
+            filter: std::mem::take(&mut self.filter),
+            epoch: self.epoch,
+            scope: Some(scope.clone()),
+            ..JobsUi::default()
+        };
+    }
+
+    /// Record how a create or save of the editor's job, started in
+    /// `started_in`, ended. Either way the list is read again: a change
+    /// whose answer was lost can have applied. When the scope changed
+    /// meanwhile, only the notice says it, named by its database.
+    pub fn saved(
+        &mut self,
+        started_in: &Option<Scope>,
+        target: &Editing,
+        result: Result<ScheduledJob, StudioError>,
+    ) {
+        self.epoch += 1;
+        if self.scope != *started_in {
+            let prefix = started_in.as_ref().map(Scope::prefix).unwrap_or_default();
+            self.notice = Some(match result {
+                Ok(job) => Notice::ok(format!("{prefix}saved {}.", job.name)),
+                Err(e) => Notice::err(format!("{prefix}{e}")),
+            });
+            return;
+        }
         match result {
             Ok(job) => {
                 self.notice = Some(Notice::ok(match target {
@@ -66,19 +136,28 @@ impl JobsUi {
                 }
             }
         }
-        self.epoch += 1;
     }
 
-    /// Record how an enable or disable ended. Either way the list is read
-    /// again, so the job shows the state the server holds.
-    pub fn enabled_set(&mut self, enabled: bool, result: Result<ScheduledJob, StudioError>) {
+    /// Record how an enable or disable started in `started_in` ended.
+    /// Either way the list is read again, so the job shows the state the
+    /// server holds.
+    pub fn enabled_set(
+        &mut self,
+        started_in: &Option<Scope>,
+        enabled: bool,
+        result: Result<ScheduledJob, StudioError>,
+    ) {
+        let prefix = match self.scope != *started_in {
+            true => started_in.as_ref().map(Scope::prefix).unwrap_or_default(),
+            false => String::new(),
+        };
         self.notice = Some(match result {
             Ok(job) if enabled => Notice::ok(format!(
-                "Enabled {}. It runs on its schedule again.",
+                "{prefix}Enabled {}. It runs on its schedule again.",
                 job.name
             )),
-            Ok(job) => Notice::ok(format!("Disabled {}. Its history stays.", job.name)),
-            Err(e) => Notice::err(e.to_string()),
+            Ok(job) => Notice::ok(format!("{prefix}Disabled {}. Its history stays.", job.name)),
+            Err(e) => Notice::err(format!("{prefix}{e}")),
         });
         self.epoch += 1;
     }
@@ -159,18 +238,69 @@ mod tests {
             .as_ref()
             .map(|e| e.target.clone())
             .expect("an edit");
-        ui.saved(&target, Err(lost()));
+        ui.saved(&None, &target, Err(lost()));
         assert_eq!(ui.epoch, 1);
         assert!(
             ui.editor
                 .as_ref()
                 .is_some_and(|e| e.error.is_some() && !e.busy)
         );
-        ui.enabled_set(false, Err(lost()));
+        ui.enabled_set(&None, false, Err(lost()));
         assert_eq!(ui.epoch, 2);
         assert!(ui.notice.as_ref().is_some_and(|n| n.error));
-        ui.saved(&target, Ok(job()));
+        ui.saved(&None, &target, Ok(job()));
         assert_eq!(ui.epoch, 3);
         assert!(ui.editor.is_none());
+    }
+
+    fn scope(db: &str) -> Scope {
+        Scope {
+            connection: Some("probe".into()),
+            database: Some(db.into()),
+        }
+    }
+
+    /// A list read on one database names objects of that database only. A
+    /// switch clears every reference to them, and keeps the filter.
+    #[test]
+    fn a_database_switch_clears_what_names_its_objects() {
+        let mut ui = editing(JobForm::of(&job()));
+        ui.enter(&scope("default"));
+        ui.selected = Some("default/nightly".into());
+        ui.selected_run = Some("default/nightly@2026-11-21 16:44:05".into());
+        ui.filter = "night".into();
+        ui.notice = Some(Notice::ok("Saved nightly."));
+        ui.enter(&scope("default"));
+        assert!(ui.editor.is_some(), "the same scope keeps everything");
+        ui.enter(&scope("sales"));
+        assert_eq!(
+            (&ui.selected, &ui.selected_run, &ui.notice),
+            (&None, &None, &None)
+        );
+        assert!(ui.editor.is_none(), "no edit of another database's job");
+        assert_eq!(ui.filter, "night");
+        assert_eq!(ui.scope, Some(scope("sales")));
+    }
+
+    /// A save that finished after a switch must not select or close
+    /// anything in the new scope: it reports where it happened.
+    #[test]
+    fn a_write_that_ends_after_a_switch_only_reports() {
+        let mut ui = editing(JobForm::of(&job()));
+        ui.enter(&scope("sales"));
+        let target = ui
+            .editor
+            .as_ref()
+            .map(|e| e.target.clone())
+            .expect("an edit");
+        ui.saved(&Some(scope("default")), &target, Ok(job()));
+        assert!(ui.editor.is_some(), "the open editor is not closed");
+        assert_eq!(ui.selected, None);
+        let text = ui
+            .notice
+            .as_ref()
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
+        assert!(text.starts_with("On database default: "), "{text}");
     }
 }

@@ -19,7 +19,7 @@ use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
 use crate::state::connection::ActiveConnection;
 use crate::state::events::EventsUi;
-use crate::state::events::jobs::{Editing, JobEditor, JobsUi};
+use crate::state::events::jobs::{Editing, JobEditor, JobsUi, use_scope};
 use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::{NoticeLine, StatusText};
@@ -59,18 +59,24 @@ pub fn new_job(ui: &mut JobsUi, source: &str, owner: &str) {
 #[component]
 pub fn JobsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().jobs;
     let layout = use_context::<Signal<Workspace>>();
     let active = use_context::<Signal<Option<ActiveConnection>>>();
     let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
+    // A connection or database switch clears what names the old list's
+    // jobs, also when it happened while this tab was not shown.
+    use_effect(move || {
+        let now = scope();
+        ui.write().enter(&now);
+    });
 
     let mut jobs = {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.scheduled_jobs().await }
         })
     };
@@ -78,7 +84,7 @@ pub fn JobsTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let _conn = conn();
+            let _scope = scope();
             async move { backend.catalog().await }
         })
     };

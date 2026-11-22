@@ -19,6 +19,7 @@ use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
+use crate::state::events::jobs::use_scope;
 use crate::state::events::matviews::PAGE_SIZE;
 use crate::state::gates::use_caps;
 use crate::state::query::QueryWorkspace;
@@ -46,19 +47,25 @@ pub fn matching<'a>(views: &'a [MaterializedView], filter: &str) -> Vec<&'a Mate
 #[component]
 pub fn MatViewsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let nav = use_navigator();
     let mut ui = use_context::<EventsUi>().views;
     let ws = use_context::<Signal<QueryWorkspace>>();
     let layout = use_context::<Signal<Workspace>>();
     let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
+    // A connection or database switch clears what names the old list's
+    // views, also when it happened while this tab was not shown.
+    use_effect(move || {
+        let now = scope();
+        ui.write().enter(&now);
+    });
 
     let mut views = {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.materialized_views().await }
         })
     };
@@ -77,15 +84,16 @@ pub fn MatViewsTab() -> Element {
         .as_ref()
         .and_then(|id| list.iter().find(|v| &v.id == id).cloned());
 
+    let shown_id = selected.as_ref().map(|v| v.id.clone()).unwrap_or_default();
     let (filter, notice, page, refreshing, confirm, rows_current) = {
         let u = ui.read();
         (
             u.filter.clone(),
             u.notice.clone(),
             u.page,
-            u.refreshing,
+            u.is_refreshing(&shown_id),
             u.confirm_refresh,
-            u.shows_rows(&caps),
+            u.shows_rows(&shown_id, &caps),
         )
     };
     let streaming = selected

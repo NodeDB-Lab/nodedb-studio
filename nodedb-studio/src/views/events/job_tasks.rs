@@ -14,6 +14,7 @@ pub async fn save(mut ui: Signal<JobsUi>, backend: Rc<dyn Backend>) {
     let Some(editor) = ui.peek().editor.clone() else {
         return;
     };
+    let started_in = ui.peek().scope.clone();
     if let Some(e) = ui.write().editor.as_mut() {
         e.busy = true;
         e.error = None;
@@ -22,7 +23,7 @@ pub async fn save(mut ui: Signal<JobsUi>, backend: Rc<dyn Backend>) {
         Editing::New => backend.create_job(&editor.form).await,
         Editing::Job { id, revision } => backend.save_job(id, *revision, &editor.form).await,
     };
-    ui.write().saved(&editor.target, result);
+    ui.write().saved(&started_in, &editor.target, result);
 }
 
 /// Enable or disable one job's schedule.
@@ -32,8 +33,9 @@ pub async fn set_enabled(
     id: String,
     enabled: bool,
 ) {
+    let started_in = ui.peek().scope.clone();
     let result = backend.set_job_enabled(&id, enabled).await;
-    ui.write().enabled_set(enabled, result);
+    ui.write().enabled_set(&started_in, enabled, result);
 }
 
 /// Start one run of a job now, outside its schedule.
