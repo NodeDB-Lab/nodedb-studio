@@ -260,6 +260,7 @@ mod tests {
                 id: 1,
                 feed: "feed_01".into(),
                 group: "studio_feed_01".into(),
+                others: Vec::new(),
             },
         );
         t
@@ -328,6 +329,7 @@ mod tests {
                 id: 2,
                 feed: "feed_02".into(),
                 group: "g".into(),
+                others: Vec::new(),
             },
         );
         assert!(t.shown.is_empty());

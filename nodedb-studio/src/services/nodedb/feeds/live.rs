@@ -10,6 +10,7 @@ use crate::services::connection_service::ConnectionService;
 use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::feeds::tail::group_name;
 use crate::services::nodedb::service::{live, live_as, to_table};
 use crate::state::connections_registry::Credentials;
 
@@ -168,42 +169,66 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 
-/// Reads repeat until a commit. A tail whose Studio crashed leaves its
-/// group behind, and the next open starts that group over.
+/// Reads repeat until a commit. Reopening in one Studio run replaces the
+/// run's own group. Groups of the user's other runs are reported, left
+/// alone, and capped.
 #[tokio::test]
 #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-async fn live_feeds_reads_repeat_and_a_reopen_replaces_a_leaked_group() {
+async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     const FEED: &str = "studio_probe_s_rep";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
-    let leaked = svc.open_feed_session(FEED).await.expect("the tail opens");
+    let first = svc.open_feed_session(FEED).await.expect("the tail opens");
     upsert(&svc, &["r1", "r2"]).await;
-    let once = read_until(&svc, &leaked, 100, 2).await;
-    let twice = svc.read_feed_events(&leaked, 100).await.expect("a read");
+    let once = read_until(&svc, &first, 100, 2).await;
+    let twice = svc.read_feed_events(&first, 100).await.expect("a read");
     assert_eq!(
         records(&once),
         records(&twice),
         "a read without a commit repeats"
     );
-    svc.commit_feed_offsets(&leaked).await.expect("commits");
-    let after = svc.read_feed_events(&leaked, 100).await.expect("a read");
+    svc.commit_feed_offsets(&first).await.expect("commits");
+    let after = svc.read_feed_events(&first, 100).await.expect("a read");
     assert!(records(&after).is_disjoint(&records(&once)));
     // An empty read commits nothing and is no error.
-    svc.commit_feed_offsets(&leaked)
+    svc.commit_feed_offsets(&first)
         .await
         .expect("nothing to commit");
 
-    // A second Studio (the first one crashed) opens the same tail.
-    let other = live().await;
-    let fresh = other.open_feed_session(FEED).await.expect("reopens");
-    assert_eq!(fresh.group, leaked.group, "one group per user and feed");
-    let again = read_until(&other, &fresh, 100, 2).await;
+    // Groups this user's other Studio runs left on the feed.
+    let user = creds().username;
+    let ghosts: Vec<String> = ["0000000a", "0000000b", "0000000c", "0000000d"]
+        .iter()
+        .map(|run| group_name(&user, run))
+        .collect();
+    quietly(
+        &svc,
+        &[&format!("CREATE CONSUMER GROUP {} ON {FEED}", ghosts[0])],
+    )
+    .await;
+    let again = svc.open_feed_session(FEED).await.expect("reopens");
+    assert_eq!(again.group, first.group, "one group per user, run and feed");
+    assert_eq!(again.others, ghosts[..1], "another run's group is reported");
+    let replay = read_until(&svc, &again, 100, 2).await;
     assert!(
-        records(&again).is_superset(&records(&once)),
-        "a recreated group starts at the oldest event: {again:?}"
+        records(&replay).is_superset(&records(&once)),
+        "the recreated group starts over: {replay:?}"
     );
-    other.close_feed_session(&fresh).await.expect("closes");
-    assert!(groups_on(&svc, FEED).await.is_empty());
+    assert!(
+        groups_on(&svc, FEED).await.contains(&ghosts[0]),
+        "and left alone"
+    );
+    for g in &ghosts[1..] {
+        quietly(&svc, &[&format!("CREATE CONSUMER GROUP {g} ON {FEED}")]).await;
+    }
+    assert!(matches!(
+        svc.open_feed_session(FEED).await,
+        Err(StudioError::Refused { .. })
+    ));
+    svc.close_feed_session(&again).await.expect("closes");
+    let mut left = groups_on(&svc, FEED).await;
+    left.sort();
+    assert_eq!(left, ghosts, "only the other runs' groups remain");
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 

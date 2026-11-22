@@ -69,6 +69,7 @@ impl FeedData for MockConnectionService {
             id: 0,
             feed: feed.to_string(),
             group: format!("studio_{feed}"),
+            others: Vec::new(),
         })
     }
 

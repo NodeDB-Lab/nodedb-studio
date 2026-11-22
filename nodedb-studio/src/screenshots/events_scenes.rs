@@ -32,6 +32,7 @@ pub fn changefeeds() -> EventsSeed {
             id: 1,
             feed: "feed_01".into(),
             group: "studio_feed_01".into(),
+            others: Vec::new(),
         }),
         ..Tail::default()
     };

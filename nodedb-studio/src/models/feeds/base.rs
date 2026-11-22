@@ -443,6 +443,9 @@ pub struct FeedSession {
     pub id: u64,
     pub feed: String,
     pub group: String,
+    /// Groups of the same user's other Studio runs on this feed. Studio
+    /// leaves them: another window can be reading one.
+    pub others: Vec<String>,
 }
 
 #[cfg(test)]

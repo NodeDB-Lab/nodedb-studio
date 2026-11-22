@@ -35,7 +35,16 @@ pub async fn start_tail(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, feed:
     // The previous session, if any, ends first: one tail at a time.
     stop_tail(ui, backend.clone()).await;
     match backend.open_feed_session(&feed).await {
-        Ok(session) => ui.write().tail.start(&feed, session),
+        Ok(session) => {
+            let mut w = ui.write();
+            if !session.others.is_empty() {
+                w.notice = Some(Notice::ok(format!(
+                    "Your tail groups from other Studio windows or runs also sit on this feed: {}. Studio leaves them, because a live window can be reading one. Drop a leftover one in Query with DROP CONSUMER GROUP.",
+                    session.others.join(", ")
+                )));
+            }
+            w.tail.start(&feed, session);
+        }
         Err(e) => {
             ui.write().notice = Some(Notice::err(format!("Could not start the tail: {e}")));
         }

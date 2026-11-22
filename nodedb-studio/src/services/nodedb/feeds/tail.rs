@@ -1,19 +1,22 @@
-//! Studio's tail on a change feed: one consumer group per user and feed.
+//! Studio's tail on a change feed: one consumer group per user, Studio run
+//! and feed.
 //!
 //! A NodeDB 0.6.2 consumer group is durable catalog state. It survives a
 //! closed connection, a Studio crash and any idle time, and only `DROP
-//! CONSUMER GROUP` (or dropping its stream) ends it. So the group's name is
-//! fixed per user and feed (`group_for`), opening a tail drops and creates
-//! it again, and closing drops it. A crash leaks one group per user and
-//! feed at most, and the next open removes it.
+//! CONSUMER GROUP` (or dropping its stream) ends it. The group's name is
+//! fixed per exact user name and Studio run (`group_name`). Opening a tail
+//! drops and creates this run's group, and closing drops it.
+//!
+//! Two Studio windows (two runs) of one user never share a group. A group
+//! of the same user's other run can belong to a live window, and the server
+//! reports no age or activity for a group, so Studio never drops one. It
+//! reports them when a tail opens, and refuses a new tail once
+//! `MAX_OTHER_RUNS` of them sit on the feed. A crashed run's group stays
+//! until the user drops it.
 //!
 //! The service remembers each open tail in its session (`Session::tails`):
 //! a connect replaces the session and forgets them, so a tail of an earlier
 //! connection is refused, never read on the new server.
-//!
-//! Two Studio windows of one user on one feed share the group: the second
-//! open drops the first window's group and creates it again, and each
-//! window's commit moves the cursor both read from.
 
 use std::rc::Rc;
 
@@ -57,16 +60,48 @@ pub(in crate::services::nodedb) fn object<'a>(
     Ok(name)
 }
 
-/// The consumer group a user's tails read under. A group belongs to one
-/// stream, so the user's name alone keeps two users' tails on a feed apart.
-/// Opening a tail drops any group of this name on the feed.
-pub(in crate::services::nodedb) fn group_for(user: &str) -> Result<String, StudioError> {
-    // ponytail: users that differ only by case share a group. Add a hash
-    // of the exact name if a server allows such users.
-    Ok(format!(
-        "studio_tail_{}",
-        ident(user, "user")?.to_lowercase()
-    ))
+/// How many groups of the same user's other Studio runs may sit on one
+/// feed before Studio refuses to add another.
+const MAX_OTHER_RUNS: usize = 4;
+
+/// This Studio run's id: eight hex digits, chosen once per process.
+pub(in crate::services::nodedb) fn run_id() -> &'static str {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        // `RandomState` is seeded randomly per process.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        format!("{:08x}", h.finish() & 0xffff_ffff)
+    })
+}
+
+/// `studio_tail_<user as hex>_`: the start of every group of `user`.
+///
+/// The server keeps a user name's case, and a bare group name is
+/// lowercased, so the exact name goes in as lowercase hex. No quoting: the
+/// server takes some names back out of the statement text with their
+/// quotes. Hex has no `_`, so one user's prefix never starts another's.
+fn group_prefix(user: &str) -> String {
+    let hex: String = user.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("studio_tail_{hex}_")
+}
+
+/// The group a tail of `user` reads under in Studio run `run`. A group
+/// belongs to one stream, so the feed needs no place in the name.
+pub(in crate::services::nodedb) fn group_name(user: &str, run: &str) -> String {
+    format!("{}{run}", group_prefix(user))
+}
+
+/// The groups in `listed` of `user`'s other Studio runs.
+fn others_of(listed: &[String], user: &str, run: &str) -> Vec<String> {
+    let prefix = group_prefix(user);
+    let own = group_name(user, run);
+    listed
+        .iter()
+        .filter(|g| g.starts_with(&prefix) && **g != own)
+        .cloned()
+        .collect()
 }
 
 /// The server accepted a write and its own listing does not show it.
@@ -151,7 +186,7 @@ impl NodeDbConnectionService {
             let s = s.as_ref().ok_or(StudioError::NotConnected)?;
             (s.id, s.user.clone(), s.database.clone())
         };
-        let group = group_for(&user)?;
+        let group = group_name(&user, run_id());
         if self.topic_names().await?.contains(&feed) {
             return Err(StudioError::Refused {
                 reason: format!(
@@ -160,6 +195,16 @@ impl NodeDbConnectionService {
             });
         }
         let client = self.client(Some(&database))?;
+        let others = others_of(&groups_on(&client, &feed).await?, &user, run_id());
+        if others.len() >= MAX_OTHER_RUNS {
+            return Err(StudioError::Refused {
+                reason: format!(
+                    "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio does not drop them, because a live window can be reading one. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
+                    others.len(),
+                    others.join(", ")
+                ),
+            });
+        }
         drop_group(&client, &group, &feed).await?;
         client
             .query(&format!("CREATE CONSUMER GROUP {group} ON {feed}"))
@@ -172,8 +217,9 @@ impl NodeDbConnectionService {
             let mut s = self.session.borrow_mut();
             match s.as_mut().filter(|s| s.id == sid) {
                 Some(s) => {
-                    // One tail per feed and database: an earlier one shared
-                    // this group, which the drop above just replaced.
+                    // One tail per feed and database in this run: an
+                    // earlier one shared this group, which the drop above
+                    // just replaced.
                     s.tails
                         .retain(|_, t| !(t.feed == feed && t.database == database));
                     s.tails.insert(
@@ -196,7 +242,12 @@ impl NodeDbConnectionService {
             let _ = drop_group(&client, &group, &feed).await;
             return Err(gone());
         }
-        Ok(FeedSession { id, feed, group })
+        Ok(FeedSession {
+            id,
+            feed,
+            group,
+            others,
+        })
     }
 
     /// Up to `limit` events after the group's cursor, oldest first. The
@@ -280,18 +331,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_group_is_fixed_per_user_and_refuses_an_unsafe_name() {
-        assert_eq!(
-            group_for("Alice").ok().as_deref(),
-            Some("studio_tail_alice")
-        );
-        assert_eq!(group_for("nodedb").ok(), group_for("nodedb").ok());
-        for bad in ["a b", "a;b", "", "a-b"] {
-            assert!(
-                matches!(group_for(bad), Err(StudioError::Refused { .. })),
-                "{bad}"
-            );
+    fn the_group_is_unique_per_exact_user_name_and_studio_run() {
+        let run = "0a1b2c3d";
+        let alice = group_name("Alice", run);
+        assert_ne!(alice, group_name("alice", run), "users differ by case");
+        assert_ne!(alice, group_name("Alice", "ffffffff"), "runs differ");
+        assert_eq!(alice, group_name("Alice", run), "fixed within a run");
+        // Any user name gives a bare lowercase identifier.
+        for user in ["Alice", "a b", "a;b", "é", "a-b", "a_b"] {
+            let g = group_name(user, run);
+            assert_eq!(object(&g, "group").ok(), Some(g.as_str()), "{user}");
         }
+        assert_eq!(run_id().len(), 8);
+        assert_eq!(run_id(), run_id());
+    }
+
+    #[test]
+    fn a_user_sees_only_their_own_groups_of_other_runs() {
+        let run = "0a1b2c3d";
+        let listed = [
+            group_name("a", run),
+            group_name("a", "11111111"),
+            group_name("a_b", "22222222"),
+            group_name("A", "33333333"),
+            "billing".to_string(),
+            "studio_tail_a".to_string(),
+        ];
+        assert_eq!(others_of(&listed, "a", run), [group_name("a", "11111111")]);
+        assert!(others_of(&listed, "b", run).is_empty());
     }
 
     #[test]
@@ -312,6 +379,7 @@ mod tests {
             id: 7,
             feed: "f".into(),
             group: "g".into(),
+            others: Vec::new(),
         };
         assert!(matches!(
             svc.read_tail(&s, 1).await,

@@ -602,6 +602,7 @@ mod tests {
             id: 1,
             feed: "feed_01".into(),
             group: "studio_feed_01".into(),
+            others: Vec::new(),
         };
         assert!(matches!(
             svc.open_feed_session("feed_01").await,
