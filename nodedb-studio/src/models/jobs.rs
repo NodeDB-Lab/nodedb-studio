@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::cron::{CronError, Schedule};
 use crate::models::feeds::Tone;
 use crate::models::zone::Zone;
+use crate::state::caps::jobs::JobsCaps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverlapPolicy {
@@ -86,6 +87,8 @@ pub fn secs_label(secs: u32) -> String {
     }
 }
 
+/// A scheduled job. `None` is a fact the server does not report, which the
+/// view shows as "Not reported".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledJob {
     /// Stable identity.
@@ -94,24 +97,27 @@ pub struct ScheduledJob {
     pub enabled: bool,
     pub cron: String,
     /// An IANA name from `Zone`.
-    pub timezone: String,
+    pub timezone: Option<String>,
     /// The collection the SQL reads, as `database.collection`.
-    pub source: String,
-    pub sql: String,
-    /// The role the SQL runs as.
+    pub source: Option<String>,
+    pub sql: Option<String>,
+    /// The role the SQL runs as. On NodeDB the user who created the job:
+    /// the SQL runs as a superuser under that name.
     pub owner: String,
-    pub timeout_secs: u32,
+    pub timeout_secs: Option<u32>,
     pub overlap: OverlapPolicy,
-    pub retries: u32,
-    pub backoff_secs: u32,
-    /// Changes with every edit. A save names the revision it read.
+    pub retries: Option<u32>,
+    pub backoff_secs: Option<u32>,
+    /// Changes with every edit. A save names the revision it read. NodeDB
+    /// keeps no revision: there it is a fingerprint of the listed job.
     pub revision: u64,
 }
 
-/// The jobs of a database and when the server was asked.
+/// The jobs of a database and when they were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobList {
-    /// Seconds since the epoch, UTC. Next runs count from here.
+    /// Seconds since the epoch, UTC, by the clock of whoever read the list.
+    /// Next runs count from here.
     pub observed_at: i64,
     pub jobs: Vec<ScheduledJob>,
 }
@@ -123,7 +129,8 @@ pub struct JobRun {
     /// `2026-06-13 02:00:00`, UTC.
     pub started: String,
     pub state: RunState,
-    pub duration_secs: Option<u64>,
+    /// `None` while the run has not ended.
+    pub duration_ms: Option<u64>,
     pub message: String,
 }
 
@@ -182,18 +189,20 @@ impl JobForm {
         }
     }
 
+    /// The form of a stored job. A field the server does not report is
+    /// blank: the editor neither shows it nor sends it (`JobsCaps`).
     pub fn of(job: &ScheduledJob) -> Self {
         Self {
             name: job.name.clone(),
             cron: job.cron.clone(),
-            timezone: job.timezone.clone(),
-            source: job.source.clone(),
-            sql: job.sql.clone(),
+            timezone: job.timezone.clone().unwrap_or_default(),
+            source: job.source.clone().unwrap_or_default(),
+            sql: job.sql.clone().unwrap_or_default(),
             owner: job.owner.clone(),
-            timeout_secs: job.timeout_secs,
+            timeout_secs: job.timeout_secs.unwrap_or_default(),
             overlap: job.overlap,
-            retries: job.retries.to_string(),
-            backoff_secs: job.backoff_secs,
+            retries: job.retries.map(|n| n.to_string()).unwrap_or_default(),
+            backoff_secs: job.backoff_secs.unwrap_or_default(),
         }
     }
 
@@ -205,13 +214,30 @@ impl JobForm {
         Zone::from_name(&self.timezone)
     }
 
-    /// The next `count` runs after `now`, as UTC instants.
-    pub fn next_runs(&self, now: i64, count: usize) -> Result<Vec<i64>, CronError> {
-        let schedule = Schedule::parse(&self.cron)?;
-        Ok(schedule.next_runs(now, self.zone().unwrap_or(Zone::Utc), count))
+    /// The next `count` runs after `now`, as UTC instants. Without a time
+    /// zone setting the zone is UTC, NodeDB's default.
+    pub fn next_runs(
+        &self,
+        now: i64,
+        count: usize,
+        caps: &JobsCaps,
+    ) -> Result<Vec<i64>, CronError> {
+        let schedule = Schedule::parse(&self.cron, caps.cron)?;
+        let zone = match caps.full_definition {
+            true => self.zone().unwrap_or(Zone::Utc),
+            false => Zone::Utc,
+        };
+        Ok(schedule.next_runs(now, zone, count))
     }
 
-    pub fn issues(&self, others: &[ScheduledJob], editing: Option<&str>) -> Vec<JobIssue> {
+    /// What stops the form from saving, against the server `caps` describes.
+    /// `editing` names the stored job the form edits.
+    pub fn issues(
+        &self,
+        others: &[ScheduledJob],
+        editing: Option<&str>,
+        caps: &JobsCaps,
+    ) -> Vec<JobIssue> {
         let issue = |at, message: String| JobIssue { at, message };
         let mut out = Vec::new();
         let name = self.name.trim();
@@ -235,8 +261,24 @@ impl JobForm {
                 format!("A job named `{name}` exists. Choose another name."),
             ));
         }
-        if let Err(e) = Schedule::parse(&self.cron) {
+        if let Err(e) = Schedule::parse(&self.cron, caps.cron) {
             out.push(issue(JobField::Schedule, e.to_string()));
+        }
+        // A stored job's SQL and policy are fixed where the server changes
+        // only its schedule.
+        let definition = editing.is_none() || caps.full_definition;
+        if definition && caps.block_body && !self.sql.trim().is_empty() && !is_block(&self.sql) {
+            out.push(issue(
+                JobField::Sql,
+                "Write the SQL as one block: BEGIN, the statements each ending in `;`, then END."
+                    .into(),
+            ));
+        }
+        if definition && self.sql.trim().is_empty() {
+            out.push(issue(JobField::Sql, "Enter the SQL the job runs.".into()));
+        }
+        if !caps.full_definition {
+            return out;
         }
         if self.zone().is_none() {
             out.push(issue(
@@ -252,9 +294,6 @@ impl JobForm {
                 JobField::Source,
                 "Pick the source collection.".into(),
             ));
-        }
-        if self.sql.trim().is_empty() {
-            out.push(issue(JobField::Sql, "Enter the SQL the job runs.".into()));
         }
         if self.owner.trim().is_empty() {
             out.push(issue(
@@ -303,6 +342,17 @@ impl JobForm {
     }
 }
 
+/// Whether `sql` is one `BEGIN ... END` block, as NodeDB requires of a job.
+/// The server parses the inside.
+pub fn is_block(sql: &str) -> bool {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or_default();
+    let last = words.last().copied().unwrap_or_default();
+    words.len() >= 2
+        && first.eq_ignore_ascii_case("BEGIN")
+        && last.trim_end_matches(';').eq_ignore_ascii_case("END")
+}
+
 fn line_summary(sql: &str) -> String {
     let n = sql.lines().count();
     format!("{n} line{}", if n == 1 { "" } else { "s" })
@@ -312,6 +362,15 @@ fn line_summary(sql: &str) -> String {
 mod tests {
     use super::*;
     use crate::models::format::{date_minute, epoch};
+
+    const ALL: JobsCaps = JobsCaps {
+        cron: crate::models::cron::CronDialect::Vixie,
+        full_definition: true,
+        block_body: false,
+        run_control: true,
+        refresh_history: true,
+        atomic_refresh: true,
+    };
 
     fn job() -> ScheduledJob {
         crate::data::mock::seeded_jobs().jobs.remove(0)
@@ -328,18 +387,18 @@ mod tests {
     #[test]
     fn the_seeded_job_is_a_valid_form() {
         let j = job();
-        assert!(JobForm::of(&j).issues(&[], None).is_empty());
+        assert!(JobForm::of(&j).issues(&[], None, &ALL).is_empty());
     }
 
     #[test]
     fn a_bad_schedule_names_the_field() {
         let mut f = JobForm::of(&job());
         f.cron = "0 25 * * *".into();
-        let issues = f.issues(&[], None);
+        let issues = f.issues(&[], None, &ALL);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].at, JobField::Schedule);
         assert_eq!(issues[0].message, "hour: `25` is outside 0-23");
-        assert!(f.next_runs(0, 3).is_err());
+        assert!(f.next_runs(0, 3, &ALL).is_err());
     }
 
     #[test]
@@ -347,7 +406,7 @@ mod tests {
         let mut f = JobForm::of(&job());
         let now = epoch(2026, 6, 13, 13, 42, 30);
         let runs: Vec<_> = f
-            .next_runs(now, 3)
+            .next_runs(now, 3, &ALL)
             .expect("parses")
             .into_iter()
             .map(|t| date_minute(t, 0))
@@ -357,7 +416,7 @@ mod tests {
             ["2026-06-14 02:00", "2026-06-15 02:00", "2026-06-16 02:00"]
         );
         f.timezone = "Asia/Kuala_Lumpur".into();
-        let first = f.next_runs(now, 1).expect("parses")[0];
+        let first = f.next_runs(now, 1, &ALL).expect("parses")[0];
         assert_eq!(date_minute(first, 0), "2026-06-13 18:00");
     }
 
@@ -366,16 +425,19 @@ mod tests {
         let list = crate::data::mock::seeded_jobs().jobs;
         let mut f = JobForm::of(&list[0]);
         f.name = list[1].name.clone();
-        assert_eq!(f.issues(&list, Some(&list[0].id))[0].at, JobField::Name);
+        assert_eq!(
+            f.issues(&list, Some(&list[0].id), &ALL)[0].at,
+            JobField::Name
+        );
         f.name = list[0].name.clone();
-        assert!(f.issues(&list, Some(&list[0].id)).is_empty());
-        assert_eq!(f.issues(&list, None)[0].at, JobField::Name);
+        assert!(f.issues(&list, Some(&list[0].id), &ALL).is_empty());
+        assert_eq!(f.issues(&list, None, &ALL)[0].at, JobField::Name);
     }
 
     #[test]
     fn a_blank_new_job_needs_a_name_and_sql() {
         let at: Vec<_> = JobForm::blank("analytics.sales", "rollup_service")
-            .issues(&[], None)
+            .issues(&[], None, &ALL)
             .iter()
             .map(|i| i.at)
             .collect();
@@ -397,8 +459,101 @@ mod tests {
     fn retries_are_bounded() {
         let mut f = JobForm::of(&job());
         f.retries = "11".into();
-        assert_eq!(f.issues(&[], None)[0].at, JobField::Retries);
+        assert_eq!(f.issues(&[], None, &ALL)[0].at, JobField::Retries);
         f.retries = "0".into();
-        assert!(f.issues(&[], None).is_empty());
+        assert!(f.issues(&[], None, &ALL).is_empty());
+    }
+
+    #[test]
+    fn all_is_the_mock_set() {
+        assert_eq!(ALL, JobsCaps::all());
+    }
+
+    /// A job as NodeDB 0.6.2 lists it.
+    fn listed() -> ScheduledJob {
+        ScheduledJob {
+            id: "nightly".into(),
+            name: "nightly".into(),
+            enabled: true,
+            cron: "0 2 * * *".into(),
+            timezone: None,
+            source: None,
+            sql: None,
+            owner: "nodedb".into(),
+            timeout_secs: None,
+            overlap: OverlapPolicy::Allow,
+            retries: None,
+            backoff_secs: None,
+            revision: 7,
+        }
+    }
+
+    #[test]
+    fn nodedb_checks_a_new_job_for_a_name_a_schedule_and_one_block() {
+        let n = JobsCaps::nodedb_0_6();
+        let mut f = JobForm::blank("", "nodedb");
+        f.name = "nightly".into();
+        f.cron = "0 2 * * mon".into();
+        f.sql = "INSERT INTO t (id) VALUES ('a');".into();
+        // An empty source and owner are no issue: NodeDB takes neither.
+        f.source.clear();
+        f.owner.clear();
+        let at: Vec<_> = f.issues(&[], None, &n).iter().map(|i| i.at).collect();
+        assert_eq!(at, [JobField::Schedule, JobField::Sql]);
+        f.cron = "0 2 * * 1".into();
+        f.sql = "begin\n  INSERT INTO t (id) VALUES ('a');\nend;".into();
+        assert!(f.issues(&[], None, &n).is_empty());
+    }
+
+    #[test]
+    fn nodedb_checks_only_the_schedule_of_a_stored_job() {
+        let n = JobsCaps::nodedb_0_6();
+        let j = listed();
+        let mut f = JobForm::of(&j);
+        assert_eq!(f.sql, "", "the SQL is not reported");
+        assert!(
+            f.issues(std::slice::from_ref(&j), Some(&j.id), &n)
+                .is_empty()
+        );
+        f.cron = "@daily".into();
+        let issues = f.issues(std::slice::from_ref(&j), Some(&j.id), &n);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].at, JobField::Schedule);
+    }
+
+    #[test]
+    fn nodedb_next_runs_are_utc_and_match_both_day_fields() {
+        let mut f = JobForm::of(&listed());
+        f.timezone = "Asia/Kuala_Lumpur".into();
+        f.cron = "0 0 15 * 1".into();
+        let now = epoch(2026, 6, 13, 13, 42, 30);
+        let runs: Vec<_> = f
+            .next_runs(now, 2, &JobsCaps::nodedb_0_6())
+            .expect("parses")
+            .into_iter()
+            .map(|t| date_minute(t, 0))
+            .collect();
+        assert_eq!(runs, ["2026-06-15 00:00", "2027-02-15 00:00"]);
+    }
+
+    #[test]
+    fn a_block_starts_with_begin_and_ends_with_end() {
+        for ok in [
+            "BEGIN RETURN; END",
+            "begin\nx;\nend;",
+            "  BEGIN a; b; END  ",
+        ] {
+            assert!(is_block(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "BEGIN",
+            "END",
+            "INSERT INTO t VALUES (1)",
+            "BEGINX a; END",
+            "BEGIN a; ENDX",
+        ] {
+            assert!(!is_block(bad), "{bad}");
+        }
     }
 }

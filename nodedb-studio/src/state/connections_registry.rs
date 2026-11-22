@@ -230,6 +230,7 @@ mod tests {
                 config: true,
                 credentials: true,
                 explain_analyze: true,
+                jobs: crate::state::caps::jobs::JobsCaps::all(),
             },
             databases: vec!["analytics".into(), "commerce".into()],
             default_database: "analytics".into(),

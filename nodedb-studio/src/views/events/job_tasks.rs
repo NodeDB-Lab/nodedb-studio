@@ -27,9 +27,7 @@ pub async fn save(mut ui: Signal<JobsUi>, backend: Rc<dyn Backend>) {
         Ok(job) => {
             w.notice = Some(Notice::ok(match editor.target {
                 Editing::New => format!("Created job {} ({}).", job.name, job.id),
-                Editing::Job { .. } => {
-                    format!("Saved {} at revision {}.", job.name, job.revision)
-                }
+                Editing::Job { .. } => format!("Saved {}.", job.name),
             }));
             w.selected = Some(job.id);
             w.editor = None;

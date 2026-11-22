@@ -16,9 +16,11 @@ use crate::models::feeds::Tone;
 use crate::models::jobs::{JobForm, ScheduledJob};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::jobs_caps;
 use crate::state::connection::ActiveConnection;
 use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor, JobsUi};
+use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::{NoticeLine, StatusText};
 use crate::views::events::job_editor::JobDetails;
@@ -61,6 +63,7 @@ pub fn JobsTab() -> Element {
     let mut ui = use_context::<EventsUi>().jobs;
     let layout = use_context::<Signal<Workspace>>();
     let active = use_context::<Signal<Option<ActiveConnection>>>();
+    let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
 
     let mut jobs = {
@@ -242,31 +245,34 @@ pub fn JobsTab() -> Element {
                             RunsPanel { job: j }
                         }
                     }
-                    ResizeHandle { surface: SURFACE, target: "log", size: LOG_SIZE, side: Side::After }
-                    Panel {
-                        surface: SURFACE,
-                        id: "log",
-                        title: "Run log",
-                        size: LOG_SIZE,
-                        actions: rsx! {
-                            button {
-                                class: "btn sm",
-                                title: "Open the run log at full size",
-                                disabled: selected.is_none(),
-                                onclick: move |_| ui.write().log_open = true,
-                                Ico { icon: Icon::ExternalLink, size: 16 }
-                                "Open"
+                    // NodeDB 0.6.2 keeps no run log.
+                    if caps.run_control {
+                        ResizeHandle { surface: SURFACE, target: "log", size: LOG_SIZE, side: Side::After }
+                        Panel {
+                            surface: SURFACE,
+                            id: "log",
+                            title: "Run log",
+                            size: LOG_SIZE,
+                            actions: rsx! {
+                                button {
+                                    class: "btn sm",
+                                    title: "Open the run log at full size",
+                                    disabled: selected.is_none(),
+                                    onclick: move |_| ui.write().log_open = true,
+                                    Ico { icon: Icon::ExternalLink, size: 16 }
+                                    "Open"
+                                }
+                            },
+                            if let Some(j) = selected.clone() {
+                                LogPanel { job: j, full: false }
                             }
-                        },
-                        if let Some(j) = selected.clone() {
-                            LogPanel { job: j, full: false }
                         }
                     }
                 }
                 if let Some(r) = review {
                     ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), now }
                 }
-                if log_open {
+                if log_open && caps.run_control {
                     if let Some(j) = selected.clone() {
                         LogPanel { job: j, full: true }
                     }

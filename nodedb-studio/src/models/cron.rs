@@ -1,17 +1,31 @@
 //! Five-field cron expressions and their next run times.
 //!
-//! `minute hour day-of-month month day-of-week`, with `*`, lists, ranges,
-//! steps, month and weekday names, and the `@hourly`-style macros. When both
-//! day fields are restricted, a day matches when either does, as in Vixie
-//! cron. Seconds, years, and the `L`, `W`, `#`, and `?` extensions are not
-//! accepted: the server schedules at whole-minute resolution.
+//! `minute hour day-of-month month day-of-week`, with `*`, lists, ranges and
+//! steps. A `CronDialect` says what else a server takes and how it matches a
+//! day. Seconds, years, and the `L`, `W`, `#`, and `?` extensions are never
+//! accepted: a server schedules at whole-minute resolution.
 //!
 //! Run times are found in the job's zone. A local time that does not exist
 //! (clocks go forward) is skipped, and one that happens twice (clocks go
 //! back) runs once, at its first occurrence.
 
+use serde::{Deserialize, Serialize};
+
 use crate::models::format::civil;
 use crate::models::zone::{Zone, weekday};
+
+/// The cron forms a server takes, and how it matches a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CronDialect {
+    /// Vixie cron: month and weekday names, the `@hourly`-style macros, `7`
+    /// for Sunday, and a step after one value (`5/10`). When both day fields
+    /// are restricted, a day matches when either does.
+    Vixie,
+    /// NodeDB 0.6 (`event/scheduler/cron.rs`): numbers only, Sunday is `0`
+    /// and never `7`, a step follows `*` or a range and is at most 255, and
+    /// no macros. A day matches only when both day fields match it.
+    NodeDb,
+}
 
 /// Which field of the expression an error is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +56,23 @@ impl Field {
         }
     }
 
-    fn range(self) -> (u32, u32) {
+    fn range(self, dialect: CronDialect) -> (u32, u32) {
         match self {
             Field::Minute => (0, 59),
             Field::Hour => (0, 23),
             Field::DayOfMonth => (1, 31),
             Field::Month => (1, 12),
-            // 7 is a second spelling of Sunday.
-            Field::DayOfWeek => (0, 7),
+            Field::DayOfWeek => match dialect {
+                // 7 is a second spelling of Sunday.
+                CronDialect::Vixie => (0, 7),
+                CronDialect::NodeDb => (0, 6),
+            },
         }
     }
 }
+
+/// The largest step NodeDB takes: it reads a step as one byte.
+const NODEDB_MAX_STEP: u32 = 255;
 
 /// Why one part of a field was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -61,12 +81,22 @@ pub enum Reason {
     Empty,
     #[error("`{0}` is not a number or a name")]
     NotAValue(String),
+    #[error("`{0}` is not a number")]
+    NotANumber(String),
+    #[error("`{0}` is a name: the server takes numbers only")]
+    Name(String),
+    #[error("`7` is not a weekday here: Sunday is `0`")]
+    SundayIsZero,
     #[error("`{value}` is outside {min}-{max}")]
     OutOfRange { value: u32, min: u32, max: u32 },
     #[error("the range `{0}` ends before it starts")]
     BackwardsRange(String),
     #[error("the step must be at least 1")]
     ZeroStep,
+    #[error("the step must be at most {NODEDB_MAX_STEP}")]
+    StepTooLarge,
+    #[error("`{part}` steps from one value: write a range, such as `{range}`")]
+    StepNeedsRange { part: String, range: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -77,6 +107,10 @@ pub enum CronError {
     FieldCount(usize),
     #[error("unknown macro `{0}`: use @hourly, @daily, @weekly, @monthly, or @yearly")]
     UnknownMacro(String),
+    #[error(
+        "the server takes no macros like `{0}`: write the five fields, such as `0 * * * *` for every hour"
+    )]
+    NoMacros(String),
     #[error("{}: {reason}", field.label())]
     Field { field: Field, reason: Reason },
 }
@@ -89,10 +123,8 @@ pub struct Schedule {
     days: u32,
     months: u16,
     weekdays: u8,
-    /// The day-of-month field starts with `*`.
-    any_day: bool,
-    /// The day-of-week field starts with `*`.
-    any_weekday: bool,
+    /// A day matches when either day field matches it. Otherwise both must.
+    either_day: bool,
 }
 
 const MONTHS: [&str; 12] = [
@@ -111,22 +143,28 @@ fn macro_expansion(name: &str) -> Option<&'static str> {
     }
 }
 
-fn value(field: Field, text: &str) -> Result<u32, Reason> {
+fn value(field: Field, text: &str, dialect: CronDialect) -> Result<u32, Reason> {
     let named = match field {
         Field::Month => MONTHS.iter().position(|m| text.eq_ignore_ascii_case(m)),
         Field::DayOfWeek => WEEKDAYS.iter().position(|d| text.eq_ignore_ascii_case(d)),
         Field::Minute | Field::Hour | Field::DayOfMonth => None,
     };
-    let n = match named {
+    let n = match (named, dialect) {
+        (Some(_), CronDialect::NodeDb) => return Err(Reason::Name(text.to_string())),
         // Month names start at 1, weekday names at 0.
-        Some(i) if field == Field::Month => i as u32 + 1,
-        Some(i) => i as u32,
-        None => text
+        (Some(i), CronDialect::Vixie) if field == Field::Month => i as u32 + 1,
+        (Some(i), CronDialect::Vixie) => i as u32,
+        (None, CronDialect::Vixie) => text
             .parse::<u32>()
             .map_err(|_| Reason::NotAValue(text.to_string()))?,
+        (None, CronDialect::NodeDb) => text
+            .parse::<u32>()
+            .map_err(|_| Reason::NotANumber(text.to_string()))?,
     };
-    let (min, max) = field.range();
-    if (min..=max).contains(&n) {
+    let (min, max) = field.range(dialect);
+    if dialect == CronDialect::NodeDb && field == Field::DayOfWeek && n == 7 {
+        Err(Reason::SundayIsZero)
+    } else if (min..=max).contains(&n) {
         Ok(n)
     } else {
         Err(Reason::OutOfRange { value: n, min, max })
@@ -134,34 +172,44 @@ fn value(field: Field, text: &str) -> Result<u32, Reason> {
 }
 
 /// The values one comma-separated part selects.
-fn part(field: Field, text: &str) -> Result<Vec<u32>, Reason> {
+fn part(field: Field, text: &str, dialect: CronDialect) -> Result<Vec<u32>, Reason> {
     if text.is_empty() {
         return Err(Reason::Empty);
     }
     let (base, step) = match text.split_once('/') {
         Some((base, step)) => {
-            let step = step
-                .parse::<u32>()
-                .map_err(|_| Reason::NotAValue(step.to_string()))?;
+            let step = step.parse::<u32>().map_err(|_| match dialect {
+                CronDialect::Vixie => Reason::NotAValue(step.to_string()),
+                CronDialect::NodeDb => Reason::NotANumber(step.to_string()),
+            })?;
             if step == 0 {
                 return Err(Reason::ZeroStep);
+            }
+            if dialect == CronDialect::NodeDb && step > NODEDB_MAX_STEP {
+                return Err(Reason::StepTooLarge);
             }
             (base, Some(step))
         }
         None => (text, None),
     };
-    let (min, max) = field.range();
+    let (min, max) = field.range(dialect);
     let (from, to) = if base == "*" {
         // A weekday star covers 0-6: 7 would repeat Sunday.
         (min, if field == Field::DayOfWeek { 6 } else { max })
     } else if let Some((a, b)) = base.split_once('-') {
-        let (a, b) = (value(field, a)?, value(field, b)?);
+        let (a, b) = (value(field, a, dialect)?, value(field, b, dialect)?);
         if b < a {
             return Err(Reason::BackwardsRange(base.to_string()));
         }
         (a, b)
     } else {
-        let a = value(field, base)?;
+        let a = value(field, base, dialect)?;
+        if let (Some(step), CronDialect::NodeDb) = (step, dialect) {
+            return Err(Reason::StepNeedsRange {
+                part: text.to_string(),
+                range: format!("{a}-{max}/{step}"),
+            });
+        }
         // `5/10` runs from 5 to the end of the field, `5` is only 5.
         (a, if step.is_some() { max } else { a })
     };
@@ -169,10 +217,10 @@ fn part(field: Field, text: &str) -> Result<Vec<u32>, Reason> {
 }
 
 /// The bit set a field selects.
-fn field_bits(field: Field, text: &str) -> Result<u64, CronError> {
+fn field_bits(field: Field, text: &str, dialect: CronDialect) -> Result<u64, CronError> {
     let mut bits = 0u64;
     for p in text.split(',') {
-        for v in part(field, p).map_err(|reason| CronError::Field { field, reason })? {
+        for v in part(field, p, dialect).map_err(|reason| CronError::Field { field, reason })? {
             // Sunday is 0 and 7.
             let v = if field == Field::DayOfWeek && v == 7 {
                 0
@@ -186,18 +234,20 @@ fn field_bits(field: Field, text: &str) -> Result<u64, CronError> {
 }
 
 impl Schedule {
-    pub fn parse(expression: &str) -> Result<Schedule, CronError> {
+    pub fn parse(expression: &str, dialect: CronDialect) -> Result<Schedule, CronError> {
         let trimmed = expression.trim();
         if trimmed.is_empty() {
             return Err(CronError::Empty);
         }
         let expanded;
-        let text = if trimmed.starts_with('@') {
-            expanded = macro_expansion(&trimmed.to_ascii_lowercase())
-                .ok_or_else(|| CronError::UnknownMacro(trimmed.to_string()))?;
-            expanded
-        } else {
-            trimmed
+        let text = match (trimmed.starts_with('@'), dialect) {
+            (true, CronDialect::NodeDb) => return Err(CronError::NoMacros(trimmed.to_string())),
+            (true, CronDialect::Vixie) => {
+                expanded = macro_expansion(&trimmed.to_ascii_lowercase())
+                    .ok_or_else(|| CronError::UnknownMacro(trimmed.to_string()))?;
+                expanded
+            }
+            (false, _) => trimmed,
         };
         let fields: Vec<&str> = text.split_whitespace().collect();
         if fields.len() != 5 {
@@ -205,26 +255,26 @@ impl Schedule {
         }
         let mut bits = [0u64; 5];
         for (i, field) in Field::ALL.into_iter().enumerate() {
-            bits[i] = field_bits(field, fields[i])?;
+            bits[i] = field_bits(field, fields[i], dialect)?;
         }
+        let both_restricted = !fields[2].starts_with('*') && !fields[4].starts_with('*');
         Ok(Schedule {
             minutes: bits[0],
             hours: bits[1] as u32,
             days: bits[2] as u32,
             months: bits[3] as u16,
             weekdays: bits[4] as u8,
-            any_day: fields[2].starts_with('*'),
-            any_weekday: fields[4].starts_with('*'),
+            either_day: dialect == CronDialect::Vixie && both_restricted,
         })
     }
 
     fn day_matches(&self, day: u32, weekday: u32) -> bool {
         let by_date = self.days & (1 << day) != 0;
         let by_weekday = self.weekdays & (1 << weekday) != 0;
-        if self.any_day || self.any_weekday {
-            by_date && by_weekday
-        } else {
+        if self.either_day {
             by_date || by_weekday
+        } else {
+            by_date && by_weekday
         }
     }
 
@@ -267,13 +317,63 @@ impl Schedule {
     }
 }
 
+/// Each expression with whether NodeDB 0.6.2 accepts it, checked live by
+/// `live_jobs_cron_dialect_matches_the_server`.
+#[cfg(test)]
+pub(crate) const NODEDB_CRON_CASES: &[(&str, bool)] = &[
+    ("* * * * *", true),
+    ("0 2 * * *", true),
+    ("  0   2 * * *  ", true),
+    ("*/15 * * * *", true),
+    ("0-59/10 * * * *", true),
+    ("5,35 14 * * *", true),
+    ("0 9 * * 1-5", true),
+    ("0 0 1 1 *", true),
+    ("0 0 15 * 1", true),
+    ("0 0 * * 0", true),
+    ("0 0 * * 6", true),
+    ("0 0 * * 0-6/2", true),
+    ("0 0 29 2 *", true),
+    ("0 0 31 2 *", true),
+    ("*/255 * * * *", true),
+    ("", false),
+    ("@hourly", false),
+    ("@daily", false),
+    ("0 0 * * 7", false),
+    ("0 0 * * mon", false),
+    ("0 0 1 jan *", false),
+    ("0 9 * * mon-fri", false),
+    ("5/10 * * * *", false),
+    ("*/256 * * * *", false),
+    ("*/0 * * * *", false),
+    ("60 * * * *", false),
+    ("0 24 * * *", false),
+    ("0 0 0 * *", false),
+    ("0 0 32 * *", false),
+    ("0 0 * 13 *", false),
+    ("30-10 * * * *", false),
+    ("1,,2 * * * *", false),
+    ("0 2 * *", false),
+    ("0 0 2 * * *", false),
+    ("0 0 L * *", false),
+    ("0 0 ? * *", false),
+    ("0 0 * * 1#2", false),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::format::{date_minute, epoch};
 
+    const V: CronDialect = CronDialect::Vixie;
+    const N: CronDialect = CronDialect::NodeDb;
+
     fn runs(expr: &str, from: i64, zone: Zone, n: usize) -> Vec<String> {
-        Schedule::parse(expr)
+        runs_in(V, expr, from, zone, n)
+    }
+
+    fn runs_in(dialect: CronDialect, expr: &str, from: i64, zone: Zone, n: usize) -> Vec<String> {
+        Schedule::parse(expr, dialect)
             .expect("parses")
             .next_runs(from, zone, n)
             .into_iter()
@@ -419,53 +519,106 @@ mod tests {
 
     #[test]
     fn an_empty_schedule_is_refused() {
-        assert_eq!(Schedule::parse("  "), Err(CronError::Empty));
+        assert_eq!(Schedule::parse("  ", V), Err(CronError::Empty));
     }
 
     #[test]
     fn the_field_count_is_checked() {
-        assert_eq!(Schedule::parse("0 2 * *"), Err(CronError::FieldCount(4)));
+        assert_eq!(Schedule::parse("0 2 * *", V), Err(CronError::FieldCount(4)));
         assert_eq!(
-            Schedule::parse("0 0 2 * * *"),
+            Schedule::parse("0 0 2 * * *", V),
             Err(CronError::FieldCount(6))
         );
     }
 
     #[test]
     fn errors_name_the_field_and_the_value() {
-        let e = Schedule::parse("75 2 * * *").expect_err("out of range");
+        let e = Schedule::parse("75 2 * * *", V).expect_err("out of range");
         assert_eq!(e.to_string(), "minute: `75` is outside 0-59");
-        let e = Schedule::parse("0 24 * * *").expect_err("out of range");
+        let e = Schedule::parse("0 24 * * *", V).expect_err("out of range");
         assert_eq!(e.to_string(), "hour: `24` is outside 0-23");
-        let e = Schedule::parse("0 2 0 * *").expect_err("out of range");
+        let e = Schedule::parse("0 2 0 * *", V).expect_err("out of range");
         assert_eq!(e.to_string(), "day of month: `0` is outside 1-31");
-        let e = Schedule::parse("0 2 * foo *").expect_err("bad name");
+        let e = Schedule::parse("0 2 * foo *", V).expect_err("bad name");
         assert_eq!(e.to_string(), "month: `foo` is not a number or a name");
-        let e = Schedule::parse("0 2 * * 8").expect_err("out of range");
+        let e = Schedule::parse("0 2 * * 8", V).expect_err("out of range");
         assert_eq!(e.to_string(), "day of week: `8` is outside 0-7");
-        let e = Schedule::parse("*/0 * * * *").expect_err("zero step");
+        let e = Schedule::parse("*/0 * * * *", V).expect_err("zero step");
         assert_eq!(e.to_string(), "minute: the step must be at least 1");
-        let e = Schedule::parse("30-10 * * * *").expect_err("backwards");
+        let e = Schedule::parse("30-10 * * * *", V).expect_err("backwards");
         assert_eq!(
             e.to_string(),
             "minute: the range `30-10` ends before it starts"
         );
-        let e = Schedule::parse("1,,2 * * * *").expect_err("empty part");
+        let e = Schedule::parse("1,,2 * * * *", V).expect_err("empty part");
         assert_eq!(e.to_string(), "minute: has an empty entry");
     }
 
     #[test]
     fn an_unknown_macro_is_refused() {
         assert_eq!(
-            Schedule::parse("@fortnightly"),
+            Schedule::parse("@fortnightly", V),
             Err(CronError::UnknownMacro("@fortnightly".into()))
         );
     }
 
     #[test]
     fn extensions_the_server_does_not_schedule_are_refused() {
-        assert!(Schedule::parse("0 0 L * *").is_err());
-        assert!(Schedule::parse("0 0 ? * *").is_err());
-        assert!(Schedule::parse("0 0 * * 1#2").is_err());
+        assert!(Schedule::parse("0 0 L * *", V).is_err());
+        assert!(Schedule::parse("0 0 ? * *", V).is_err());
+        assert!(Schedule::parse("0 0 * * 1#2", V).is_err());
+    }
+
+    #[test]
+    fn the_nodedb_dialect_agrees_with_the_server_table() {
+        for (expr, accepted) in NODEDB_CRON_CASES {
+            assert_eq!(
+                Schedule::parse(expr, N).is_ok(),
+                *accepted,
+                "`{expr}`: {:?}",
+                Schedule::parse(expr, N)
+            );
+        }
+    }
+
+    #[test]
+    fn the_nodedb_dialect_says_why() {
+        let e = |expr| Schedule::parse(expr, N).expect_err("refused").to_string();
+        assert_eq!(
+            e("@daily"),
+            "the server takes no macros like `@daily`: write the five fields, such as `0 * * * *` for every hour"
+        );
+        assert_eq!(
+            e("0 9 * * mon-fri"),
+            "day of week: `mon` is a name: the server takes numbers only"
+        );
+        assert_eq!(
+            e("0 0 * * 7"),
+            "day of week: `7` is not a weekday here: Sunday is `0`"
+        );
+        assert_eq!(
+            e("5/10 * * * *"),
+            "minute: `5/10` steps from one value: write a range, such as `5-59/10`"
+        );
+        assert_eq!(e("*/256 * * * *"), "minute: the step must be at most 255");
+        assert_eq!(e("0 x * * *"), "hour: `x` is not a number");
+    }
+
+    #[test]
+    fn nodedb_matches_a_day_only_when_both_day_fields_do() {
+        // The 15th that is a Monday, not the 15th or any Monday.
+        assert_eq!(
+            runs_in(N, "0 0 15 * 1", now(), Zone::Utc, 2),
+            ["2026-06-15 00:00", "2027-02-15 00:00"]
+        );
+        // One star leaves the same runs as Vixie.
+        assert_eq!(
+            runs_in(N, "0 0 15 * *", now(), Zone::Utc, 2),
+            runs("0 0 15 * *", now(), Zone::Utc, 2)
+        );
+        assert_eq!(
+            runs_in(N, "0 9 * * 1-5", now(), Zone::Utc, 3),
+            runs("0 9 * * mon-fri", now(), Zone::Utc, 3)
+        );
     }
 }

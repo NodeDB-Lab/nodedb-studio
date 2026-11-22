@@ -11,8 +11,10 @@ use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
 use crate::models::format::date_second;
 use crate::models::jobs::{ScheduledJob, secs_label};
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor};
+use crate::state::gates::use_caps;
 use crate::views::events::common::SqlBlock;
 use crate::views::events::job_tasks;
 
@@ -25,6 +27,7 @@ pub fn ReviewSheet(
 ) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let mut ui = use_context::<EventsUi>().jobs;
+    let caps = jobs_caps(use_caps().as_ref());
     let form = editor.form.clone();
     let name = form.name.trim().to_string();
     let creating = editor.target == Editing::New;
@@ -32,8 +35,8 @@ pub fn ReviewSheet(
         .as_ref()
         .map(|j| form.changes_from(j))
         .unwrap_or_default();
-    let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()));
-    let next = form.next_runs(now, 3).unwrap_or_default();
+    let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()), &caps);
+    let next = form.next_runs(now, 3, &caps).unwrap_or_default();
     let save_label = if creating {
         format!("Create job {name}")
     } else {
@@ -73,13 +76,21 @@ pub fn ReviewSheet(
                 if creating {
                     div { class: "review-block",
                         h3 { class: "section-title", "{name} will run" }
-                        div { class: "kv",
-                            div { class: "kv-row", span { "Schedule" } span { class: "mono", "{form.cron} · {form.timezone}" } }
-                            div { class: "kv-row", span { "Source" } span { class: "mono", "{form.source}" } }
-                            div { class: "kv-row", span { "Owner" } span { "{form.owner}" } }
-                            div { class: "kv-row", span { "Timeout" } span { "{secs_label(form.timeout_secs)}" } }
-                            div { class: "kv-row", span { "Overlap policy" } span { "{form.overlap.label()}" } }
-                            div { class: "kv-row", span { "Retries" } span { "{form.retries}, {secs_label(form.backoff_secs)} apart" } }
+                        if caps.full_definition {
+                            div { class: "kv",
+                                div { class: "kv-row", span { "Schedule" } span { class: "mono", "{form.cron} · {form.timezone}" } }
+                                div { class: "kv-row", span { "Source" } span { class: "mono", "{form.source}" } }
+                                div { class: "kv-row", span { "Owner" } span { "{form.owner}" } }
+                                div { class: "kv-row", span { "Timeout" } span { "{secs_label(form.timeout_secs)}" } }
+                                div { class: "kv-row", span { "Overlap policy" } span { "{form.overlap.label()}" } }
+                                div { class: "kv-row", span { "Retries" } span { "{form.retries}, {secs_label(form.backoff_secs)} apart" } }
+                            }
+                        } else {
+                            div { class: "kv",
+                                div { class: "kv-row", span { "Schedule" } span { class: "mono", "{form.cron}" } }
+                                div { class: "kv-row", span { "Time zone" } span { class: "muted", "Not reported: the server's own offset, UTC by default" } }
+                                div { class: "kv-row", span { "Overlap policy" } span { "{form.overlap.label()}" } }
+                            }
                         }
                     }
                 } else {
@@ -100,9 +111,9 @@ pub fn ReviewSheet(
                                 }
                             }
                         }
-                        if let Editing::Job { revision, .. } = &editor.target {
+                        if let Editing::Job { .. } = &editor.target {
                             div { class: "insp-sub",
-                                "Saved against revision {revision}. If someone else changed {name} since, the save is refused and nothing is overwritten."
+                                "If someone else changed {name} since you opened it, the save is refused and nothing is overwritten."
                             }
                         }
                     }
@@ -122,10 +133,22 @@ pub fn ReviewSheet(
                     h3 { class: "section-title", "SQL" }
                     SqlBlock { sql: form.sql.clone(), class: "review-sql" }
                 }
-                div { class: "callout info",
-                    Ico { icon: Icon::Info, size: 16 }
-                    span {
-                        "The SQL runs as {form.owner} against {form.source}, with that role's permissions. A schedule is not a stream: each run ends and leaves a run in the history."
+                if caps.full_definition {
+                    div { class: "callout info",
+                        Ico { icon: Icon::Info, size: 16 }
+                        span {
+                            "The SQL runs as {form.owner} against {form.source}, with that role's permissions. A schedule is not a stream: each run ends and leaves a run in the history."
+                        }
+                    }
+                } else {
+                    div { class: "callout warn",
+                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                        span {
+                            "NodeDB runs the SQL as a superuser under {form.owner}'s name, whatever {form.owner}'s own rights are. "
+                            if creating {
+                                "After the job is created, Studio cannot show this SQL again: NodeDB does not return it, and Studio keeps no copy."
+                            }
+                        }
                     }
                 }
             }

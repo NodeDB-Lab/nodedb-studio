@@ -16,10 +16,15 @@ use crate::models::jobs::{
 use crate::models::workbench::console::Protocol;
 use crate::models::zone::Zone;
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::{JobsCaps, jobs_caps};
 use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor, JobsUi};
+use crate::state::gates::use_caps;
 use crate::views::events::common::{FormField, StatusBadge};
 use crate::views::events::job_tasks;
+
+/// Shown for a fact the server does not report.
+const NOT_REPORTED: &str = "Not reported";
 
 /// Apply `change` to the form, starting an edit of `job` first when none is
 /// open.
@@ -84,7 +89,11 @@ pub fn JobDetails(
 ) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let mut ui = use_context::<EventsUi>().jobs;
+    let caps = jobs_caps(use_caps().as_ref());
     let drafting = matches!(editor.as_ref().map(|e| &e.target), Some(Editing::New));
+    // What the editor may change: a new job's definition, and a stored
+    // job's only where the server changes it.
+    let definition = drafting || caps.full_definition;
     let form = match (&editor, &job) {
         (Some(e), _) => e.form.clone(),
         (None, Some(j)) => JobForm::of(j),
@@ -92,9 +101,9 @@ pub fn JobDetails(
     };
     let dirty = ui.read().dirty(job.as_ref());
     let tried = editor.as_ref().is_some_and(|e| e.tried);
-    let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()));
+    let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()), &caps);
     let name = form.name.trim().to_string();
-    let next = form.next_runs(now, 3);
+    let next = form.next_runs(now, 3, &caps);
     let schedule_error = issue_at(&issues, JobField::Schedule, true);
     let zone_error = issue_at(&issues, JobField::Timezone, true);
     let owner_error = issue_at(&issues, JobField::Owner, tried);
@@ -110,11 +119,15 @@ pub fn JobDetails(
         .and_then(|id| jobs.iter().find(|j| &j.id == id))
         .map(|j| j.name.clone());
 
+    let overlaps: Vec<OverlapPolicy> = OverlapPolicy::ALL
+        .into_iter()
+        .filter(|p| caps.full_definition || *p != OverlapPolicy::Queue)
+        .collect();
     let review = move |_| {
         let mut w = ui.write();
         if let Some(e) = w.editor.as_mut() {
             e.tried = true;
-            if issues_free(&e.form, &jobs, job.as_ref()) {
+            if issues_free(&e.form, &jobs, job.as_ref(), &caps) {
                 e.review = true;
             }
         }
@@ -184,20 +197,22 @@ pub fn JobDetails(
                     }
                 }
                 div { class: "toolbar-spacer" }
-                button {
-                    class: "btn",
-                    disabled: drafting,
-                    title: if drafting { "Create the job first".to_string() } else if dirty { format!("Run the saved definition of {name} now. Your unsaved edits are not used.") } else { format!("Run {name} now, outside its schedule") },
-                    onclick: {
-                        let (backend, id, name) = (backend.clone(), job_for_edit.as_ref().map(|j| j.id.clone()), name.clone());
-                        move |_| {
-                            let Some(id) = id.clone() else { return };
-                            let (backend, name) = (backend.clone(), name.clone());
-                            spawn_forever(async move { job_tasks::run_now(ui, backend, id, name).await });
-                        }
-                    },
-                    Ico { icon: Icon::Play, size: 16 }
-                    "Run now"
+                if caps.run_control {
+                    button {
+                        class: "btn",
+                        disabled: drafting,
+                        title: if drafting { "Create the job first".to_string() } else if dirty { format!("Run the saved definition of {name} now. Your unsaved edits are not used.") } else { format!("Run {name} now, outside its schedule") },
+                        onclick: {
+                            let (backend, id, name) = (backend.clone(), job_for_edit.as_ref().map(|j| j.id.clone()), name.clone());
+                            move |_| {
+                                let Some(id) = id.clone() else { return };
+                                let (backend, name) = (backend.clone(), name.clone());
+                                spawn_forever(async move { job_tasks::run_now(ui, backend, id, name).await });
+                            }
+                        },
+                        Ico { icon: Icon::Play, size: 16 }
+                        "Run now"
+                    }
                 }
                 button {
                     class: "btn",
@@ -241,78 +256,99 @@ pub fn JobDetails(
                         },
                     }
                 }
-                FormField { label: "Source", id: "jd-source",
-                    select {
-                        id: "jd-source",
-                        class: "select native",
-                        onchange: {
-                            let j = job_for_edit.clone();
-                            move |e| edit(ui, j.as_ref(), |f| f.source = e.value())
-                        },
-                        for s in sources.iter() {
-                            option { key: "{s}", value: "{s}", selected: *s == form.source, "{s}" }
-                        }
-                        if !sources.contains(&form.source) {
-                            option { value: "{form.source}", selected: true, "{form.source}" }
-                        }
-                    }
-                }
-                FormField { label: "Overlap policy", id: "jd-overlap",
-                    select {
-                        id: "jd-overlap",
-                        class: "select native",
-                        title: "{form.overlap.hint()}",
-                        onchange: {
-                            let j = job_for_edit.clone();
-                            move |e| {
-                                let p = OverlapPolicy::ALL.into_iter().find(|p| p.label() == e.value()).unwrap_or(OverlapPolicy::Skip);
-                                edit(ui, j.as_ref(), |f| f.overlap = p);
+                if caps.full_definition {
+                    FormField { label: "Source", id: "jd-source",
+                        select {
+                            id: "jd-source",
+                            class: "select native",
+                            onchange: {
+                                let j = job_for_edit.clone();
+                                move |e| edit(ui, j.as_ref(), |f| f.source = e.value())
+                            },
+                            for s in sources.iter() {
+                                option { key: "{s}", value: "{s}", selected: *s == form.source, "{s}" }
                             }
-                        },
-                        for p in OverlapPolicy::ALL {
-                            option { key: "{p.label()}", value: "{p.label()}", selected: form.overlap == p, title: "{p.hint()}", "{p.label()}" }
+                            if !sources.contains(&form.source) {
+                                option { value: "{form.source}", selected: true, "{form.source}" }
+                            }
                         }
                     }
                 }
-                FormField { label: "Timezone", id: "jd-zone", error: zone_error.clone(),
-                    select {
-                        id: "jd-zone",
-                        class: "select native",
-                        onchange: {
-                            let j = job_for_edit.clone();
-                            move |e| edit(ui, j.as_ref(), |f| f.timezone = e.value())
-                        },
-                        for z in Zone::ALL {
-                            option { key: "{z.name()}", value: "{z.name()}", selected: z.name() == form.timezone, "{z.name()}" }
-                        }
-                        if form.zone().is_none() {
-                            option { value: "{form.timezone}", selected: true, "{form.timezone}" }
+                if definition {
+                    FormField { label: "Overlap policy", id: "jd-overlap",
+                        select {
+                            id: "jd-overlap",
+                            class: "select native",
+                            title: "{form.overlap.hint()}",
+                            onchange: {
+                                let j = job_for_edit.clone();
+                                move |e| {
+                                    let p = OverlapPolicy::ALL.into_iter().find(|p| p.label() == e.value()).unwrap_or(OverlapPolicy::Skip);
+                                    edit(ui, j.as_ref(), |f| f.overlap = p);
+                                }
+                            },
+                            for p in overlaps.iter().copied() {
+                                option { key: "{p.label()}", value: "{p.label()}", selected: form.overlap == p, title: "{p.hint()}", "{p.label()}" }
+                            }
                         }
                     }
+                } else {
+                    ReadOnly { label: "Overlap policy", value: form.overlap.label().to_string(), title: form.overlap.hint().to_string() }
                 }
-                FormField { label: "Owner", id: "jd-owner", error: owner_error.clone(),
-                    input {
-                        id: "jd-owner",
-                        class: cls(&owner_error, "input"),
-                        value: "{form.owner}",
-                        spellcheck: "false",
-                        title: "The role the SQL runs as",
-                        oninput: {
-                            let j = job_for_edit.clone();
-                            move |e| edit(ui, j.as_ref(), |f| f.owner = e.value())
-                        },
+                if caps.full_definition {
+                    FormField { label: "Timezone", id: "jd-zone", error: zone_error.clone(),
+                        select {
+                            id: "jd-zone",
+                            class: "select native",
+                            onchange: {
+                                let j = job_for_edit.clone();
+                                move |e| edit(ui, j.as_ref(), |f| f.timezone = e.value())
+                            },
+                            for z in Zone::ALL {
+                                option { key: "{z.name()}", value: "{z.name()}", selected: z.name() == form.timezone, "{z.name()}" }
+                            }
+                            if form.zone().is_none() {
+                                option { value: "{form.timezone}", selected: true, "{form.timezone}" }
+                            }
+                        }
                     }
-                }
-                FormField { label: "Retry attempts", id: "jd-retries", error: retries_error.clone(),
-                    input {
-                        id: "jd-retries",
-                        class: cls(&retries_error, "input"),
-                        inputmode: "numeric",
-                        value: "{form.retries}",
-                        oninput: {
-                            let j = job_for_edit.clone();
-                            move |e| edit(ui, j.as_ref(), |f| f.retries = e.value())
-                        },
+                    FormField { label: "Owner", id: "jd-owner", error: owner_error.clone(),
+                        input {
+                            id: "jd-owner",
+                            class: cls(&owner_error, "input"),
+                            value: "{form.owner}",
+                            spellcheck: "false",
+                            title: "The role the SQL runs as",
+                            oninput: {
+                                let j = job_for_edit.clone();
+                                move |e| edit(ui, j.as_ref(), |f| f.owner = e.value())
+                            },
+                        }
+                    }
+                    FormField { label: "Retry attempts", id: "jd-retries", error: retries_error.clone(),
+                        input {
+                            id: "jd-retries",
+                            class: cls(&retries_error, "input"),
+                            inputmode: "numeric",
+                            value: "{form.retries}",
+                            oninput: {
+                                let j = job_for_edit.clone();
+                                move |e| edit(ui, j.as_ref(), |f| f.retries = e.value())
+                            },
+                        }
+                    }
+                } else {
+                    ReadOnly {
+                        label: "Timezone",
+                        value: NOT_REPORTED.to_string(),
+                        title: "NodeDB evaluates every schedule in one server-wide offset, UTC unless its config sets another, and does not report it.".to_string(),
+                    }
+                    if !form.owner.is_empty() {
+                        ReadOnly {
+                            label: "Owner",
+                            value: form.owner.clone(),
+                            title: format!("NodeDB runs the SQL as a superuser, under {}'s name.", form.owner),
+                        }
                     }
                 }
                 div { class: "field next-runs",
@@ -328,65 +364,93 @@ pub fn JobDetails(
                         },
                         Err(_) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
                     }
-                }
-                FormField { label: "Timeout", id: "jd-timeout",
-                    select {
-                        id: "jd-timeout",
-                        class: "select native",
-                        onchange: {
-                            let j = job_for_edit.clone();
-                            move |e| {
-                                if let Ok(n) = e.value().parse::<u32>() {
-                                    edit(ui, j.as_ref(), |f| f.timeout_secs = n);
-                                }
-                            }
-                        },
-                        for t in timeouts.iter().copied() {
-                            option { key: "{t}", value: "{t}", selected: t == form.timeout_secs, "{secs_label(t)}" }
-                        }
+                    if !caps.full_definition {
+                        span { class: "hint", "If the server evaluates cron in UTC, its default." }
                     }
                 }
-                FormField { label: "Backoff interval", id: "jd-backoff",
-                    select {
-                        id: "jd-backoff",
-                        class: "select native",
-                        onchange: {
-                            let j = job_for_edit.clone();
-                            move |e| {
-                                if let Ok(n) = e.value().parse::<u32>() {
-                                    edit(ui, j.as_ref(), |f| f.backoff_secs = n);
+                if caps.full_definition {
+                    FormField { label: "Timeout", id: "jd-timeout",
+                        select {
+                            id: "jd-timeout",
+                            class: "select native",
+                            onchange: {
+                                let j = job_for_edit.clone();
+                                move |e| {
+                                    if let Ok(n) = e.value().parse::<u32>() {
+                                        edit(ui, j.as_ref(), |f| f.timeout_secs = n);
+                                    }
                                 }
+                            },
+                            for t in timeouts.iter().copied() {
+                                option { key: "{t}", value: "{t}", selected: t == form.timeout_secs, "{secs_label(t)}" }
                             }
-                        },
-                        for b in backoffs.iter().copied() {
-                            option { key: "{b}", value: "{b}", selected: b == form.backoff_secs, "{secs_label(b)}" }
+                        }
+                    }
+                    FormField { label: "Backoff interval", id: "jd-backoff",
+                        select {
+                            id: "jd-backoff",
+                            class: "select native",
+                            onchange: {
+                                let j = job_for_edit.clone();
+                                move |e| {
+                                    if let Ok(n) = e.value().parse::<u32>() {
+                                        edit(ui, j.as_ref(), |f| f.backoff_secs = n);
+                                    }
+                                }
+                            },
+                            for b in backoffs.iter().copied() {
+                                option { key: "{b}", value: "{b}", selected: b == form.backoff_secs, "{secs_label(b)}" }
+                            }
                         }
                     }
                 }
             }
             div { class: "field sql-field",
                 span { class: "field-label", id: "jd-sql-label", "SQL" }
-                div { class: if sql_error.is_some() { "sql-box invalid" } else { "sql-box" },
-                    CodeEditor {
-                        value: form.sql.clone(),
-                        protocol: Protocol::Sql,
-                        label: "SQL the job runs",
-                        placeholder: "INSERT INTO sales_daily SELECT …",
-                        on_input: {
-                            let j = job_for_edit.clone();
-                            move |t: String| edit(ui, j.as_ref(), |f| f.sql = t)
-                        },
+                if definition {
+                    div { class: if sql_error.is_some() { "sql-box invalid" } else { "sql-box" },
+                        CodeEditor {
+                            value: form.sql.clone(),
+                            protocol: Protocol::Sql,
+                            label: "SQL the job runs",
+                            placeholder: if caps.block_body { "BEGIN\n  INSERT INTO sales_daily SELECT …;\nEND" } else { "INSERT INTO sales_daily SELECT …" },
+                            on_input: {
+                                let j = job_for_edit.clone();
+                                move |t: String| edit(ui, j.as_ref(), |f| f.sql = t)
+                            },
+                        }
                     }
-                }
-                if let Some(m) = sql_error.clone() {
-                    div { class: "error", role: "alert", "{m}" }
+                    if let Some(m) = sql_error.clone() {
+                        div { class: "error", role: "alert", "{m}" }
+                    }
+                } else {
+                    div { class: "sql-box muted", "aria-labelledby": "jd-sql-label",
+                        "{NOT_REPORTED}. NodeDB does not return a job's SQL, and Studio keeps no copy of it."
+                    }
                 }
             }
         }
     }
 }
 
+/// A setting the server reports but does not change, or does not report.
+#[component]
+fn ReadOnly(label: String, value: String, title: String) -> Element {
+    rsx! {
+        div { class: "field", title: "{title}",
+            span { class: "field-label", "{label}" }
+            span { class: if value == NOT_REPORTED { "muted" } else { "" }, "{value}" }
+        }
+    }
+}
+
 /// Whether the form has no issue, so the review can open.
-fn issues_free(form: &JobForm, jobs: &[ScheduledJob], job: Option<&ScheduledJob>) -> bool {
-    form.issues(jobs, job.map(|j| j.id.as_str())).is_empty()
+fn issues_free(
+    form: &JobForm,
+    jobs: &[ScheduledJob],
+    job: Option<&ScheduledJob>,
+    caps: &JobsCaps,
+) -> bool {
+    form.issues(jobs, job.map(|j| j.id.as_str()), caps)
+        .is_empty()
 }

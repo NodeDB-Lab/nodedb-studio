@@ -10,6 +10,9 @@ pub struct ViewsUi {
     /// The refresh whose error is open.
     pub open_run: Option<String>,
     pub refreshing: bool,
+    /// The refresh warning is open: on a server whose refresh empties the
+    /// view first, Refresh asks before it starts.
+    pub confirm_refresh: bool,
     pub notice: Option<crate::state::events::feeds::Notice>,
     /// Bumps after a refresh, so reads run again.
     pub epoch: u32,

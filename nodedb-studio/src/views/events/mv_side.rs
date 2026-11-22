@@ -10,8 +10,10 @@ use crate::components::icon::{Ico, Icon};
 use crate::models::matviews::{MaterializedView, RefreshStatus};
 use crate::routes::Route;
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
 use crate::state::explorer::{RecordView, Selected, select_collection};
+use crate::state::gates::use_caps;
 use crate::views::events::common::{SqlBlock, StatusText};
 
 #[component]
@@ -22,6 +24,7 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
     let ui = use_context::<EventsUi>().views;
     let mut selected = use_context::<Signal<Option<Selected>>>();
     let mut explorer_view = use_context::<Signal<RecordView>>();
+    let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
     let id = view.id.clone();
     let history = {
@@ -29,7 +32,14 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
             let (_conn, _epoch) = (conn(), epoch());
-            async move { backend.refresh_history(&id).await }
+            async move {
+                // A server without refresh history is not asked for it.
+                if caps.refresh_history {
+                    Some(backend.refresh_history(&id).await)
+                } else {
+                    None
+                }
+            }
         }))
     };
     let catalog = {
@@ -40,8 +50,12 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
             async move { backend.catalog().await }
         })
     };
-    let state = resource_state(&history);
-    let latest = state.loaded().and_then(|h| h.first().cloned());
+    let latest = history
+        .read()
+        .as_ref()
+        .and_then(|h| h.as_ref())
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|h| h.first().cloned());
     let in_catalog = |dep: &str| {
         let name = dep.rsplit('.').next().unwrap_or(dep);
         catalog
@@ -52,62 +66,73 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
     };
     rsx! {
         div { class: "inspector mv-definition",
-            SqlBlock { sql: view.definition.clone(), class: "definition-sql" }
+            if let Some(sql) = view.definition.clone() {
+                SqlBlock { sql, class: "definition-sql" }
+            } else {
+                div { class: "muted", "Definition not reported: NodeDB does not return the query of a streaming view." }
+            }
             h4 { class: "inspector-section sub", "Refresh policy" }
             div { class: "kv",
                 div { class: "kv-row", span { "Policy" } span { "{view.policy.label()}" } }
-                div { class: "kv-row",
-                    span { "Last applied watermark" }
-                    span { class: "mono",
-                        if let Some(w) = view.watermark.clone() { "{w}" } else { "Not reported" }
+                if caps.refresh_history {
+                    div { class: "kv-row",
+                        span { "Last applied watermark" }
+                        span { class: "mono",
+                            if let Some(w) = view.watermark.clone() { "{w}" } else { "Not reported" }
+                        }
                     }
-                }
-                div { class: "kv-row",
-                    span { "Observed lag" }
-                    span { class: if view.lag_secs.is_none() { "muted" } else { "" }, "{view.lag_label()}" }
-                }
-                div { class: "kv-row",
-                    span { "Dependency" }
-                    span { class: "dep-list",
-                        for dep in view.dependencies.iter() {
-                            {
-                                let name = dep.rsplit('.').next().unwrap_or(dep).to_string();
-                                let linked = in_catalog(dep);
-                                rsx! {
-                                    if linked {
-                                        button {
-                                            key: "{dep}",
-                                            class: "link-btn",
-                                            title: "Open {dep} in the Explorer",
-                                            onclick: move |_| {
-                                                select_collection(&mut selected, &mut explorer_view, &name);
-                                                nav.push(Route::Explorer {});
-                                            },
-                                            "{dep}"
+                    div { class: "kv-row",
+                        span { "Observed lag" }
+                        span { class: if view.lag_secs.is_none() { "muted" } else { "" }, "{view.lag_label()}" }
+                    }
+                    div { class: "kv-row",
+                        span { "Dependency" }
+                        span { class: "dep-list",
+                            if view.dependencies.is_none() {
+                                span { class: "muted", "Not reported" }
+                            }
+                            for dep in view.dependencies.iter().flatten() {
+                                {
+                                    let name = dep.rsplit('.').next().unwrap_or(dep).to_string();
+                                    let linked = in_catalog(dep);
+                                    rsx! {
+                                        if linked {
+                                            button {
+                                                key: "{dep}",
+                                                class: "link-btn",
+                                                title: "Open {dep} in the Explorer",
+                                                onclick: move |_| {
+                                                    select_collection(&mut selected, &mut explorer_view, &name);
+                                                    nav.push(Route::Explorer {});
+                                                },
+                                                "{dep}"
+                                            }
+                                        } else {
+                                            span { key: "{dep}", title: "{dep} is not in this database's catalog", "{dep}" }
                                         }
-                                    } else {
-                                        span { key: "{dep}", title: "{dep} is not in this database's catalog", "{dep}" }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                div { class: "kv-row stacked-value",
-                    span { "Latest refresh" }
-                    span {
-                        if let Some(r) = latest {
-                            StatusText { tone: r.status.tone(), text: r.status.label().to_string() }
-                            span { class: "mono muted block", "{r.at} UTC" }
-                        } else {
-                            "No refresh recorded"
+                    div { class: "kv-row stacked-value",
+                        span { "Latest refresh" }
+                        span {
+                            if let Some(r) = latest {
+                                StatusText { tone: r.status.tone(), text: r.status.label().to_string() }
+                                span { class: "mono muted block", "{r.at} UTC" }
+                            } else {
+                                "No refresh recorded"
+                            }
                         }
                     }
                 }
             }
-            div { class: "insp-note",
-                Ico { icon: Icon::Info, size: 16 }
-                span { "The server reports a watermark and a lag only when it measures them." }
+            if caps.refresh_history {
+                div { class: "insp-note",
+                    Ico { icon: Icon::Info, size: 16 }
+                    span { "The server reports a watermark and a lag only when it measures them." }
+                }
             }
         }
     }

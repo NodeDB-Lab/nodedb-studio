@@ -99,6 +99,7 @@ pub fn test_caps() -> Capabilities {
         config: true,
         credentials: true,
         explain_analyze: true,
+        jobs: crate::state::caps::jobs::JobsCaps::all(),
     }
 }
 

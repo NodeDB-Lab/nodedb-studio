@@ -8,6 +8,7 @@ use crate::models::jobs::{
     JobForm, JobList, JobRun, LogLine, OverlapPolicy, RunState, ScheduledJob,
 };
 use crate::services::error::StudioError;
+use crate::state::caps::jobs::JobsCaps;
 
 const ROLLUP_SQL: &str = "INSERT INTO sales_daily\nSELECT DATE_TRUNC('day', sold_at) AS day,\n    store_id, SUM(revenue) AS revenue_usd, COUNT(*) AS order_count\nFROM sales\nWHERE currency = 'USD'\nGROUP BY DATE_TRUNC('day', sold_at), store_id;";
 
@@ -20,14 +21,14 @@ pub fn seeded_jobs() -> JobList {
                 name: "daily_sales_rollup".into(),
                 enabled: true,
                 cron: "0 2 * * *".into(),
-                timezone: "UTC".into(),
-                source: "analytics.sales".into(),
-                sql: ROLLUP_SQL.into(),
+                timezone: Some("UTC".into()),
+                source: Some("analytics.sales".into()),
+                sql: Some(ROLLUP_SQL.into()),
                 owner: "rollup_service".into(),
-                timeout_secs: 300,
+                timeout_secs: Some(300),
                 overlap: OverlapPolicy::Skip,
-                retries: 3,
-                backoff_secs: 30,
+                retries: Some(3),
+                backoff_secs: Some(30),
                 revision: 6,
             },
             ScheduledJob {
@@ -35,14 +36,14 @@ pub fn seeded_jobs() -> JobList {
                 name: "session_cleanup".into(),
                 enabled: false,
                 cron: "*/30 * * * *".into(),
-                timezone: "UTC".into(),
-                source: "analytics.sessions".into(),
-                sql: "DELETE FROM sessions WHERE expires_at < now();".into(),
+                timezone: Some("UTC".into()),
+                source: Some("analytics.sessions".into()),
+                sql: Some("DELETE FROM sessions WHERE expires_at < now();".into()),
                 owner: "maintenance_service".into(),
-                timeout_secs: 60,
+                timeout_secs: Some(60),
                 overlap: OverlapPolicy::Skip,
-                retries: 0,
-                backoff_secs: 10,
+                retries: Some(0),
+                backoff_secs: Some(10),
                 revision: 2,
             },
         ],
@@ -55,7 +56,7 @@ fn run(job: &str, n: u32, started: &str, state: RunState, secs: u64, message: &s
         job: job.to_string(),
         started: started.to_string(),
         state,
-        duration_secs: Some(secs),
+        duration_ms: Some(secs * 1000),
         message: message.to_string(),
     }
 }
@@ -147,10 +148,11 @@ fn log_of(job: &ScheduledJob, r: &JobRun) -> Vec<LogLine> {
         text,
     };
     let t0 = r.started.as_str();
-    let secs = r.duration_secs.unwrap_or(0);
+    let secs = r.duration_ms.unwrap_or(0) / 1000;
+    let source = job.source.as_deref().unwrap_or_default();
     let mut out = vec![
         line(t0, format!("Starting job {}", job.name)),
-        line(t0, format!("Connecting to {}", job.source)),
+        line(t0, format!("Connecting to {source}")),
     ];
     let t1 = clock_plus(t0, 1);
     out.push(line(&t1, "Executing query".to_string()));
@@ -176,7 +178,7 @@ fn log_of(job: &ScheduledJob, r: &JobRun) -> Vec<LogLine> {
                 format!(
                     "Failed after {}. Retries: {}",
                     crate::models::format::duration(secs),
-                    job.retries
+                    job.retries.unwrap_or_default()
                 ),
             ));
         }
@@ -257,7 +259,7 @@ impl JobStore {
             *t += 1;
             if *t >= 2 {
                 r.state = RunState::Success;
-                r.duration_secs = Some(82);
+                r.duration_ms = Some(82_000);
                 r.message = "Completed 124 rows".to_string();
             }
         }
@@ -282,7 +284,11 @@ impl JobStore {
         others: &[ScheduledJob],
         editing: Option<&str>,
     ) -> Result<(), StudioError> {
-        match form.issues(others, editing).into_iter().next() {
+        match form
+            .issues(others, editing, &JobsCaps::all())
+            .into_iter()
+            .next()
+        {
             Some(i) => Err(StudioError::Rejected { reason: i.message }),
             None => Ok(()),
         }
@@ -291,14 +297,14 @@ impl JobStore {
     fn apply(job: &mut ScheduledJob, form: &JobForm) {
         job.name = form.name.trim().to_string();
         job.cron = form.cron.trim().to_string();
-        job.timezone = form.timezone.clone();
-        job.source = form.source.trim().to_string();
-        job.sql = form.sql.trim_end().to_string();
+        job.timezone = Some(form.timezone.clone());
+        job.source = Some(form.source.trim().to_string());
+        job.sql = Some(form.sql.trim_end().to_string());
         job.owner = form.owner.trim().to_string();
-        job.timeout_secs = form.timeout_secs;
+        job.timeout_secs = Some(form.timeout_secs);
         job.overlap = form.overlap;
-        job.retries = form.retries_value().unwrap_or(job.retries);
-        job.backoff_secs = form.backoff_secs;
+        job.retries = form.retries_value().or(job.retries);
+        job.backoff_secs = Some(form.backoff_secs);
     }
 
     pub fn create(&mut self, form: &JobForm) -> Result<ScheduledJob, StudioError> {
@@ -308,14 +314,14 @@ impl JobStore {
             name: String::new(),
             enabled: true,
             cron: String::new(),
-            timezone: String::new(),
-            source: String::new(),
-            sql: String::new(),
+            timezone: None,
+            source: None,
+            sql: None,
             owner: String::new(),
-            timeout_secs: 300,
+            timeout_secs: None,
             overlap: OverlapPolicy::Skip,
-            retries: 0,
-            backoff_secs: 30,
+            retries: None,
+            backoff_secs: None,
             revision: 1,
         };
         Self::apply(&mut job, form);
@@ -381,7 +387,7 @@ impl JobStore {
             job: id.to_string(),
             started: date_second(NOW + i64::from(self.next_run - 100) * 60, 0),
             state: RunState::Running,
-            duration_secs: None,
+            duration_ms: None,
             message: "Started by admin".to_string(),
         };
         runs.insert(0, r.clone());
@@ -400,7 +406,7 @@ impl JobStore {
                     });
                 }
                 r.state = RunState::Cancelled;
-                r.duration_secs = Some(3);
+                r.duration_ms = Some(3_000);
                 r.message = "Cancelled by admin".to_string();
                 return Ok(r.clone());
             }
@@ -437,7 +443,7 @@ mod tests {
                 j.retries,
                 j.backoff_secs
             ),
-            ("0 2 * * *", "rollup_service", 300, 3, 30)
+            ("0 2 * * *", "rollup_service", Some(300), Some(3), Some(30))
         );
     }
 
@@ -451,7 +457,7 @@ mod tests {
                 (
                     r.started.as_str(),
                     r.state.label(),
-                    r.duration_secs,
+                    r.duration_ms,
                     r.message.as_str(),
                 )
             })
@@ -461,7 +467,7 @@ mod tests {
             (
                 "2026-06-13 02:00:00",
                 "Success",
-                Some(82),
+                Some(82_000),
                 "Completed 124 rows"
             )
         );
@@ -470,7 +476,7 @@ mod tests {
             (
                 "2026-06-12 02:00:00",
                 "Failed",
-                Some(14),
+                Some(14_000),
                 "permission denied"
             )
         );
