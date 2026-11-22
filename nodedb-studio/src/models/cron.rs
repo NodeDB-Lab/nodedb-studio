@@ -233,6 +233,15 @@ fn field_bits(field: Field, text: &str, dialect: CronDialect) -> Result<u64, Cro
     Ok(bits)
 }
 
+/// How far ahead `Schedule::next_runs` searches, in years.
+pub const HORIZON_YEARS: i64 = 5;
+
+/// What to say when `next_runs` finds no run: none in the search, which is
+/// not never. `0 0 29 2 0` runs on the next 29 February that is a Sunday.
+pub fn no_run_label() -> String {
+    format!("No run in the next {HORIZON_YEARS} years.")
+}
+
 /// The five fields of `expression` joined by one space, the form Studio
 /// sends: `"0  2 * * *\n"` is `"0 2 * * *"`.
 pub fn normalized(expression: &str) -> String {
@@ -285,10 +294,11 @@ impl Schedule {
     }
 
     /// The first `count` run times after `from` (seconds since the epoch,
-    /// UTC) in `zone`, as UTC instants. The search stops five years ahead,
-    /// so a schedule that never fires, like `0 0 31 2 *`, returns fewer.
+    /// UTC) in `zone`, as UTC instants. The search stops `HORIZON_YEARS`
+    /// ahead, so a schedule that never fires, like `0 0 31 2 *`, or fires
+    /// later, returns fewer.
     pub fn next_runs(&self, from: i64, zone: Zone, count: usize) -> Vec<i64> {
-        let horizon = from + 5 * 366 * 86_400;
+        let horizon = from + HORIZON_YEARS * 366 * 86_400;
         let mut out = Vec::with_capacity(count);
         // Local wall-clock seconds of the last run, so a repeated hour does
         // not run twice.

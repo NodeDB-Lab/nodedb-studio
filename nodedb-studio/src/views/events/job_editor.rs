@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 
 use crate::components::code_editor::CodeEditor;
 use crate::components::icon::{Ico, Icon};
+use crate::models::cron::no_run_label;
 use crate::models::feeds::Tone;
 use crate::models::format::date_second;
 use crate::models::jobs::{
@@ -357,7 +358,7 @@ pub fn JobDetails(
                 div { class: "field next-runs",
                     span { class: "field-label", "Next executions (UTC)" }
                     match next.clone() {
-                        Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "This schedule never runs." } },
+                        Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
                         Ok(runs) => rsx! {
                             ul { class: "next-list",
                                 for t in runs {
@@ -466,8 +467,13 @@ mod tests {
     /// The editor on a stored job as NodeDB 0.6.2 lists it, or as the mock
     /// does, with that server's flags.
     fn render(caps: JobsCaps) -> String {
+        render_job(caps, "0 2 * * *", true, 0)
+    }
+
+    /// The editor on a stored job with `cron`, enabled or not, at `now`.
+    fn render_job(caps: JobsCaps, cron: &str, enabled: bool, now: i64) -> String {
         #[derive(Clone, PartialEq)]
-        struct Seed(JobsCaps);
+        struct Seed(JobsCaps, String, bool, i64);
         fn app(seed: Seed) -> Element {
             use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>);
             EventsUi::provide();
@@ -490,8 +496,8 @@ mod tests {
             let job = ScheduledJob {
                 id: "daily_sales_rollup".into(),
                 name: "daily_sales_rollup".into(),
-                enabled: true,
-                cron: "0 2 * * *".into(),
+                enabled: seed.2,
+                cron: seed.1.clone(),
                 timezone: full.then(|| "UTC".to_string()),
                 source: full.then(|| "analytics.sales".to_string()),
                 sql: full.then(|| "SELECT 1;".to_string()),
@@ -506,14 +512,14 @@ mod tests {
                 JobDetails {
                     job: Some(job.clone()),
                     editor: None,
-                    now: 0,
+                    now: seed.3,
                     sources: vec![],
                     switch_to: None,
                     jobs: vec![job],
                 }
             }
         }
-        let mut dom = VirtualDom::new_with_props(app, Seed(caps));
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, cron.to_string(), enabled, now));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -560,5 +566,15 @@ mod tests {
             assert!(html.contains(id), "{id} is missing");
         }
         assert!(!html.contains("Not reported"));
+    }
+
+    /// The 29th of February that is a Sunday comes in 2032: past the
+    /// search, but not never.
+    #[test]
+    fn a_schedule_with_no_run_in_the_search_says_so_not_never() {
+        let now = crate::models::format::epoch(2026, 11, 22, 0, 0, 0);
+        let html = render_job(JobsCaps::nodedb_0_6(), "0 0 29 2 0", true, now);
+        assert!(!html.contains("never runs"), "{html}");
+        assert!(html.contains("No run in the next 5 years."), "{html}");
     }
 }

@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
+use crate::models::cron::no_run_label;
 use crate::models::format::date_second;
 use crate::models::jobs::{ScheduledJob, secs_label};
 use crate::services::backend::Backend;
@@ -126,7 +127,7 @@ pub fn ReviewSheet(
                 div { class: "review-block",
                     h3 { class: "section-title", "Next executions (UTC)" }
                     if next.is_empty() {
-                        div { class: "insp-sub", "This schedule never runs." }
+                        div { class: "insp-sub", "{no_run_label()}" }
                     }
                     ul { class: "next-list",
                         for t in next {
