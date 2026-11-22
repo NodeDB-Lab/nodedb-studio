@@ -454,3 +454,110 @@ fn issues_free(
     form.issues(jobs, job.map(|j| j.id.as_str()), caps)
         .is_empty()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::MockConnectionService;
+    use crate::state::connection::ActiveConnection;
+    use crate::state::gates::test_caps;
+
+    /// The editor on a stored job as NodeDB 0.6.2 lists it, or as the mock
+    /// does, with that server's flags.
+    fn render(caps: JobsCaps) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Seed(JobsCaps);
+        fn app(seed: Seed) -> Element {
+            use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>);
+            EventsUi::provide();
+            use_context_provider(|| {
+                Signal::new(Some(ActiveConnection {
+                    name: "probe".into(),
+                    sub: String::new(),
+                    display_name: "nodedb".into(),
+                    user: "nodedb".into(),
+                    role: "superuser".into(),
+                    capabilities: crate::state::connection::Capabilities {
+                        jobs: seed.0,
+                        ..test_caps()
+                    },
+                    current_database: "default".into(),
+                }))
+            });
+            // What the mock reports, or what NodeDB 0.6.2 lists.
+            let full = seed.0.full_definition;
+            let job = ScheduledJob {
+                id: "daily_sales_rollup".into(),
+                name: "daily_sales_rollup".into(),
+                enabled: true,
+                cron: "0 2 * * *".into(),
+                timezone: full.then(|| "UTC".to_string()),
+                source: full.then(|| "analytics.sales".to_string()),
+                sql: full.then(|| "SELECT 1;".to_string()),
+                owner: "rollup_service".into(),
+                timeout_secs: full.then_some(300),
+                overlap: OverlapPolicy::Skip,
+                retries: full.then_some(3),
+                backoff_secs: full.then_some(30),
+                revision: 6,
+            };
+            rsx! {
+                JobDetails {
+                    job: Some(job.clone()),
+                    editor: None,
+                    now: 0,
+                    sources: vec![],
+                    switch_to: None,
+                    jobs: vec![job],
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps));
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn on_nodedb_a_stored_job_shows_what_is_not_reported_and_edits_only_its_cron() {
+        let html = render(JobsCaps::nodedb_0_6());
+        assert!(html.contains("id=\"jd-cron\""), "the cron is editable");
+        assert!(
+            html.contains("NodeDB does not return a job&#39;s SQL")
+                || html.contains("NodeDB does not return a job's SQL"),
+            "{html}"
+        );
+        assert!(html.contains("Not reported"));
+        for gone in [
+            "jd-source",
+            "jd-zone",
+            "jd-owner",
+            "jd-retries",
+            "jd-timeout",
+            "jd-backoff",
+            "jd-overlap",
+            "Run now",
+        ] {
+            assert!(!html.contains(gone), "{gone} shows");
+        }
+        assert!(html.contains("rollup_service"), "the owner shows read-only");
+    }
+
+    #[test]
+    fn on_the_mock_every_field_is_offered() {
+        let html = render(JobsCaps::all());
+        for id in [
+            "jd-cron",
+            "jd-source",
+            "jd-zone",
+            "jd-owner",
+            "jd-retries",
+            "jd-timeout",
+            "jd-backoff",
+            "jd-overlap",
+            "Run now",
+        ] {
+            assert!(html.contains(id), "{id} is missing");
+        }
+        assert!(!html.contains("Not reported"));
+    }
+}
