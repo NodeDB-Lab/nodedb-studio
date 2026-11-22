@@ -1,0 +1,335 @@
+//! Change feed tests against a live NodeDB 0.6.2 server: see
+//! `service::live`. Objects are named `studio_probe_s_*`.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use crate::models::feeds::draft::{CheckStatus, FeedDraft};
+use crate::models::feeds::{ChangeOp, FeedEvent, FeedSession};
+use crate::services::connection_service::ConnectionService;
+use crate::services::error::StudioError;
+use crate::services::feed_data::FeedData;
+use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::service::{live, live_as, to_table};
+use crate::state::connections_registry::Credentials;
+
+const COLL: &str = "studio_probe_s_src";
+
+async fn quietly(svc: &NodeDbConnectionService, sqls: &[&str]) {
+    let client = svc.client(None).expect("a session");
+    for sql in sqls {
+        let _ = client.query(sql).await;
+    }
+}
+
+/// `feed` again, empty and with no groups, on `COLL`.
+async fn fresh_feed(svc: &NodeDbConnectionService, feed: &str) {
+    quietly(
+        svc,
+        &[
+            &format!("CREATE COLLECTION {COLL}"),
+            &format!("DROP CHANGE STREAM {feed}"),
+        ],
+    )
+    .await;
+    svc.client(None)
+        .expect("a session")
+        .query(&format!("CREATE CHANGE STREAM {feed} ON {COLL}"))
+        .await
+        .expect("the stream is created");
+}
+
+async fn upsert(svc: &NodeDbConnectionService, ids: &[&str]) {
+    let client = svc.client(None).expect("a session");
+    for id in ids {
+        client
+            .query(&format!("UPSERT INTO {COLL} (id, n) VALUES ('{id}', 1)"))
+            .await
+            .expect("the row is written");
+    }
+}
+
+/// Read until `want` events came back or ten seconds passed. A write can
+/// take seconds to show in a read.
+async fn read_until(
+    svc: &NodeDbConnectionService,
+    session: &FeedSession,
+    limit: usize,
+    want: usize,
+) -> Vec<FeedEvent> {
+    let mut last = Vec::new();
+    for _ in 0..40 {
+        last = svc.read_feed_events(session, limit).await.expect("a read");
+        if last.len() >= want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    last
+}
+
+fn records(events: &[FeedEvent]) -> BTreeSet<String> {
+    events.iter().map(|e| e.record_id.clone()).collect()
+}
+
+async fn groups_on(svc: &NodeDbConnectionService, feed: &str) -> Vec<String> {
+    let table = to_table(
+        &svc.client(None)
+            .expect("a session")
+            .query(&format!("SHOW CONSUMER GROUPS ON {feed}"))
+            .await
+            .expect("groups list"),
+    );
+    super::decode::group_names(&table).expect("decodes")
+}
+
+fn creds() -> Credentials {
+    let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("set {n}"));
+    Credentials {
+        username: var("NODEDB_PROBE_USER"),
+        password: Some(var("NODEDB_PROBE_PASSWORD")),
+    }
+}
+
+/// The bug this guards against: a bare `COMMIT OFFSETS` commits the
+/// server's tail, so events written after the read and events past the
+/// read's LIMIT were skipped. The tail must commit only what it returned.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_a_commit_never_passes_what_was_read() {
+    const FEED: &str = "studio_probe_s_skip";
+    let svc = live().await;
+    fresh_feed(&svc, FEED).await;
+    let session = svc.open_feed_session(FEED).await.expect("the tail opens");
+    assert!(groups_on(&svc, FEED).await.contains(&session.group));
+
+    upsert(&svc, &["k1", "k2", "k3", "k4"]).await;
+    let first = read_until(&svc, &session, 2, 2).await;
+    assert_eq!(first.len(), 2, "LIMIT 2 returns two events");
+    // The server's tail moves past what the tail read.
+    upsert(&svc, &["k5", "k6"]).await;
+    svc.commit_feed_offsets(&session)
+        .await
+        .expect("the commit runs");
+
+    let rest = read_until(&svc, &session, 100, 4).await;
+    let mut all = records(&first);
+    all.extend(records(&rest));
+    assert_eq!(
+        all,
+        ["k1", "k2", "k3", "k4", "k5", "k6"]
+            .map(String::from)
+            .into_iter()
+            .collect(),
+        "every event arrives once the commit is past: first {first:?}, rest {rest:?}"
+    );
+    assert!(
+        records(&first).is_disjoint(&records(&rest)),
+        "a committed event is not read again"
+    );
+    // The same events and order carry the same ids: the tail dedups by id.
+    assert!(rest.iter().all(|e| e.id.contains('@')));
+
+    svc.close_feed_session(&session)
+        .await
+        .expect("the tail closes");
+    assert!(!groups_on(&svc, FEED).await.contains(&session.group));
+    quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
+/// Reads repeat until a commit. A tail whose Studio crashed leaves its
+/// group behind, and the next open starts that group over.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_reads_repeat_and_a_reopen_replaces_a_leaked_group() {
+    const FEED: &str = "studio_probe_s_rep";
+    let svc = live().await;
+    fresh_feed(&svc, FEED).await;
+    let leaked = svc.open_feed_session(FEED).await.expect("the tail opens");
+    upsert(&svc, &["r1", "r2"]).await;
+    let once = read_until(&svc, &leaked, 100, 2).await;
+    let twice = svc.read_feed_events(&leaked, 100).await.expect("a read");
+    assert_eq!(
+        records(&once),
+        records(&twice),
+        "a read without a commit repeats"
+    );
+    svc.commit_feed_offsets(&leaked).await.expect("commits");
+    let after = svc.read_feed_events(&leaked, 100).await.expect("a read");
+    assert!(records(&after).is_disjoint(&records(&once)));
+    // An empty read commits nothing and is no error.
+    svc.commit_feed_offsets(&leaked)
+        .await
+        .expect("nothing to commit");
+
+    // A second Studio (the first one crashed) opens the same tail.
+    let other = live().await;
+    let fresh = other.open_feed_session(FEED).await.expect("reopens");
+    assert_eq!(fresh.group, leaked.group, "one group per user and feed");
+    let again = read_until(&other, &fresh, 100, 2).await;
+    assert!(
+        records(&again).is_superset(&records(&once)),
+        "a recreated group starts at the oldest event: {again:?}"
+    );
+    other.close_feed_session(&fresh).await.expect("closes");
+    assert!(groups_on(&svc, FEED).await.is_empty());
+    quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
+/// A connect forgets the open tails: the old session is refused, never read
+/// on the new connection, and the next open removes the group it left.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
+    const FEED: &str = "studio_probe_s_stale";
+    let svc = live().await;
+    fresh_feed(&svc, FEED).await;
+    let old = svc.open_feed_session(FEED).await.expect("the tail opens");
+    svc.connect("probe", &creds())
+        .await
+        .expect("connects again");
+    for r in [
+        svc.read_feed_events(&old, 10).await.map(drop),
+        svc.commit_feed_offsets(&old).await,
+        svc.close_feed_session(&old).await,
+    ] {
+        assert!(matches!(r, Err(StudioError::Refused { .. })), "{r:?}");
+    }
+    assert!(
+        groups_on(&svc, FEED).await.contains(&old.group),
+        "it leaked"
+    );
+    let new = svc.open_feed_session(FEED).await.expect("opens");
+    assert_ne!(new.id, old.id);
+    svc.close_feed_session(&new).await.expect("closes");
+    assert!(groups_on(&svc, FEED).await.is_empty());
+    quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
+/// A user who may not create a group gets the server's refusal, never an
+/// empty tail.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_a_reader_cannot_open_a_tail() {
+    const FEED: &str = "studio_probe_s_ro";
+    let admin = live().await;
+    fresh_feed(&admin, FEED).await;
+    quietly(
+        &admin,
+        &["CREATE USER studio_probe_s_ro WITH PASSWORD 'sprobe-ro-1' ROLE readonly"],
+    )
+    .await;
+    let (reader, _) = live_as("studio_probe_s_ro", "sprobe-ro-1").await;
+    let e = reader
+        .open_feed_session(FEED)
+        .await
+        .expect_err("a readonly user cannot create a group");
+    assert!(
+        !matches!(e, StudioError::Refused { .. }),
+        "the server's error: {e:?}"
+    );
+    assert!(
+        reader
+            .change_feeds()
+            .await
+            .expect("lists")
+            .iter()
+            .any(|f| f.name == FEED),
+        "a reader still lists feeds"
+    );
+    quietly(&admin, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+async fn live_feeds_create_checks_reads_back_and_deletes() {
+    const FEED: &str = "studio_probe_s_new";
+    const TOPIC: &str = "studio_probe_s_clash";
+    let svc = live().await;
+    quietly(
+        &svc,
+        &[
+            &format!("CREATE COLLECTION {COLL}"),
+            &format!("DROP CHANGE STREAM {FEED}"),
+            &format!("DROP TOPIC {TOPIC}"),
+            &format!("CREATE TOPIC {TOPIC}"),
+        ],
+    )
+    .await;
+    let mut draft = FeedDraft::plain(&format!("default.{COLL}"));
+    draft.name = FEED.into();
+    draft.toggle(ChangeOp::Delete);
+    let preview = svc.preview_feed(&draft).await.expect("previews");
+    assert!(preview.can_create(), "{:?}", preview.checks);
+    assert_eq!((preview.schema, preview.sample), (None, None));
+
+    let created = svc.create_feed(&draft).await.expect("creates");
+    assert_eq!(created.name, FEED);
+    assert_eq!(created.collection, COLL);
+    assert_eq!(created.operations, [ChangeOp::Insert, ChangeOp::Update]);
+    assert_eq!((created.delivery, created.settings), (None, None));
+    let names: Vec<String> = svc
+        .change_feeds()
+        .await
+        .expect("lists")
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "sorted by name");
+    assert!(names.iter().any(|n| n == FEED));
+    assert!(
+        svc.feed_consumers(FEED)
+            .await
+            .expect("consumers")
+            .is_empty()
+    );
+
+    assert!(matches!(
+        svc.create_feed(&draft).await,
+        Err(StudioError::Refused { .. })
+    ));
+    let mut clash = draft.clone();
+    clash.name = TOPIC.into();
+    let checks = svc.preview_feed(&clash).await.expect("previews").checks;
+    assert!(checks.iter().any(|c| c.status == CheckStatus::Fail));
+    assert!(matches!(
+        svc.create_feed(&clash).await,
+        Err(StudioError::Refused { .. })
+    ));
+    let mut missing = draft.clone();
+    missing.name = "studio_probe_s_ghost".into();
+    missing.source = "default.studio_probe_s_nosuch".into();
+    assert!(matches!(
+        svc.create_feed(&missing).await,
+        Err(StudioError::Refused { .. })
+    ));
+    let mut settings = FeedDraft::blank(&format!("default.{COLL}"));
+    settings.name = "studio_probe_s_ghost".into();
+    assert!(matches!(
+        svc.create_feed(&settings).await,
+        Err(StudioError::Refused { .. })
+    ));
+    assert!(
+        !svc.change_feeds()
+            .await
+            .expect("lists")
+            .iter()
+            .any(|f| f.name == "studio_probe_s_ghost")
+    );
+
+    svc.delete_feed(FEED).await.expect("deletes");
+    assert!(
+        !svc.change_feeds()
+            .await
+            .expect("lists")
+            .iter()
+            .any(|f| f.name == FEED)
+    );
+    assert!(
+        svc.delete_feed(FEED).await.is_err(),
+        "a missing feed is an error"
+    );
+    quietly(&svc, &[&format!("DROP TOPIC {TOPIC}")]).await;
+}

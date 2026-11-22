@@ -10,5 +10,7 @@
 mod base;
 pub mod cursor;
 pub mod decode;
+#[cfg(test)]
+mod live;
 pub mod tail;
 pub mod write;

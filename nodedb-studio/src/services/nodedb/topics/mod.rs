@@ -7,3 +7,5 @@
 
 mod base;
 pub mod decode;
+#[cfg(test)]
+mod live;

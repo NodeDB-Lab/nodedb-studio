@@ -76,6 +76,30 @@ pub(in crate::services::nodedb) fn not_applied(what: &str) -> StudioError {
     )))
 }
 
+/// The groups on `feed`.
+async fn groups_on(client: &NativeClient, feed: &str) -> Result<Vec<String>, StudioError> {
+    decode::group_names(&to_table(
+        &client
+            .query(&format!("SHOW CONSUMER GROUPS ON {feed}"))
+            .await?,
+    ))
+}
+
+/// Drop `group` on `feed` when the server lists it.
+///
+/// Not `DROP CONSUMER GROUP IF EXISTS`: 0.6.2 answers it with a parse
+/// error (42601, native 5001) when the group exists, and runs it only when
+/// it does not (`router/typed_streamview.rs` hands the text with `IF
+/// EXISTS` to a handler that reads the name at a fixed position).
+async fn drop_group(client: &NativeClient, group: &str, feed: &str) -> Result<(), StudioError> {
+    if groups_on(client, feed).await?.iter().any(|g| g == group) {
+        client
+            .query(&format!("DROP CONSUMER GROUP {group} ON {feed}"))
+            .await?;
+    }
+    Ok(())
+}
+
 fn gone() -> StudioError {
     StudioError::Refused {
         reason: "This tail is no longer open: it was stopped, or Studio connected again since it opened. Start the tail again.".to_string(),
@@ -136,17 +160,11 @@ impl NodeDbConnectionService {
             });
         }
         let client = self.client(Some(&database))?;
-        let drop = format!("DROP CONSUMER GROUP IF EXISTS {group} ON {feed}");
-        client.query(&drop).await?;
+        drop_group(&client, &group, &feed).await?;
         client
             .query(&format!("CREATE CONSUMER GROUP {group} ON {feed}"))
             .await?;
-        let listed = decode::group_names(&to_table(
-            &client
-                .query(&format!("SHOW CONSUMER GROUPS ON {feed}"))
-                .await?,
-        ))?;
-        if !listed.contains(&group) {
+        if !groups_on(&client, &feed).await?.contains(&group) {
             return Err(not_applied(&format!("CREATE CONSUMER GROUP {group}")));
         }
         let id = next_id();
@@ -175,7 +193,7 @@ impl NodeDbConnectionService {
         if !registered {
             // A connect replaced the session meanwhile: nothing will read
             // this group, so it goes. Best effort: the next open removes it.
-            let _ = client.query(&drop).await;
+            let _ = drop_group(&client, &group, &feed).await;
             return Err(gone());
         }
         Ok(FeedSession { id, feed, group })
@@ -239,18 +257,8 @@ impl NodeDbConnectionService {
             .and_then(|s| s.tails.remove(&session.id))
             .ok_or_else(gone)?;
         let client = self.client(Some(&tail.database))?;
-        client
-            .query(&format!(
-                "DROP CONSUMER GROUP IF EXISTS {} ON {}",
-                tail.group, tail.feed
-            ))
-            .await?;
-        let listed = decode::group_names(&to_table(
-            &client
-                .query(&format!("SHOW CONSUMER GROUPS ON {}", tail.feed))
-                .await?,
-        ))?;
-        if listed.contains(&tail.group) {
+        drop_group(&client, &tail.group, &tail.feed).await?;
+        if groups_on(&client, &tail.feed).await?.contains(&tail.group) {
             return Err(not_applied(&format!("DROP CONSUMER GROUP {}", tail.group)));
         }
         Ok(())
