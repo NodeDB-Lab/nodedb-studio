@@ -12,9 +12,11 @@ use crate::components::sheet::{Sheet, SheetFooter};
 use crate::models::records::Filter;
 use crate::models::timeseries::dashboard::{Dashboard, PanelDef};
 use crate::models::timeseries::{
-    Aggregate, Bucket, ChartKind, GapPolicy, Measure, TimeCatalog, TimeSource,
+    Aggregate, Bucket, ChartKind, Measure, TimeCatalog, TimeSource,
 };
 use crate::services::backend::Backend;
+use crate::state::caps::timeseries::gap_policies;
+use crate::state::gates::use_caps;
 use crate::state::timeseries::{DashUi, PanelEditor};
 use crate::views::events::common::FormField;
 use crate::views::timeseries::chart::TsChart;
@@ -69,6 +71,7 @@ pub fn PanelEditorSheet(
     on_close: EventHandler<()>,
 ) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
+    let gaps = gap_policies(use_caps().as_ref());
     let tsui = use_context::<crate::state::timeseries::TimeseriesUi>();
     let ui = tsui.dash;
     let draft = editor.draft.clone();
@@ -299,11 +302,11 @@ pub fn PanelEditorSheet(
                             class: "select native",
                             onchange: move |e| {
                                 let v = e.value();
-                                if let Some(g) = GapPolicy::ALL.into_iter().find(|g| g.label() == v) {
+                                if let Some(g) = gaps.iter().copied().find(|g| g.label() == v) {
                                     edit(ui, |p| p.query.gap = g);
                                 }
                             },
-                            for g in GapPolicy::ALL {
+                            for g in gaps.iter().copied() {
                                 option { key: "{g.label()}", value: "{g.label()}", selected: g == draft.query.gap, "{g.label()}" }
                             }
                         }
