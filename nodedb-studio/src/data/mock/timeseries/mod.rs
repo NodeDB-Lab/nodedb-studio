@@ -10,6 +10,7 @@ mod sources;
 mod store;
 
 pub use backfill::{BackfillError, preview as backfill_preview};
+pub use dashboards::DASH_DATABASE;
 pub use explore::{ExploreError, explore};
 pub use lifecycle::LifecycleError;
 pub use sources::time_sources;

@@ -28,6 +28,9 @@ pub struct MockConnectionService {
     /// The saved-connection name the last successful `connect` opened.
     /// Session-scoped reads (`databases`) answer for it, as a server does.
     pub(super) session: Rc<RefCell<Option<String>>>,
+    /// The database the session is on: `connect` and `select_database` set
+    /// it. Studio's dashboards are kept per database.
+    pub(super) database: Rc<RefCell<Option<String>>>,
     /// Change feeds, with Studio's tail session cursors. Only a commit
     /// advances a cursor, mirroring the server: reads are idempotent.
     pub(super) feeds: Rc<RefCell<mock::FeedStore>>,
@@ -77,6 +80,7 @@ impl MockConnectionService {
             read: Rc::default(),
             saved: Rc::new(RefCell::new(mock::connections())),
             session: Rc::default(),
+            database: Rc::default(),
             feeds: Rc::new(RefCell::new(mock::FeedStore::seeded())),
             topics: Rc::new(RefCell::new(mock::TopicStore::seeded())),
             views: Rc::new(RefCell::new(mock::ViewStore::seeded())),

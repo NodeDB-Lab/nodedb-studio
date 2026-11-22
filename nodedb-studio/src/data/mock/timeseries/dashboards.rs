@@ -67,11 +67,13 @@ fn doc(
     }
 }
 
+/// The database the fixture documents belong to.
+pub const DASH_DATABASE: &str = "analytics";
+
 /// The three documents the design names, saves stamped by `now`.
 pub fn seeded(now: fn() -> i64) -> Dashboards {
     let revenue = Measure::of(Aggregate::Sum, "revenue");
-    Dashboards::with(
-        vec![
+    let docs = vec![
                 doc(
                     "dash-1",
                     "Sales analysis",
@@ -131,7 +133,11 @@ pub fn seeded(now: fn() -> i64) -> Dashboards {
                         320,
                     )],
                 ),
-        ],
+        ];
+    Dashboards::with(
+        docs.into_iter()
+            .map(|d| (DASH_DATABASE.to_string(), d))
+            .collect(),
         now,
     )
 }
@@ -146,13 +152,13 @@ mod tests {
 
     #[test]
     fn the_library_lists_the_three_documents_the_design_names() {
-        let names: Vec<String> = seeded(now).list().into_iter().map(|s| s.name).collect();
+        let names: Vec<String> = seeded(now).list(DASH_DATABASE).into_iter().map(|s| s.name).collect();
         assert_eq!(names, ["Sales analysis", "Order volume", "Delivery trends"]);
     }
 
     #[test]
     fn each_document_names_its_collections() {
-        let l = seeded(now).list();
+        let l = seeded(now).list(DASH_DATABASE);
         assert_eq!(l[0].collections, ["sales"]);
         assert_eq!(l[2].collections, ["shipments"]);
         assert_eq!(l[0].panels, 2);
@@ -161,8 +167,8 @@ mod tests {
     #[test]
     fn a_new_document_takes_the_next_id() {
         let mut s = seeded(now);
-        let d = s.get("dash-1").expect("doc");
-        let copy = s.save_as("Copy", &d).expect("copy");
+        let d = s.get(DASH_DATABASE, "dash-1").expect("doc");
+        let copy = s.save_as(DASH_DATABASE, "Copy", &d).expect("copy");
         assert_eq!(copy.id.as_deref(), Some("dash-4"));
         assert_eq!(copy.saved_at, Some(now()));
     }

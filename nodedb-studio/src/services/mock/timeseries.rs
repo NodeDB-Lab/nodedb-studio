@@ -62,6 +62,15 @@ fn backfill_error(e: BackfillError) -> StudioError {
 }
 
 impl MockConnectionService {
+    /// The database the session is on. A mock with no session answers for
+    /// the fixtures' database.
+    fn ts_database(&self) -> String {
+        self.database
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| mock::DASH_DATABASE.to_string())
+    }
+
     /// Only `sales` has a lifecycle fixture.
     fn lifecycle_scope(&self, collection: &str) -> Result<(), StudioError> {
         if collection == "sales" {
@@ -113,7 +122,7 @@ impl TimeseriesData for MockConnectionService {
     }
 
     async fn dashboards(&self) -> Result<Vec<DashboardSummary>, StudioError> {
-        let list = self.timeseries.borrow().dashboards.list();
+        let list = self.timeseries.borrow().dashboards.list(&self.ts_database());
         apply_result(self.behavior, Ok(list)).await
     }
 
@@ -122,7 +131,7 @@ impl TimeseriesData for MockConnectionService {
             .timeseries
             .borrow()
             .dashboards
-            .get(id);
+            .get(&self.ts_database(), id);
         apply_one_result(self.behavior, read).await
     }
 
@@ -131,7 +140,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .save(doc)
+                .save(&self.ts_database(), doc)
         })
         .await
     }
@@ -145,7 +154,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .save_as(name, doc)
+                .save_as(&self.ts_database(), name, doc)
         })
         .await
     }
@@ -160,7 +169,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .rename(id, revision, name)
+                .rename(&self.ts_database(), id, revision, name)
         })
         .await
     }
@@ -170,7 +179,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .duplicate(id)
+                .duplicate(&self.ts_database(), id)
         })
         .await
     }
@@ -180,7 +189,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .delete(id)
+                .delete(&self.ts_database(), id)
         })
         .await
     }

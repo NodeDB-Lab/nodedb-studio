@@ -233,6 +233,34 @@ mod tests {
         ));
     }
 
+    /// A list read before a database switch names the old database's
+    /// documents. The mock refuses to act on one, as the real backend does.
+    #[tokio::test]
+    async fn a_dashboard_of_the_previous_database_is_refused() {
+        use crate::services::connection_service::ConnectionService;
+        use crate::state::connections_registry::Credentials;
+        let svc = MockConnectionService::ready();
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        svc.connect("Local development", &creds).await.expect("connects");
+        assert_eq!(svc.dashboards().await.expect("list").len(), 3);
+        svc.select_database("events_log").await.expect("switches");
+        assert!(svc.dashboards().await.expect("list").is_empty());
+        for e in [
+            svc.dashboard("dash-1").await.map(|_| ()),
+            svc.delete_dashboard("dash-1").await,
+        ] {
+            assert!(
+                matches!(&e, Err(StudioError::Refused { reason }) if reason.contains("from database analytics")),
+                "{e:?}"
+            );
+        }
+        svc.select_database("analytics").await.expect("switches back");
+        assert_eq!(svc.dashboards().await.expect("list").len(), 3);
+    }
+
     #[tokio::test]
     async fn lifecycle_reviews_then_applies_a_retention_change() {
         let svc = MockConnectionService::ready();
