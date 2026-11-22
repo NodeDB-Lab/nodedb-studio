@@ -44,7 +44,8 @@ pub struct Tail {
     pub held: Vec<FeedEvent>,
     /// Events dropped because the held buffer filled.
     pub skipped: usize,
-    /// Why the last read failed. The events already shown stay, marked stale.
+    /// Why the last read or commit failed, as a sentence. The events
+    /// already shown stay, marked stale.
     pub error: Option<String>,
 }
 
@@ -143,8 +144,15 @@ pub struct FeedEditor {
 }
 
 impl FeedEditor {
-    pub fn create(source: &str) -> Self {
-        Self::with(EditorMode::Create, FeedDraft::blank(source))
+    /// A Create drawer on `source`. `settings` offers the settings fields,
+    /// for a server that can set them.
+    pub fn create(source: &str, settings: bool) -> Self {
+        let draft = if settings {
+            FeedDraft::blank(source)
+        } else {
+            FeedDraft::plain(source)
+        };
+        Self::with(EditorMode::Create, draft)
     }
 
     pub fn edit(id: &str, revision: u64, draft: FeedDraft) -> Self {
@@ -239,7 +247,7 @@ mod tests {
             received_at: String::new(),
             op: ChangeOp::Insert,
             record_id: format!("r{n}"),
-            delivery: DeliveryStatus::Acknowledged,
+            delivery: Some(DeliveryStatus::Acknowledged),
             payload: String::new(),
         }
     }
@@ -249,6 +257,7 @@ mod tests {
         t.start(
             "feed_01",
             FeedSession {
+                id: 1,
                 feed: "feed_01".into(),
                 group: "studio_feed_01".into(),
             },
@@ -316,6 +325,7 @@ mod tests {
         t.start(
             "feed_02",
             FeedSession {
+                id: 2,
                 feed: "feed_02".into(),
                 group: "g".into(),
             },

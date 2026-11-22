@@ -12,6 +12,14 @@ use crate::models::topics::{ConsumerGroup, ResetScope, ResetTarget, Topic};
 use crate::state::events::EventsUi;
 use crate::state::events::topics::ResetForm;
 
+/// A value, or a muted "Not reported".
+fn reported(value: Option<String>) -> Element {
+    match value {
+        Some(v) => rsx! { span { "{v}" } },
+        None => rsx! { span { class: "muted", "Not reported" } },
+    }
+}
+
 #[component]
 pub fn GroupPanel(
     groups: Vec<ConsumerGroup>,
@@ -19,6 +27,8 @@ pub fn GroupPanel(
     loading: bool,
     error: Option<String>,
     on_retry: EventHandler<()>,
+    /// The server reports offsets and resets them.
+    offsets: bool,
 ) -> Element {
     let mut ui = use_context::<EventsUi>().topics;
     let (chosen_partition, input_partition) = {
@@ -51,6 +61,12 @@ pub fn GroupPanel(
                     }
                 }
             }
+            if g.offsets.is_none() {
+                div { class: "insp-note",
+                    "Committed offsets and lag: Not reported. The server reports only how many partitions a group committed."
+                }
+            }
+            if let (Some(rows), Some(total)) = (g.offsets.clone(), g.total_lag()) {
             div { class: "dt-wrap",
                 table { class: "dt group-table",
                     thead {
@@ -62,7 +78,7 @@ pub fn GroupPanel(
                         }
                     }
                     tbody {
-                        for o in g.offsets.iter() {
+                        for o in rows.iter() {
                             {
                                 let p = o.partition;
                                 let is_selected = p == selected_partition;
@@ -97,9 +113,11 @@ pub fn GroupPanel(
                 }
                 div { class: "total-lag",
                     span { "Total lag" }
-                    span { class: "mono", "{thousands(g.total_lag())}" }
+                    span { class: "mono", "{thousands(total)}" }
                 }
             }
+            }
+            if offsets {
             div { class: "group-actions",
                 button {
                     class: "btn",
@@ -115,12 +133,13 @@ pub fn GroupPanel(
                 }
                 span { class: "hint", "Reset requires review" }
             }
+            }
         }
     }
 }
 
 #[component]
-pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>) -> Element {
+pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>, offsets: bool) -> Element {
     let mut ui = use_context::<EventsUi>().topics;
     let partition = {
         let u = ui.read();
@@ -131,19 +150,24 @@ pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>) -> Element {
         div { class: "inspector topic-details",
             div { class: "kv",
                 div { class: "kv-row", span { "Name" } span { "{topic.name}" } }
-                div { class: "kv-row", span { "Partitions" } span { "{topic.partitions}" } }
-                div { class: "kv-row", span { "Retention" } span { "{topic.retention_days} days" } }
-                div { class: "kv-row", span { "Durability" } span { "Enabled" } }
-                div { class: "kv-row",
-                    span { "Status" }
-                    span { class: "status", span { class: "status-dot ok" } "Active" }
+                div { class: "kv-row", span { "Partitions" } {reported(topic.partitions.map(|p| p.to_string()))} }
+                div { class: "kv-row", span { "Retention" } span { "{topic.retention_label()}" } }
+                // The mock's durability and status: a 0.6 server reports neither.
+                if offsets {
+                    div { class: "kv-row", span { "Durability" } span { "Enabled" } }
+                    div { class: "kv-row",
+                        span { "Status" }
+                        span { class: "status", span { class: "status-dot ok" } "Active" }
+                    }
                 }
-                div { class: "kv-row", span { "Created" } span { "{topic.created}" } }
-                div { class: "kv-row", span { "Replicated to" } span { "{topic.replicated_to} nodes" } }
-                div { class: "kv-row",
-                    span { "Dead letter" }
-                    span { class: "muted",
-                        if let Some(d) = topic.dead_letter.clone() { "{d}" } else { "Not configured" }
+                div { class: "kv-row", span { "Created" } {reported(topic.created.clone())} }
+                div { class: "kv-row", span { "Replicated to" } {reported(topic.replicated_to.map(|n| format!("{n} nodes")))} }
+                if offsets {
+                    div { class: "kv-row",
+                        span { "Dead letter" }
+                        span { class: "muted",
+                            if let Some(d) = topic.dead_letter.clone() { "{d}" } else { "Not configured" }
+                        }
                     }
                 }
             }
@@ -155,6 +179,7 @@ pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>) -> Element {
                     Ico { icon: Icon::Settings, size: 16 }
                     "Edit topic"
                 }
+                if offsets {
                 button {
                     class: "btn",
                     disabled: replay.is_none(),
@@ -165,7 +190,7 @@ pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>) -> Element {
                     onclick: move |_| {
                         if let Some(g) = replay.as_ref() {
                             let current = g
-                                .offsets
+                                .offsets()
                                 .iter()
                                 .find(|o| o.partition == partition)
                                 .map_or(0, |o| o.committed.saturating_sub(10).max(o.log_start));
@@ -178,6 +203,7 @@ pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>) -> Element {
                     },
                     Ico { icon: Icon::RotateCcw, size: 16 }
                     "Replay from offset…"
+                }
                 }
             }
         }

@@ -14,8 +14,11 @@ use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
 use crate::models::feeds::{ChangeFeed, FeedEvent, export_jsonl};
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
+use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::Notice;
+use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::feed_tasks;
 
@@ -31,6 +34,21 @@ pub fn displayed(tail_shown: &[FeedEvent], retained: &[FeedEvent]) -> Vec<FeedEv
         }
     }
     out
+}
+
+/// What the panel says when it shows no event. One empty read is not proof
+/// that a feed has no events: the server can show a change seconds after it
+/// is written.
+pub fn empty_label(history: bool, running: bool) -> &'static str {
+    match (history, running) {
+        (true, _) => "This feed has retained no events.",
+        (false, true) => {
+            "No new events yet. The server can show a change a few seconds after it is written."
+        }
+        (false, false) => {
+            "Start the tail to read this feed's events. This server reads a feed only through Studio's tail."
+        }
+    }
 }
 
 /// What the status line says about the tail.
@@ -52,6 +70,10 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
     let mut export_open = use_signal(|| false);
     let epoch = use_memo(move || ui.read().epoch);
     let selected_id = selected.as_ref().map(|f| f.id.clone());
+    let caps = use_caps();
+    // Without a history read, the tail is the only read of a feed.
+    let history = reads_feed_history(caps.as_ref());
+    let offers_delivery = shows_feed_delivery(caps.as_ref());
 
     // The retained events of the selected feed.
     let mut retained = {
@@ -83,15 +105,35 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                     tokio::time::sleep(POLL).await;
                     match backend.read_feed_events(&session, 20).await {
                         Ok(events) => {
-                            if !events.is_empty() {
-                                // Commit only what this read delivered.
-                                let _ = backend.commit_feed_offsets(&session).await;
+                            let read_any = !events.is_empty();
+                            {
+                                let mut w = ui.write();
+                                w.tail.error = None;
+                                w.tail.receive(events);
                             }
-                            let mut w = ui.write();
-                            w.tail.error = None;
-                            w.tail.receive(events);
+                            // Commit only once the events are on screen, and
+                            // never after an empty read. A commit this loop
+                            // drops leaves the events to be read again, and
+                            // `receive` shows each once.
+                            if read_any && let Err(e) = backend.commit_feed_offsets(&session).await
+                            {
+                                ui.write().tail.error = Some(format!(
+                                    "The tail read events but could not commit its position: {e} It reads them again and shows each once."
+                                ));
+                            }
                         }
-                        Err(e) => ui.write().tail.error = Some(e.to_string()),
+                        // The backend no longer holds this tail: stop here.
+                        Err(e @ StudioError::Refused { .. }) => {
+                            let mut w = ui.write();
+                            w.tail.stop();
+                            w.tail.error = Some(e.to_string());
+                            return;
+                        }
+                        Err(e) => {
+                            ui.write().tail.error = Some(format!(
+                                "The tail could not read: {e} The events below are from before the error."
+                            ));
+                        }
                     }
                 }
             }
@@ -99,7 +141,13 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
     }
 
     let state = resource_state(&retained);
-    let retained_events: Vec<FeedEvent> = state.loaded().cloned().unwrap_or_default();
+    // A server without a history read answers `Unsupported`: the panel then
+    // shows only what the tail read.
+    let retained_events: Vec<FeedEvent> = if history {
+        state.loaded().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let (tail, chosen_event) = {
         let u = ui.read();
         (u.tail.clone(), u.selected_event.clone())
@@ -171,7 +219,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 button {
                     class: "btn",
                     disabled: selected.is_none(),
-                    title: "Open a Studio session on {feed_name}, starting at the latest event",
+                    title: if history { format!("Open a Studio session on {feed_name}, starting at the latest event") } else { format!("Open a Studio session on {feed_name}. It reads from the oldest event the server still holds, then new ones as they arrive.") },
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
@@ -260,16 +308,20 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         if let Some(e) = tail.error.clone() {
             div { class: "callout warn notice-line", role: "alert",
                 Ico { icon: Icon::TriangleAlert, size: 16 }
-                span { class: "notice-text", "The tail could not read: {e} The events below are from before the error." }
+                span { class: "notice-text", "{e}" }
             }
         }
-        AsyncView {
-            loading: state.is_loading(),
-            empty: state.is_empty() && shown_by_tail.is_empty(),
-            error: state.error_message(),
-            retriable: state.is_retriable(),
-            on_retry: move |_| retained.restart(),
-            empty_message: "This feed has retained no events.",
+        if history {
+            AsyncView {
+                loading: state.is_loading(),
+                empty: state.is_empty() && shown_by_tail.is_empty(),
+                error: state.error_message(),
+                retriable: state.is_retriable(),
+                on_retry: move |_| retained.restart(),
+                empty_message: empty_label(true, running),
+            }
+        } else if events.is_empty() {
+            div { class: "async-empty", "{empty_label(false, running)}" }
         }
         if !events.is_empty() {
             div { class: "dt-wrap",
@@ -279,7 +331,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             th { "Received (UTC)" }
                             th { "Operation" }
                             th { "Record" }
-                            th { "Delivery" }
+                            if offers_delivery {
+                                th { "Delivery" }
+                            }
                         }
                     }
                     tbody {
@@ -309,7 +363,12 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                                         td { class: "mono", "{e.received_at}" }
                                         td { "{e.op.label()}" }
                                         td { class: "mono", "{e.record_id}" }
-                                        td { StatusText { tone: e.delivery.tone(), text: e.delivery.label().to_string() } }
+                                        if offers_delivery {
+                                            match e.delivery {
+                                                Some(d) => rsx! { td { StatusText { tone: d.tone(), text: d.label().to_string() } } },
+                                                None => rsx! { td { class: "muted", "Not reported" } },
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -347,6 +406,16 @@ mod tests {
         assert_eq!(all[0].id, live[0].id);
         // An event in both lists shows once.
         assert_eq!(displayed(&retained, &retained).len(), 3);
+    }
+
+    #[test]
+    fn an_empty_tail_never_says_the_feed_has_no_events() {
+        for running in [true, false] {
+            let text = empty_label(false, running);
+            assert!(!text.contains("no events"), "{text}");
+            assert!(!text.contains("retained"), "{text}");
+        }
+        assert!(empty_label(false, true).starts_with("No new events yet"));
     }
 
     #[test]

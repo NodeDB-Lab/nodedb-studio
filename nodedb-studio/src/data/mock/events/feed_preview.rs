@@ -166,6 +166,7 @@ pub fn preview(draft: &FeedDraft) -> FeedPreview {
         ChangeOp::Insert => "insert",
         ChangeOp::Update => "update",
         ChangeOp::Delete => "delete",
+        ChangeOp::Recompute => "recompute",
     });
     let body = doc_fields
         .iter()
@@ -179,8 +180,8 @@ pub fn preview(draft: &FeedDraft) -> FeedPreview {
     );
     FeedPreview {
         checks,
-        schema,
-        sample,
+        schema: Some(schema),
+        sample: Some(sample),
         checkpoints: vec!["…d81".into(), "…a07".into(), "…5c2".into()],
     }
 }
@@ -196,7 +197,8 @@ mod tests {
         d.before_image = true;
         let p = preview(&d);
         assert!(p.can_create());
-        let names: Vec<_> = p.schema.iter().map(|n| n.name.as_str()).collect();
+        let schema = p.schema.clone().expect("reported");
+        let names: Vec<_> = schema.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(
             names,
             [
@@ -210,8 +212,9 @@ mod tests {
                 "eventTime"
             ]
         );
-        assert!(p.sample.contains("\"order_id\": \"A100327\""));
-        assert!(!p.sample.contains("currency"));
+        let sample = p.sample.expect("reported");
+        assert!(sample.contains("\"order_id\": \"A100327\""));
+        assert!(!sample.contains("currency"));
     }
 
     #[test]

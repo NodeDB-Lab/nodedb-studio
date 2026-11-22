@@ -18,7 +18,7 @@ use crate::views::events::common::FormField;
 use crate::views::events::topic_tasks;
 
 #[component]
-pub fn CreateTopicSheet(sheet: TopicSheet, topics: Vec<Topic>) -> Element {
+pub fn CreateTopicSheet(sheet: TopicSheet, topics: Vec<Topic>, offsets: bool) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let mut ui = use_context::<EventsUi>().topics;
     let form = sheet.form.clone();
@@ -83,13 +83,15 @@ pub fn CreateTopicSheet(sheet: TopicSheet, topics: Vec<Topic>) -> Element {
                     }
                 }
                 div { class: "field-row two",
-                    FormField { label: "Partitions", id: "ct-partitions", error: parts_e.clone(),
-                        input {
-                            id: "ct-partitions",
-                            class: if parts_e.is_some() { "input invalid" } else { "input" },
-                            inputmode: "numeric",
-                            value: "{form.partitions}",
-                            oninput: move |e| { let v = e.value(); edit(Box::new(move |s| s.form.partitions = v)); },
+                    if offsets {
+                        FormField { label: "Partitions", id: "ct-partitions", error: parts_e.clone(),
+                            input {
+                                id: "ct-partitions",
+                                class: if parts_e.is_some() { "input invalid" } else { "input" },
+                                inputmode: "numeric",
+                                value: "{form.partitions}",
+                                oninput: move |e| { let v = e.value(); edit(Box::new(move |s| s.form.partitions = v)); },
+                            }
                         }
                     }
                     FormField { label: "Retention (days)", id: "ct-retention", error: ret_e.clone(),
@@ -112,7 +114,13 @@ pub fn CreateTopicSheet(sheet: TopicSheet, topics: Vec<Topic>) -> Element {
 }
 
 #[component]
-pub fn PublishSheetView(sheet: PublishSheet, topic: Option<Topic>, partitions: u32) -> Element {
+pub fn PublishSheetView(
+    sheet: PublishSheet,
+    topic: Option<Topic>,
+    partitions: u32,
+    /// The server takes a partition and a key.
+    offsets: bool,
+) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let mut ui = use_context::<EventsUi>().topics;
     let name = topic.map(|t| t.name).unwrap_or_default();
@@ -143,6 +151,7 @@ pub fn PublishSheetView(sheet: PublishSheet, topic: Option<Topic>, partitions: u
                 }
             },
             div { class: "sheet-form",
+                if offsets {
                 div { class: "field-row two",
                     FormField { label: "Partition", id: "pb-partition",
                         select {
@@ -173,6 +182,7 @@ pub fn PublishSheetView(sheet: PublishSheet, topic: Option<Topic>, partitions: u
                             },
                         }
                     }
+                }
                 }
                 div { class: "field",
                     span { class: "field-label", "Value (JSON)" }
@@ -207,7 +217,7 @@ pub fn ResetSheet(form: ResetForm, group: Option<ConsumerGroup>) -> Element {
         .unwrap_or_else(|| form.group.clone());
     let partitions: Vec<u32> = group
         .as_ref()
-        .map(|g| g.offsets.iter().map(|o| o.partition).collect())
+        .map(|g| g.offsets().iter().map(|o| o.partition).collect())
         .unwrap_or_default();
     let target: Result<ResetTarget, String> = match form.target {
         ResetTarget::Earliest => Ok(ResetTarget::Earliest),

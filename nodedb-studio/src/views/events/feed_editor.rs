@@ -229,81 +229,83 @@ pub fn FeedSheet(
                                     div { class: "error", role: "alert", "{m}" }
                                 }
                             }
-                            div { class: "field",
-                                label { r#for: "fe-filter",
-                                    "Filter (optional) "
-                                    InfoTip { text: "Capture only rows that match. Use field = 'value', joined by AND. Operators: = != < <= > >=.".to_string() }
+                            if draft.settings {
+                                div { class: "field",
+                                    label { r#for: "fe-filter",
+                                        "Filter (optional) "
+                                        InfoTip { text: "Capture only rows that match. Use field = 'value', joined by AND. Operators: = != < <= > >=.".to_string() }
+                                    }
+                                    input {
+                                        id: "fe-filter",
+                                        class: invalid(&filter_error),
+                                        value: "{draft.filter}",
+                                        placeholder: "store_id = 'nyc'",
+                                        spellcheck: "false",
+                                        oninput: move |e| edit(ui, |d| d.filter = e.value()),
+                                    }
+                                    if let Some(m) = filter_error.clone() {
+                                        div { class: "error", role: "alert", "{m}" }
+                                    }
                                 }
-                                input {
-                                    id: "fe-filter",
-                                    class: invalid(&filter_error),
-                                    value: "{draft.filter}",
-                                    placeholder: "store_id = 'nyc'",
-                                    spellcheck: "false",
-                                    oninput: move |e| edit(ui, |d| d.filter = e.value()),
+                                div { class: "field",
+                                    label { r#for: "fe-projection",
+                                        "Projection fields (optional) "
+                                        InfoTip { text: "Deliver only these fields of the document. Leave empty to deliver the whole document.".to_string() }
+                                    }
+                                    input {
+                                        id: "fe-projection",
+                                        class: invalid(&projection_error),
+                                        value: "{draft.projection}",
+                                        placeholder: "_id, order_id, store_id, amount",
+                                        spellcheck: "false",
+                                        oninput: move |e| edit(ui, |d| d.projection = e.value()),
+                                    }
+                                    if let Some(m) = projection_error.clone() {
+                                        div { class: "error", role: "alert", "{m}" }
+                                    }
                                 }
-                                if let Some(m) = filter_error.clone() {
-                                    div { class: "error", role: "alert", "{m}" }
+                                label { class: "check-row",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "checkbox",
+                                        checked: draft.before_image,
+                                        onchange: move |e| edit(ui, |d| d.before_image = e.checked()),
+                                    }
+                                    "Include before image "
+                                    InfoTip { text: "Update and delete events carry the previous document. The preview checks whether this source can supply it.".to_string() }
                                 }
-                            }
-                            div { class: "field",
-                                label { r#for: "fe-projection",
-                                    "Projection fields (optional) "
-                                    InfoTip { text: "Deliver only these fields of the document. Leave empty to deliver the whole document.".to_string() }
-                                }
-                                input {
-                                    id: "fe-projection",
-                                    class: invalid(&projection_error),
-                                    value: "{draft.projection}",
-                                    placeholder: "_id, order_id, store_id, amount",
-                                    spellcheck: "false",
-                                    oninput: move |e| edit(ui, |d| d.projection = e.value()),
-                                }
-                                if let Some(m) = projection_error.clone() {
-                                    div { class: "error", role: "alert", "{m}" }
-                                }
-                            }
-                            label { class: "check-row",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "checkbox",
-                                    checked: draft.before_image,
-                                    onchange: move |e| edit(ui, |d| d.before_image = e.checked()),
-                                }
-                                "Include before image "
-                                InfoTip { text: "Update and delete events carry the previous document. The preview checks whether this source can supply it.".to_string() }
-                            }
-                            h3 { class: "section-title", "Start position" }
-                            div { class: "start-list", role: "radiogroup", "aria-label": "Start position",
-                                for p in StartPosition::ALL {
-                                    label { key: "{p.label()}", class: "start-option",
-                                        input {
-                                            r#type: "radio",
-                                            class: "radio",
-                                            name: "fe-start",
-                                            checked: draft.start == p,
-                                            onchange: move |_| edit(ui, |d| d.start = p),
-                                        }
-                                        span { class: "start-text",
-                                            span { class: "start-label", "{p.label()}" }
-                                            span { class: "hint", "{p.hint()}" }
-                                        }
-                                        if p == StartPosition::SavedCheckpoint {
-                                            select {
-                                                class: "select native compact",
-                                                "aria-label": "Saved checkpoint",
-                                                disabled: draft.start != p,
-                                                onchange: move |e| edit(ui, |d| d.checkpoint = e.value()),
-                                                option { value: "", selected: draft.checkpoint.is_empty(), "Select checkpoint" }
-                                                for c in checkpoints.iter() {
-                                                    option { key: "{c}", value: "{c}", selected: *c == draft.checkpoint, "{c}" }
+                                h3 { class: "section-title", "Start position" }
+                                div { class: "start-list", role: "radiogroup", "aria-label": "Start position",
+                                    for p in StartPosition::ALL {
+                                        label { key: "{p.label()}", class: "start-option",
+                                            input {
+                                                r#type: "radio",
+                                                class: "radio",
+                                                name: "fe-start",
+                                                checked: draft.start == p,
+                                                onchange: move |_| edit(ui, |d| d.start = p),
+                                            }
+                                            span { class: "start-text",
+                                                span { class: "start-label", "{p.label()}" }
+                                                span { class: "hint", "{p.hint()}" }
+                                            }
+                                            if p == StartPosition::SavedCheckpoint {
+                                                select {
+                                                    class: "select native compact",
+                                                    "aria-label": "Saved checkpoint",
+                                                    disabled: draft.start != p,
+                                                    onchange: move |e| edit(ui, |d| d.checkpoint = e.value()),
+                                                    option { value: "", selected: draft.checkpoint.is_empty(), "Select checkpoint" }
+                                                    for c in checkpoints.iter() {
+                                                        option { key: "{c}", value: "{c}", selected: *c == draft.checkpoint, "{c}" }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                if let Some(m) = checkpoint_error {
-                                    div { class: "error", role: "alert", "{m}" }
+                                    if let Some(m) = checkpoint_error {
+                                        div { class: "error", role: "alert", "{m}" }
+                                    }
                                 }
                             }
                         }
@@ -350,71 +352,73 @@ pub fn FeedSheet(
                                     }
                                 }
                             }
-                            FormField {
-                                label: "Alias",
-                                id: "fe-alias",
-                                error: alias_error.clone(),
-                                hint: "The consumer's name on this feed. Its checkpoint is scoped to the feed.".to_string(),
-                                input {
+                            if draft.settings {
+                                FormField {
+                                    label: "Alias",
                                     id: "fe-alias",
-                                    class: invalid(&alias_error),
-                                    value: "{draft.alias}",
-                                    placeholder: "warehouse_sink",
-                                    spellcheck: "false",
-                                    "aria-invalid": "{alias_error.is_some()}",
-                                    oninput: move |e| edit(ui, |d| d.alias = e.value()),
+                                    error: alias_error.clone(),
+                                    hint: "The consumer's name on this feed. Its checkpoint is scoped to the feed.".to_string(),
+                                    input {
+                                        id: "fe-alias",
+                                        class: invalid(&alias_error),
+                                        value: "{draft.alias}",
+                                        placeholder: "warehouse_sink",
+                                        spellcheck: "false",
+                                        "aria-invalid": "{alias_error.is_some()}",
+                                        oninput: move |e| edit(ui, |d| d.alias = e.value()),
+                                    }
                                 }
-                            }
-                            div { class: "field-row two",
-                                FormField { label: "Retry backoff", id: "fe-backoff",
-                                    select {
-                                        id: "fe-backoff",
-                                        class: "select native",
-                                        onchange: move |e| {
-                                            let b = Backoff::ALL
-                                                .into_iter()
-                                                .find(|b| b.label() == e.value())
-                                                .unwrap_or(Backoff::Exponential);
-                                            edit(ui, |d| d.backoff = b);
-                                        },
-                                        for b in Backoff::ALL {
-                                            option { key: "{b.label()}", value: "{b.label()}", selected: draft.backoff == b, "{b.label()}" }
+                                div { class: "field-row two",
+                                    FormField { label: "Retry backoff", id: "fe-backoff",
+                                        select {
+                                            id: "fe-backoff",
+                                            class: "select native",
+                                            onchange: move |e| {
+                                                let b = Backoff::ALL
+                                                    .into_iter()
+                                                    .find(|b| b.label() == e.value())
+                                                    .unwrap_or(Backoff::Exponential);
+                                                edit(ui, |d| d.backoff = b);
+                                            },
+                                            for b in Backoff::ALL {
+                                                option { key: "{b.label()}", value: "{b.label()}", selected: draft.backoff == b, "{b.label()}" }
+                                            }
+                                        }
+                                    }
+                                    FormField { label: "Max retries", id: "fe-retries", error: retries_error.clone(),
+                                        input {
+                                            id: "fe-retries",
+                                            class: invalid(&retries_error),
+                                            inputmode: "numeric",
+                                            value: "{draft.max_retries}",
+                                            oninput: move |e| edit(ui, |d| d.max_retries = e.value()),
                                         }
                                     }
                                 }
-                                FormField { label: "Max retries", id: "fe-retries", error: retries_error.clone(),
-                                    input {
-                                        id: "fe-retries",
-                                        class: invalid(&retries_error),
-                                        inputmode: "numeric",
-                                        value: "{draft.max_retries}",
-                                        oninput: move |e| edit(ui, |d| d.max_retries = e.value()),
+                                div { class: "field-row two",
+                                    FormField { label: "Retention window", id: "fe-retention", error: retention_error.clone(),
+                                        input {
+                                            id: "fe-retention",
+                                            class: invalid(&retention_error),
+                                            inputmode: "numeric",
+                                            value: "{draft.retention}",
+                                            oninput: move |e| edit(ui, |d| d.retention = e.value()),
+                                        }
                                     }
-                                }
-                            }
-                            div { class: "field-row two",
-                                FormField { label: "Retention window", id: "fe-retention", error: retention_error.clone(),
-                                    input {
-                                        id: "fe-retention",
-                                        class: invalid(&retention_error),
-                                        inputmode: "numeric",
-                                        value: "{draft.retention}",
-                                        oninput: move |e| edit(ui, |d| d.retention = e.value()),
-                                    }
-                                }
-                                FormField { label: "Unit", id: "fe-unit",
-                                    select {
-                                        id: "fe-unit",
-                                        class: "select native",
-                                        onchange: move |e| {
-                                            let u = RetentionUnit::ALL
-                                                .into_iter()
-                                                .find(|u| u.label() == e.value())
-                                                .unwrap_or(RetentionUnit::Days);
-                                            edit(ui, |d| d.retention_unit = u);
-                                        },
-                                        for u in RetentionUnit::ALL {
-                                            option { key: "{u.label()}", value: "{u.label()}", selected: draft.retention_unit == u, "{u.label()}" }
+                                    FormField { label: "Unit", id: "fe-unit",
+                                        select {
+                                            id: "fe-unit",
+                                            class: "select native",
+                                            onchange: move |e| {
+                                                let u = RetentionUnit::ALL
+                                                    .into_iter()
+                                                    .find(|u| u.label() == e.value())
+                                                    .unwrap_or(RetentionUnit::Days);
+                                                edit(ui, |d| d.retention_unit = u);
+                                            },
+                                            for u in RetentionUnit::ALL {
+                                                option { key: "{u.label()}", value: "{u.label()}", selected: draft.retention_unit == u, "{u.label()}" }
+                                            }
                                         }
                                     }
                                 }

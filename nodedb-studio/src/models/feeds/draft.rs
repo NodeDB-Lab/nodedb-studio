@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::feeds::grammar::{check_endpoint, parse_filter, parse_projection};
 use crate::models::feeds::{
-    Backoff, ChangeFeed, ChangeOp, DeliveryKind, RetentionUnit, StartPosition,
+    Backoff, ChangeFeed, ChangeOp, DeliveryKind, FeedDelivery, FeedSettings, RetentionUnit,
+    StartPosition,
 };
 
 /// A field of the form, so an issue sits under its own control.
@@ -61,6 +62,12 @@ pub struct FeedDraft {
     pub max_retries: String,
     pub retention: String,
     pub retention_unit: RetentionUnit,
+    /// The form offers the settings fields: filter, projection, before
+    /// image, start position, checkpoint, alias, backoff, retries and
+    /// retention. Off for a server that cannot set them: the form hides
+    /// them, `issues` skips them, and a backend that cannot apply them
+    /// refuses a draft that has this on.
+    pub settings: bool,
 }
 
 impl FeedDraft {
@@ -82,38 +89,71 @@ impl FeedDraft {
             max_retries: "10".into(),
             retention: "7".into(),
             retention_unit: RetentionUnit::Days,
+            settings: true,
         }
     }
 
-    /// The form that edits `feed`.
-    pub fn of(feed: &ChangeFeed) -> Self {
-        let (retention, retention_unit) = if feed.retention_hours.is_multiple_of(24) {
-            (feed.retention_hours / 24, RetentionUnit::Days)
-        } else {
-            (feed.retention_hours, RetentionUnit::Hours)
-        };
+    /// A blank form on `source` for a server that sets only the name, the
+    /// source, the operations and a webhook. A new feed there starts with
+    /// new changes only.
+    pub fn plain(source: &str) -> Self {
         Self {
-            name: feed.name.clone(),
-            source: feed.source(),
-            operations: feed.operations.clone(),
-            filter: feed.filter.clone(),
-            projection: feed.projection.clone(),
-            before_image: feed.before_image,
-            start: feed.start,
-            checkpoint: String::new(),
-            delivery: feed.delivery,
+            start: StartPosition::Now,
+            delivery: DeliveryKind::ClientSubscription,
+            max_retries: String::new(),
+            retention: String::new(),
+            settings: false,
+            ..Self::blank(source)
+        }
+    }
+
+    /// The form that edits `feed`. A part the server does not report keeps
+    /// the plain form's value.
+    pub fn of(feed: &ChangeFeed) -> Self {
+        let mut d = Self::plain(&feed.source());
+        d.name = feed.name.clone();
+        d.operations = feed.operations.clone();
+        if let Some(FeedDelivery {
+            kind,
+            consumer,
+            endpoint,
+            ..
+        }) = &feed.delivery
+        {
+            d.delivery = *kind;
             // A feed stores its endpoint without the scheme; the form has it.
-            endpoint: feed
-                .endpoint
+            d.endpoint = endpoint
                 .as_ref()
                 .map(|e| format!("https://{e}"))
-                .unwrap_or_default(),
-            alias: feed.consumer.clone(),
-            backoff: feed.backoff,
-            max_retries: feed.max_retries.to_string(),
-            retention: retention.to_string(),
-            retention_unit,
+                .unwrap_or_default();
+            d.alias = consumer.clone();
         }
+        if let Some(s) = &feed.settings {
+            let (retention, unit) = if s.retention_hours.is_multiple_of(24) {
+                (s.retention_hours / 24, RetentionUnit::Days)
+            } else {
+                (s.retention_hours, RetentionUnit::Hours)
+            };
+            let FeedSettings {
+                filter,
+                projection,
+                before_image,
+                backoff,
+                max_retries,
+                start,
+                ..
+            } = s;
+            d.filter = filter.clone();
+            d.projection = projection.clone();
+            d.before_image = *before_image;
+            d.start = *start;
+            d.backoff = *backoff;
+            d.max_retries = max_retries.to_string();
+            d.retention = retention.to_string();
+            d.retention_unit = unit;
+            d.settings = true;
+        }
+        d
     }
 
     pub fn toggle(&mut self, op: ChangeOp) {
@@ -181,6 +221,25 @@ impl FeedDraft {
                 "Select at least one operation.",
             ));
         }
+        if self.settings {
+            self.settings_issues(&mut out);
+        }
+        match self.delivery {
+            DeliveryKind::Webhook => {
+                if let Err(m) = check_endpoint(&self.endpoint) {
+                    out.push(issue(DraftField::Endpoint, m));
+                }
+            }
+            DeliveryKind::ClientSubscription => {}
+        }
+        if self.settings {
+            self.policy_issues(&mut out);
+        }
+        out
+    }
+
+    /// What is wrong with the capture settings, in form order.
+    fn settings_issues(&self, out: &mut Vec<Issue>) {
         if let Err(m) = parse_filter(&self.filter) {
             out.push(issue(DraftField::Filter, m));
         }
@@ -193,14 +252,10 @@ impl FeedDraft {
                 "Select the checkpoint to resume from.",
             ));
         }
-        match self.delivery {
-            DeliveryKind::Webhook => {
-                if let Err(m) = check_endpoint(&self.endpoint) {
-                    out.push(issue(DraftField::Endpoint, m));
-                }
-            }
-            DeliveryKind::ClientSubscription => {}
-        }
+    }
+
+    /// What is wrong with the consumer and retry settings, in form order.
+    fn policy_issues(&self, out: &mut Vec<Issue>) {
         let alias = self.alias.trim();
         if alias.is_empty() {
             out.push(issue(DraftField::Alias, "Name the consumer."));
@@ -219,7 +274,6 @@ impl FeedDraft {
                 "Enter a retention of 1 hour to 365 days.",
             ));
         }
-        out
     }
 
     /// The fields that differ from `feed`, as `(label, was, now)`.
@@ -348,13 +402,15 @@ pub struct SchemaNode {
     pub children: Vec<SchemaNode>,
 }
 
-/// What the server reports for a draft: its checks, the event shape, and a
+/// What the backend reports for a draft: its checks, the event shape, and a
 /// sample event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedPreview {
     pub checks: Vec<PreviewCheck>,
-    pub schema: Vec<SchemaNode>,
-    pub sample: String,
+    /// `None`: the server does not report the event shape.
+    pub schema: Option<Vec<SchemaNode>>,
+    /// `None`: the server does not report a sample event.
+    pub sample: Option<String>,
     /// Checkpoints a feed on this source saved before.
     pub checkpoints: Vec<String>,
 }
@@ -456,10 +512,34 @@ mod tests {
                 status: CheckStatus::Fail,
                 detail: String::new(),
             }],
-            schema: Vec::new(),
-            sample: String::new(),
+            schema: None,
+            sample: None,
             checkpoints: Vec::new(),
         };
         assert!(!p.can_create());
+    }
+
+    #[test]
+    fn a_plain_form_asks_only_for_what_it_shows() {
+        let mut d = FeedDraft::plain("analytics.sales");
+        assert_eq!(d.start, StartPosition::Now);
+        let at: Vec<_> = d.issues(&[], None).iter().map(|i| i.at).collect();
+        assert_eq!(at, [DraftField::Name]);
+        d.name = "export_sales".into();
+        d.filter = "not a filter".into();
+        assert!(d.issues(&[], None).is_empty(), "the filter is not offered");
+        d.delivery = DeliveryKind::Webhook;
+        assert_eq!(d.issues(&[], None)[0].at, DraftField::Endpoint);
+    }
+
+    #[test]
+    fn a_feed_without_reported_settings_edits_as_a_plain_form() {
+        let mut feed = crate::data::mock::seeded_feeds().remove(0);
+        feed.delivery = None;
+        feed.settings = None;
+        let d = FeedDraft::of(&feed);
+        assert!(!d.settings);
+        assert_eq!(d.name, feed.name);
+        assert_eq!(d.delivery, DeliveryKind::ClientSubscription);
     }
 }

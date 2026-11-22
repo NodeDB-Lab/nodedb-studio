@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use crate::models::feeds::DeliveryKind;
 use crate::services::backend::Backend;
 use crate::state::events::feeds::{EditorMode, FeedsUi, Notice};
 
@@ -73,11 +74,23 @@ pub async fn save_editor(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>) {
         Ok(feed) => {
             w.notice = Some(Notice::ok(match editor.mode {
                 EditorMode::Create => {
-                    format!("Created change feed {} ({}).", feed.name, feed.id)
+                    let unseen =
+                        editor.draft.delivery == DeliveryKind::Webhook && feed.delivery.is_none();
+                    format!(
+                        "Created change feed {} ({}).{}",
+                        feed.name,
+                        feed.id,
+                        if unseen {
+                            " The server does not report webhooks back, so Studio cannot show or confirm the endpoint."
+                        } else {
+                            ""
+                        }
+                    )
                 }
-                EditorMode::Edit { .. } => {
-                    format!("Saved {} at revision {}.", feed.name, feed.revision)
-                }
+                EditorMode::Edit { .. } => match feed.settings.as_ref() {
+                    Some(s) => format!("Saved {} at revision {}.", feed.name, s.revision),
+                    None => format!("Saved {}.", feed.name),
+                },
             }));
             w.selected = Some(feed.id);
             w.selected_event = None;

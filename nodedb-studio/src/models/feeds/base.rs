@@ -1,11 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-/// A data change a feed can capture.
+/// A data change a feed can capture, or the correction an event carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeOp {
     Insert,
     Update,
     Delete,
+    /// A late-data correction of an earlier event. NodeDB emits it on a
+    /// stream created with `LATE_DATA = 'RECOMPUTE'`. Never a capture
+    /// choice, so `ALL` leaves it out.
+    Recompute,
 }
 
 impl ChangeOp {
@@ -17,6 +21,7 @@ impl ChangeOp {
             ChangeOp::Insert => "INSERT",
             ChangeOp::Update => "UPDATE",
             ChangeOp::Delete => "DELETE",
+            ChangeOp::Recompute => "RECOMPUTE",
         }
     }
 
@@ -26,6 +31,7 @@ impl ChangeOp {
             ChangeOp::Insert => "Insert",
             ChangeOp::Update => "Update",
             ChangeOp::Delete => "Delete",
+            ChangeOp::Recompute => "Late-data correction",
         }
     }
 }
@@ -207,24 +213,42 @@ pub struct ChangeFeed {
     pub id: String,
     pub name: String,
     pub database: String,
+    /// The source collection. `*` captures every collection.
     pub collection: String,
     pub operations: Vec<ChangeOp>,
-    /// A row filter, e.g. `store_id = 'nyc'`. Empty captures every row.
-    pub filter: String,
-    /// Fields of the document to deliver. Empty delivers the whole document.
-    pub projection: String,
-    /// Whether update and delete events carry the previous document.
-    pub before_image: bool,
-    pub delivery: DeliveryKind,
+    /// How the server delivers the feed. `None`: the server does not
+    /// report it.
+    pub delivery: Option<FeedDelivery>,
+    /// What the feed captures past its source and operations, and how it
+    /// retries. `None`: the server does not report it.
+    pub settings: Option<FeedSettings>,
+}
+
+/// The server's delivery of a feed to its primary consumer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedDelivery {
+    pub kind: DeliveryKind,
     /// The primary consumer's alias, e.g. `warehouse_sink`.
     pub consumer: String,
     /// The endpoint as shown: no scheme credentials, no query string.
+    /// `None` for a client subscription.
     pub endpoint: Option<String>,
     pub state: FeedState,
     /// Why the feed is in `Error`.
     pub error: Option<String>,
     /// The feed's opaque checkpoint, shortened for display.
     pub checkpoint: String,
+}
+
+/// A feed's settings past its source and operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedSettings {
+    /// A row filter, e.g. `store_id = 'nyc'`. Empty captures every row.
+    pub filter: String,
+    /// Fields of the document to deliver. Empty delivers the whole document.
+    pub projection: String,
+    /// Whether update and delete events carry the previous document.
+    pub before_image: bool,
     pub backoff: Backoff,
     pub max_retries: u32,
     pub retention_hours: u32,
@@ -277,13 +301,14 @@ impl DeliveryStatus {
 /// One captured change. The payload keeps the source types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedEvent {
-    /// Unique within its feed.
+    /// Unique within its feed. A tail that reads an event twice keeps one.
     pub id: String,
     pub received_at: String,
     pub op: ChangeOp,
     pub record_id: String,
-    /// Delivery to the feed's primary consumer.
-    pub delivery: DeliveryStatus,
+    /// Delivery to the feed's primary consumer. `None`: the server does
+    /// not report it.
+    pub delivery: Option<DeliveryStatus>,
     /// The event as pretty-printed JSON.
     pub payload: String,
 }
@@ -297,7 +322,8 @@ pub fn export_jsonl(events: &[FeedEvent]) -> String {
         received_at: &'a str,
         operation: &'a str,
         record_id: &'a str,
-        delivery: &'a str,
+        /// `null` when the server does not report it.
+        delivery: Option<&'a str>,
         event: sonic_rs::Value,
     }
     events
@@ -308,7 +334,7 @@ pub fn export_jsonl(events: &[FeedEvent]) -> String {
                 received_at: &e.received_at,
                 operation: e.op.label(),
                 record_id: &e.record_id,
-                delivery: e.delivery.label(),
+                delivery: e.delivery.map(DeliveryStatus::label),
                 event,
             })
             .ok()
@@ -350,6 +376,14 @@ impl ConsumerState {
 pub struct FeedConsumer {
     pub id: String,
     pub name: String,
+    /// How the consumer receives and acknowledges events. `None`: the
+    /// server does not report it.
+    pub delivery: Option<ConsumerDelivery>,
+}
+
+/// How one consumer receives a feed, and how far it got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsumerDelivery {
     pub kind: DeliveryKind,
     pub destination: String,
     pub checkpoint: String,
@@ -404,6 +438,9 @@ pub struct DeliveryAttempt {
 /// consumer group and never advances a production consumer's checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedSession {
+    /// Tells this session from an earlier one on the same feed. The backend
+    /// refuses a session it did not open or already closed.
+    pub id: u64,
     pub feed: String,
     pub group: String,
 }
@@ -437,6 +474,9 @@ mod tests {
             "{}",
             lines[0]
         );
+        let mut unknown = events[0].clone();
+        unknown.delivery = None;
+        assert!(export_jsonl(&[unknown]).contains("\"delivery\":null"));
         assert!(lines[0].contains("\"net_amount\":180"), "{}", lines[0]);
         assert_eq!(export_jsonl(&[]), "");
     }

@@ -146,7 +146,10 @@ mod tests {
         let svc = MockConnectionService::ready();
         svc.set_feed_paused("feed_01", true).await.expect("pauses");
         let feeds = svc.change_feeds().await.expect("feeds");
-        assert_eq!(feeds[0].state, FeedState::Paused);
+        assert_eq!(
+            feeds[0].delivery.as_ref().map(|d| d.state),
+            Some(FeedState::Paused)
+        );
     }
 
     #[tokio::test]
@@ -157,8 +160,12 @@ mod tests {
         svc.commit_feed_offsets(&s).await.expect("commit");
         svc.close_feed_session(&s).await.expect("close");
         let feeds = svc.change_feeds().await.expect("feeds");
-        assert_eq!(feeds[0].state, FeedState::Running);
-        assert_eq!(feeds[0].checkpoint, "…d81");
+        let d = feeds[0]
+            .delivery
+            .as_ref()
+            .expect("the mock reports delivery");
+        assert_eq!(d.state, FeedState::Running);
+        assert_eq!(d.checkpoint, "…d81");
     }
 
     #[tokio::test]

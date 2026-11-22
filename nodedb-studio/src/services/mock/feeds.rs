@@ -66,6 +66,7 @@ impl FeedData for MockConnectionService {
         // Opening a session is not a read: it works while reads fail.
         self.feeds.borrow().consumers(feed)?;
         Ok(FeedSession {
+            id: 0,
             feed: feed.to_string(),
             group: format!("studio_{feed}"),
         })

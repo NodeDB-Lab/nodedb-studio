@@ -594,6 +594,7 @@ mod tests {
     async fn stub_events_reads_and_session_are_not_connected() {
         let svc = NodeDbConnectionService::default();
         let session = FeedSession {
+            id: 1,
             feed: "feed_01".into(),
             group: "studio_feed_01".into(),
         };
