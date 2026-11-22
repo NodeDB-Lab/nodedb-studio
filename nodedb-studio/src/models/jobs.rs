@@ -108,8 +108,9 @@ pub struct ScheduledJob {
     pub overlap: OverlapPolicy,
     pub retries: Option<u32>,
     pub backoff_secs: Option<u32>,
-    /// Changes with every edit. A save names the revision it read. NodeDB
-    /// keeps no revision: there it is a fingerprint of the listed job.
+    /// Changes with every edit, not with enable or disable. A save names
+    /// the revision it read. NodeDB keeps no revision: there it is a
+    /// fingerprint of the listed definition.
     pub revision: u64,
 }
 

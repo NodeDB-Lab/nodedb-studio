@@ -77,6 +77,16 @@ pub(in crate::services::nodedb) fn unanswered(e: &StudioError) -> bool {
     )
 }
 
+/// The job `name` changed since the editor read it. NodeDB keeps no
+/// revision, so this names what Studio compared instead of a number.
+pub(super) fn stale(name: &str) -> StudioError {
+    StudioError::Refused {
+        reason: format!(
+            "Job {name} changed since you opened it: its schedule, overlap, owner, scope, missed-run policy, or the collection the server names as its target. Nothing was saved. Reload it and make the edit again."
+        ),
+    }
+}
+
 /// The server accepted `what` and the job list does not show it.
 pub(super) fn not_applied(what: &str) -> StudioError {
     StudioError::Refused {
@@ -159,6 +169,20 @@ mod tests {
         );
         assert!(set_enabled("a; DROP SCHEDULE b", true).is_err());
         assert!(set_cron("a b", "* * * * *").is_err());
+    }
+
+    /// NodeDB keeps no revision: the refusal names what Studio compared,
+    /// never a number that reads as a server revision.
+    #[test]
+    fn a_stale_edit_names_what_changed_and_no_number() {
+        let e = stale("nightly");
+        assert!(matches!(e, StudioError::Refused { .. }), "{e:?}");
+        let text = e.to_string();
+        assert!(!text.chars().any(|c| c.is_ascii_digit()), "{text}");
+        assert!(
+            text.contains("nightly") && text.contains("Nothing was saved"),
+            "{text}"
+        );
     }
 
     #[test]

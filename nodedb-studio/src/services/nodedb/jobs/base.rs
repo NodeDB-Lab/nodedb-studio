@@ -138,11 +138,7 @@ impl JobData for NodeDbConnectionService {
                 id: id.to_string(),
             })?;
         if current.revision != revision {
-            return Err(StudioError::StaleRevision {
-                object: format!("job `{name}`"),
-                expected: revision,
-                stored: current.revision,
-            });
+            return Err(write::stale(name));
         }
         let fixed: Vec<&str> = form
             .changes_from(&current)
@@ -363,10 +359,12 @@ mod tests {
             .expect("saves");
         assert_eq!(saved.cron, "0 0 31 2 *");
         assert_ne!(saved.revision, job.revision);
-        assert!(matches!(
-            svc.save_job(&job.id, job.revision, &edit).await,
-            Err(StudioError::StaleRevision { .. })
-        ));
+        let stale = svc.save_job(&job.id, job.revision, &edit).await;
+        assert!(
+            matches!(&stale, Err(StudioError::Refused { reason })
+                if !reason.chars().any(|c| c.is_ascii_digit())),
+            "a stale edit names no revision number: {stale:?}"
+        );
         let mut other = JobForm::of(&saved);
         other.overlap = OverlapPolicy::Allow;
         assert!(matches!(
@@ -381,8 +379,16 @@ mod tests {
         ));
         assert_eq!(listed(&svc, name).await.expect("listed").cron, "0 0 31 2 *");
 
+        // The user's own Disable leaves an open edit saveable.
         let off = svc.set_job_enabled(name, false).await.expect("disables");
         assert!(!off.enabled);
+        let mut after = JobForm::of(&saved);
+        after.cron = "0 0 30 2 *".into();
+        let resaved = svc
+            .save_job(&saved.id, saved.revision, &after)
+            .await
+            .expect("the open edit still saves");
+        assert_eq!(resaved.cron, "0 0 30 2 *");
         assert!(!listed(&svc, name).await.expect("listed").enabled);
         assert!(
             svc.set_job_enabled(name, true)

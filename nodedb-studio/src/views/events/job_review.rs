@@ -114,7 +114,11 @@ pub fn ReviewSheet(
                         }
                         if let Editing::Job { .. } = &editor.target {
                             div { class: "insp-sub",
-                                "If someone else changed {name} since you opened it, the save is refused and nothing is overwritten."
+                                if caps.full_definition {
+                                    "If someone else changed {name} since you opened it, the save is refused and nothing is overwritten."
+                                } else {
+                                    "Studio checks that the schedule, overlap, owner and scope of {name} have not changed since you opened it, and refuses the save if they have. NodeDB does not report the SQL, so a changed SQL is not caught."
+                                }
                             }
                         }
                     }
@@ -239,5 +243,9 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("review-sql"), "no empty SQL box");
+        assert!(
+            html.contains("a changed SQL is not caught"),
+            "the review says what the stale check covers: {html}"
+        );
     }
 }

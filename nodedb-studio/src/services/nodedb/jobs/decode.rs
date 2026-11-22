@@ -3,8 +3,9 @@
 //! NodeDB 0.6.2 lists a schedule's name, cron, scope, overlap flag, missed
 //! policy, enabled flag, last status, next run and owner. It does not list
 //! its SQL, time zone, timeout, retries or backoff: those are `None`. It
-//! keeps no revision, so a job's revision is a fingerprint of the listed
-//! definition. History holds finished runs only, newest 50, with no run id.
+//! keeps no revision, so a job's revision is a fingerprint of what a cron
+//! edit rests on (see `fingerprint`). History holds finished runs only,
+//! newest 50, with no run id.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -24,8 +25,13 @@ fn flag(r: &Row<'_>, col: &str) -> Result<bool, StudioError> {
     }
 }
 
-/// A number that changes when the listed definition changes. The last
-/// status and next run change with every run, so they are left out.
+/// A number that changes when what a cron edit rests on changes: the name,
+/// cron, scope, overlap, missed policy, owner, and the target the server
+/// guesses from the SQL, which a job recreated with other SQL can change.
+/// The SQL itself is not listed, so a changed SQL is not caught. The
+/// enabled flag is left out: a cron save does not touch it, and the user's
+/// own Disable must not make their open edit stale. The last status and
+/// next run change with every run, so they are left out too.
 fn fingerprint(fields: &[&str]) -> u64 {
     let mut h = DefaultHasher::new();
     fields.hash(&mut h);
@@ -39,6 +45,7 @@ pub(super) fn jobs(table: &Table) -> Result<Vec<ScheduledJob>, StudioError> {
         "name",
         "cron",
         "scope",
+        "target",
         "overlap",
         "missed_policy",
         "enabled",
@@ -54,9 +61,9 @@ pub(super) fn jobs(table: &Table) -> Result<Vec<ScheduledJob>, StudioError> {
             name,
             cron,
             r.field("scope")?,
+            r.field("target")?,
             r.field("overlap")?,
             r.field("missed_policy")?,
-            r.field("enabled")?,
             owner,
         ]);
         Ok(ScheduledJob {
@@ -233,19 +240,38 @@ mod tests {
 
     #[test]
     fn the_revision_follows_the_definition_not_the_runs() {
-        let row = |cron: &str, enabled: &str, last: &str, next: &str| {
+        let row = |cron: &str, target: &str, enabled: &str, last: &str, next: &str| {
             let t = listed(&[&[
-                "j", cron, "NORMAL", "log", "true", "SKIP", enabled, last, next, "nodedb",
+                "j", cron, "NORMAL", target, "true", "SKIP", enabled, last, next, "nodedb",
             ]]);
             jobs(&t).expect("decodes")[0].revision
         };
-        let base = row("0 3 * * *", "true", "never", "2026-11-22T03:00:00Z");
-        assert_eq!(base, row("0 3 * * *", "true", "ok", "2026-11-23T03:00:00Z"));
+        let base = row("0 3 * * *", "log", "true", "never", "2026-11-22T03:00:00Z");
+        assert_eq!(
+            base,
+            row("0 3 * * *", "log", "true", "ok", "2026-11-23T03:00:00Z"),
+            "a run changes nothing"
+        );
+        assert_eq!(
+            base,
+            row("0 3 * * *", "log", "false", "never", "disabled"),
+            "disabling is no edit: the user's own Disable must not stale an open edit"
+        );
         assert_ne!(
             base,
-            row("0 4 * * *", "true", "never", "2026-11-22T03:00:00Z")
+            row("0 4 * * *", "log", "true", "never", "2026-11-22T03:00:00Z")
         );
-        assert_ne!(base, row("0 3 * * *", "false", "never", "disabled"));
+        assert_ne!(
+            base,
+            row(
+                "0 3 * * *",
+                "audit",
+                "true",
+                "never",
+                "2026-11-22T03:00:00Z"
+            ),
+            "a recreated job whose SQL targets another collection"
+        );
     }
 
     /// The server writes `bool::to_string()` for both flags. Anything else

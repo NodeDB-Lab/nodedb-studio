@@ -366,8 +366,8 @@ impl JobStore {
                 id: id.to_string(),
             }
         })?;
+        // Not an edit: an editor open on the job still saves.
         job.enabled = enabled;
-        job.revision += 1;
         Ok(job.clone())
     }
 
@@ -581,10 +581,15 @@ mod tests {
     }
 
     #[test]
-    fn disable_and_enable_name_the_job_and_bump_the_revision() {
+    fn disabling_keeps_the_revision_so_an_open_edit_still_saves() {
         let mut s = JobStore::seeded();
+        let job = s.list().jobs.remove(0);
         let off = s.set_enabled("job_01", false).expect("disables");
         assert!(!off.enabled);
+        assert_eq!(off.revision, job.revision);
+        let mut f = JobForm::of(&job);
+        f.cron = "30 2 * * *".into();
+        assert!(s.save(&job.id, job.revision, &f).is_ok());
         assert!(s.set_enabled("job_99", true).is_err());
     }
 }
