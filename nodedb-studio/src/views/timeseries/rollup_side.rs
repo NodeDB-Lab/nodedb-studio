@@ -27,7 +27,11 @@ pub fn RollupBody(
 ) -> Element {
     let rollup = l.rollup(&tier.name).cloned();
     let with_runs = offers_rollup_runs(use_caps().as_ref());
-    let tab = if with_runs { tab } else { RollupTab::Definition };
+    let tab = if with_runs {
+        tab
+    } else {
+        RollupTab::Definition
+    };
     let items: Vec<&'static str> = RollupTab::ALL.iter().map(|t| t.label()).collect();
     let active = RollupTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
     let sql = rollup.as_ref().and_then(|r| r.sql());

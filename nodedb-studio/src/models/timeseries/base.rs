@@ -335,7 +335,10 @@ pub fn chart_sql(
     group: Option<&str>,
     filters: &[&str],
 ) -> String {
-    let mut select = vec![format!("time_bucket('{}', {time}) AS bucket", bucket.label())];
+    let mut select = vec![format!(
+        "time_bucket('{}', {time}) AS bucket",
+        bucket.label()
+    )];
     select.extend(group.map(str::to_string));
     select.push(measure.to_string());
     if measure != COUNT_ROWS {

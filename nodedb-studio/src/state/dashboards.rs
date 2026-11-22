@@ -104,10 +104,9 @@ impl Dashboards {
     /// Store `doc` over the document it names, if it read the current
     /// revision.
     pub fn save(&mut self, database: &str, doc: &Dashboard) -> Result<Dashboard, StudioError> {
-        let id = doc
-            .id
-            .clone()
-            .ok_or_else(|| refused("The dashboard has no identity yet: save it under a name first."))?;
+        let id = doc.id.clone().ok_or_else(|| {
+            refused("The dashboard has no identity yet: save it under a name first.")
+        })?;
         if let Some(why) = Dashboard::name_issue(&doc.name) {
             return Err(refused(why));
         }
@@ -217,7 +216,10 @@ mod tests {
 
     fn store() -> Dashboards {
         Dashboards::with(
-            vec![doc("dash-1", "Sales analysis", 4), doc("dash-2", "Order volume", 2)],
+            vec![
+                doc("dash-1", "Sales analysis", 4),
+                doc("dash-2", "Order volume", 2),
+            ],
             now,
         )
     }
@@ -311,6 +313,7 @@ mod tests {
         }
         assert_eq!(s.list(DB).len(), 2, "nothing changed");
         // Each database has its own names.
-        s.save_as("commerce", "Sales analysis", &d).expect("same name, other database");
+        s.save_as("commerce", "Sales analysis", &d)
+            .expect("same name, other database");
     }
 }

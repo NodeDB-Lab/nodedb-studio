@@ -126,7 +126,11 @@ mod tests {
         let total: f64 = r.series[0].points.iter().filter_map(|p| p.value).sum();
         assert_eq!(total as u64, r.rows_matched);
         assert!(r.rows_matched > 10_000);
-        assert_eq!(r.rows_scanned, Some(r.rows_matched), "every fixture row is USD");
+        assert_eq!(
+            r.rows_scanned,
+            Some(r.rows_matched),
+            "every fixture row is USD"
+        );
     }
 
     /// The revenue of the ten authored rows, summed by hand.

@@ -11,9 +11,7 @@ use crate::components::icon::{Ico, Icon};
 use crate::components::sheet::{Sheet, SheetFooter};
 use crate::models::records::Filter;
 use crate::models::timeseries::dashboard::{Dashboard, PanelDef};
-use crate::models::timeseries::{
-    Aggregate, Bucket, ChartKind, Measure, TimeCatalog, TimeSource,
-};
+use crate::models::timeseries::{Aggregate, Bucket, ChartKind, Measure, TimeCatalog, TimeSource};
 use crate::services::backend::Backend;
 use crate::state::caps::timeseries::gap_policies;
 use crate::state::gates::use_caps;

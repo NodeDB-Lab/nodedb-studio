@@ -101,7 +101,8 @@ mod tests {
         assert!(c.iter().any(|o| o.logical() == "SUM(revenue)"));
         assert!(c.iter().any(|o| o.logical() == "MAX(quantity)"));
         assert!(
-            !c.iter().any(|o| o.func == RollupFn::Count && o.column.is_some()),
+            !c.iter()
+                .any(|o| o.func == RollupFn::Count && o.column.is_some()),
             "a stored count of a column counts NULL rows"
         );
         let mut aliases: Vec<&str> = c.iter().map(|o| o.alias.as_str()).collect();

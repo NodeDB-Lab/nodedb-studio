@@ -244,7 +244,9 @@ mod tests {
             username: "alice".into(),
             password: None,
         };
-        svc.connect("Local development", &creds).await.expect("connects");
+        svc.connect("Local development", &creds)
+            .await
+            .expect("connects");
         assert_eq!(svc.dashboards().await.expect("list").len(), 3);
         svc.select_database("events_log").await.expect("switches");
         assert!(svc.dashboards().await.expect("list").is_empty());
@@ -257,7 +259,9 @@ mod tests {
                 "{e:?}"
             );
         }
-        svc.select_database("analytics").await.expect("switches back");
+        svc.select_database("analytics")
+            .await
+            .expect("switches back");
         assert_eq!(svc.dashboards().await.expect("list").len(), 3);
     }
 
@@ -283,7 +287,10 @@ mod tests {
         let mut d = RetentionDraft::new(&l);
         d.raw_keep = Retention::Days(180);
         let create = [LifecycleChange::CreateRetention(d)];
-        let review = svc.review_lifecycle("sales", &create).await.expect("review");
+        let review = svc
+            .review_lifecycle("sales", &create)
+            .await
+            .expect("review");
         svc.apply_lifecycle("sales", &create, review.revision)
             .await
             .expect("applied");
@@ -292,8 +299,7 @@ mod tests {
             Retention::Days(180)
         );
         assert!(matches!(
-            svc.apply_lifecycle("sales", &create, review.revision)
-                .await,
+            svc.apply_lifecycle("sales", &create, review.revision).await,
             Err(StudioError::StaleRevision { .. })
         ));
     }

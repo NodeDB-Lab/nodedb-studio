@@ -108,7 +108,14 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
             let refresh_choices: Vec<String> = REFRESH_EVERY
                 .iter()
                 .map(|i| RefreshPolicy::Interval((*i).to_string()).label())
-                .chain([RefreshPolicy::OnSeal, RefreshPolicy::OnFlush, RefreshPolicy::Manual].map(|p| p.label()))
+                .chain(
+                    [
+                        RefreshPolicy::OnSeal,
+                        RefreshPolicy::OnFlush,
+                        RefreshPolicy::Manual,
+                    ]
+                    .map(|p| p.label()),
+                )
                 .collect();
             let refresh_now = draft.refresh.label();
             rsx! {

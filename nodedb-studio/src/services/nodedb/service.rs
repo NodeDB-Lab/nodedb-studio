@@ -21,6 +21,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
+use crate::state::dashboards::Dashboards;
 use crate::state::workbench_records::WorkbenchRecords;
 
 /// The backend that talks to a NodeDB server.
@@ -48,10 +49,14 @@ pub struct NodeDbConnectionService {
     /// How long a write or a plan waits for its answer. Unset is
     /// `STATEMENT_LIMIT`. Tests shorten it.
     pub(super) answer_limit: Cell<Option<Duration>>,
+    /// Studio's own dashboards, by saved connection name, tenant, and
+    /// signed-in user, each filed under its database.
+    // ponytail: memory only, like `libraries`.
+    pub(super) dashboards: RefCell<HashMap<LibraryKey, Dashboards>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
-type LibraryKey = (String, String, String);
+pub(super) type LibraryKey = (String, String, String);
 
 /// The last statement `run_query` executed, kept so a page change reads the
 /// buffered rows and never executes the statement a second time.

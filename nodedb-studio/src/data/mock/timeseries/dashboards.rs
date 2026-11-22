@@ -1,12 +1,12 @@
 //! Saved dashboards: the workspace documents the library lists.
 
 use crate::models::format::epoch;
-use crate::state::dashboards::Dashboards;
 use crate::models::records::Filter;
 use crate::models::timeseries::dashboard::{Dashboard, PanelDef, Refresh};
 use crate::models::timeseries::{
     Aggregate, Bucket, ChartKind, ExploreQuery, GapPolicy, Measure, TimeSpan,
 };
+use crate::state::dashboards::Dashboards;
 
 fn week() -> TimeSpan {
     TimeSpan::new(epoch(2026, 6, 7, 0, 0, 0), epoch(2026, 6, 14, 0, 0, 0))
@@ -74,66 +74,66 @@ pub const DASH_DATABASE: &str = "analytics";
 pub fn seeded(now: fn() -> i64) -> Dashboards {
     let revenue = Measure::of(Aggregate::Sum, "revenue");
     let docs = vec![
-                doc(
-                    "dash-1",
-                    "Sales analysis",
-                    4,
-                    epoch(2026, 6, 13, 10, 42, 0),
-                    vec![usd()],
-                    vec![
-                        panel(
-                            "p1",
-                            "Daily revenue",
-                            ("sales", "sold_at"),
-                            revenue,
-                            "store_id",
-                            ChartKind::Line,
-                            310,
-                        ),
-                        panel(
-                            "p2",
-                            "Sales count",
-                            ("sales", "sold_at"),
-                            Measure::count_rows(),
-                            "store_id",
-                            ChartKind::Bar,
-                            270,
-                        ),
-                    ],
+        doc(
+            "dash-1",
+            "Sales analysis",
+            4,
+            epoch(2026, 6, 13, 10, 42, 0),
+            vec![usd()],
+            vec![
+                panel(
+                    "p1",
+                    "Daily revenue",
+                    ("sales", "sold_at"),
+                    revenue,
+                    "store_id",
+                    ChartKind::Line,
+                    310,
                 ),
-                doc(
-                    "dash-2",
-                    "Order volume",
-                    2,
-                    epoch(2026, 6, 12, 18, 4, 0),
-                    Vec::new(),
-                    vec![panel(
-                        "p1",
-                        "Sales per day",
-                        ("sales", "sold_at"),
-                        Measure::count_rows(),
-                        "",
-                        ChartKind::Area,
-                        320,
-                    )],
+                panel(
+                    "p2",
+                    "Sales count",
+                    ("sales", "sold_at"),
+                    Measure::count_rows(),
+                    "store_id",
+                    ChartKind::Bar,
+                    270,
                 ),
-                doc(
-                    "dash-3",
-                    "Delivery trends",
-                    1,
-                    epoch(2026, 6, 11, 9, 30, 0),
-                    Vec::new(),
-                    vec![panel(
-                        "p1",
-                        "Shipments scheduled",
-                        ("shipments", "scheduled_at"),
-                        Measure::count_rows(),
-                        "status",
-                        ChartKind::Bar,
-                        320,
-                    )],
-                ),
-        ];
+            ],
+        ),
+        doc(
+            "dash-2",
+            "Order volume",
+            2,
+            epoch(2026, 6, 12, 18, 4, 0),
+            Vec::new(),
+            vec![panel(
+                "p1",
+                "Sales per day",
+                ("sales", "sold_at"),
+                Measure::count_rows(),
+                "",
+                ChartKind::Area,
+                320,
+            )],
+        ),
+        doc(
+            "dash-3",
+            "Delivery trends",
+            1,
+            epoch(2026, 6, 11, 9, 30, 0),
+            Vec::new(),
+            vec![panel(
+                "p1",
+                "Shipments scheduled",
+                ("shipments", "scheduled_at"),
+                Measure::count_rows(),
+                "status",
+                ChartKind::Bar,
+                320,
+            )],
+        ),
+    ];
     Dashboards::with(
         docs.into_iter()
             .map(|d| (DASH_DATABASE.to_string(), d))
@@ -152,7 +152,11 @@ mod tests {
 
     #[test]
     fn the_library_lists_the_three_documents_the_design_names() {
-        let names: Vec<String> = seeded(now).list(DASH_DATABASE).into_iter().map(|s| s.name).collect();
+        let names: Vec<String> = seeded(now)
+            .list(DASH_DATABASE)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(names, ["Sales analysis", "Order volume", "Delivery trends"]);
     }
 

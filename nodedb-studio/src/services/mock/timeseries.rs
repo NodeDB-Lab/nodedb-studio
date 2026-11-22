@@ -122,7 +122,11 @@ impl TimeseriesData for MockConnectionService {
     }
 
     async fn dashboards(&self) -> Result<Vec<DashboardSummary>, StudioError> {
-        let list = self.timeseries.borrow().dashboards.list(&self.ts_database());
+        let list = self
+            .timeseries
+            .borrow()
+            .dashboards
+            .list(&self.ts_database());
         apply_result(self.behavior, Ok(list)).await
     }
 

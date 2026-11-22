@@ -258,9 +258,9 @@ impl RetentionDraft {
         }
         match self.raw_keep {
             Retention::Days(n) if (1..=MAX_RETENTION_DAYS).contains(&n) => None,
-            Retention::Days(_) => {
-                Some(format!("Keep raw rows from 1 to {MAX_RETENTION_DAYS} days."))
-            }
+            Retention::Days(_) => Some(format!(
+                "Keep raw rows from 1 to {MAX_RETENTION_DAYS} days."
+            )),
             Retention::Forever => {
                 Some("A collection without a policy keeps raw rows forever.".to_string())
             }

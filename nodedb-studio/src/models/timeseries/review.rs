@@ -33,7 +33,9 @@ pub fn review(
         };
         blocked.extend(access.map(str::to_string));
         items.push(match c {
-            LifecycleChange::CreateRetention(d) => create_retention(l, d, expiry, now, &mut blocked),
+            LifecycleChange::CreateRetention(d) => {
+                create_retention(l, d, expiry, now, &mut blocked)
+            }
             LifecycleChange::DropRetention(p) => drop_retention(l, p, &mut blocked),
             LifecycleChange::CreateRollup(d) => {
                 blocked.extend(d.issues(l).into_iter().map(|i| i.message));
@@ -80,9 +82,7 @@ fn create_retention(
             date_minute(cutoff, 0)
         ));
     }
-    impact.push(
-        "Rollups keep their buckets after the raw rows they came from expire.".to_string(),
-    );
+    impact.push("Rollups keep their buckets after the raw rows they came from expire.".to_string());
     ReviewItem {
         title: format!("Create retention policy {}", d.name),
         sql: ddl::create_retention(&d.name, &l.collection, d.raw_keep),
@@ -119,7 +119,11 @@ fn drop_retention(l: &Lifecycle, policy: &str, blocked: &mut Vec<String>) -> Rev
 
 fn create_rollup(d: &RollupDraft) -> ReviewItem {
     let mut impact = vec![
-        format!("Reads {}. {} decides when rows are folded in.", d.input, d.refresh.label()),
+        format!(
+            "Reads {}. {} decides when rows are folded in.",
+            d.input,
+            d.refresh.label()
+        ),
         "Studio sets no retention on a rollup: the server does not report one back.".to_string(),
     ];
     if !d.group_by.is_empty() {
@@ -209,7 +213,12 @@ mod tests {
         let l = no_policy();
         let mut d = RetentionDraft::new(&l);
         d.raw_keep = Retention::Days(30);
-        let r = review(&l, &[LifecycleChange::CreateRetention(d.clone())], &some, NOW);
+        let r = review(
+            &l,
+            &[LifecycleChange::CreateRetention(d.clone())],
+            &some,
+            NOW,
+        );
         assert!(r.blocked.is_empty(), "{:?}", r.blocked);
         let item = &r.items[0];
         assert_eq!(
@@ -263,7 +272,11 @@ mod tests {
             &none,
             NOW,
         );
-        assert!(tier.blocked[0].contains("Drop the policy"), "{:?}", tier.blocked);
+        assert!(
+            tier.blocked[0].contains("Drop the policy"),
+            "{:?}",
+            tier.blocked
+        );
     }
 
     #[test]

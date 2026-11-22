@@ -1,4 +1,6 @@
-//! Timeseries reads and writes. Not wired to a server yet.
+//! Timeseries over NodeDB 0.6.2: the catalog and the chart read, Studio's
+//! own dashboards, and the lifecycle of a collection. Backfill and refresh
+//! history have no source on the server.
 
 use async_trait::async_trait;
 
@@ -12,51 +14,63 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::timeseries_data::TimeseriesData;
 
+fn no_source(what: &str) -> StudioError {
+    StudioError::Unsupported {
+        what: what.to_string(),
+    }
+}
+
+fn no_backfill() -> StudioError {
+    no_source(
+        "backfill jobs: NodeDB 0.6.2 has no backfill statement, job, checkpoint or history. A new rollup folds the stored rows once, and REFRESH folds late ones",
+    )
+}
+
 #[async_trait(?Send)]
 impl TimeseriesData for NodeDbConnectionService {
     async fn time_sources(&self) -> Result<TimeCatalog, StudioError> {
-        Err(StudioError::NotConnected)
+        self.ts_sources().await
     }
 
-    async fn explore(&self, _query: &ExploreQuery) -> Result<ExploreResult, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn explore(&self, query: &ExploreQuery) -> Result<ExploreResult, StudioError> {
+        self.ts_explore(query).await
     }
 
     async fn dashboards(&self) -> Result<Vec<DashboardSummary>, StudioError> {
-        Err(StudioError::NotConnected)
+        self.dash(|d, db| Ok(d.list(db)))
     }
 
-    async fn dashboard(&self, _id: &str) -> Result<Dashboard, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn dashboard(&self, id: &str) -> Result<Dashboard, StudioError> {
+        self.dash(|d, db| d.get(db, id))
     }
 
-    async fn save_dashboard(&self, _doc: &Dashboard) -> Result<Dashboard, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn save_dashboard(&self, doc: &Dashboard) -> Result<Dashboard, StudioError> {
+        self.dash(|d, db| d.save(db, doc))
     }
 
     async fn save_dashboard_as(
         &self,
-        _name: &str,
-        _doc: &Dashboard,
+        name: &str,
+        doc: &Dashboard,
     ) -> Result<Dashboard, StudioError> {
-        Err(StudioError::NotConnected)
+        self.dash(|d, db| d.save_as(db, name, doc))
     }
 
     async fn rename_dashboard(
         &self,
-        _id: &str,
-        _revision: u64,
-        _name: &str,
+        id: &str,
+        revision: u64,
+        name: &str,
     ) -> Result<Dashboard, StudioError> {
-        Err(StudioError::NotConnected)
+        self.dash(|d, db| d.rename(db, id, revision, name))
     }
 
-    async fn duplicate_dashboard(&self, _id: &str) -> Result<Dashboard, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn duplicate_dashboard(&self, id: &str) -> Result<Dashboard, StudioError> {
+        self.dash(|d, db| d.duplicate(db, id))
     }
 
-    async fn delete_dashboard(&self, _id: &str) -> Result<(), StudioError> {
-        Err(StudioError::NotConnected)
+    async fn delete_dashboard(&self, id: &str) -> Result<(), StudioError> {
+        self.dash(|d, db| d.delete(db, id))
     }
 
     async fn lifecycle(&self, _collection: &str) -> Result<Lifecycle, StudioError> {
@@ -85,7 +99,9 @@ impl TimeseriesData for NodeDbConnectionService {
         _collection: &str,
         _rollup: &str,
     ) -> Result<Vec<RollupRun>, StudioError> {
-        Err(StudioError::NotConnected)
+        Err(no_source(
+            "a rollup's refresh history: NodeDB 0.6.2 runs REFRESH to its end and keeps no record of it",
+        ))
     }
 
     async fn refresh_rollup(
@@ -97,7 +113,7 @@ impl TimeseriesData for NodeDbConnectionService {
     }
 
     async fn backfill_preview(&self, _spec: &BackfillSpec) -> Result<BackfillPreview, StudioError> {
-        Err(StudioError::NotConnected)
+        Err(no_backfill())
     }
 
     async fn start_backfill(
@@ -106,14 +122,14 @@ impl TimeseriesData for NodeDbConnectionService {
         _preview_revision: &str,
         _key: &str,
     ) -> Result<BackfillRun, StudioError> {
-        Err(StudioError::NotConnected)
+        Err(no_backfill())
     }
 
     async fn resume_backfill(&self, _id: &str) -> Result<BackfillRun, StudioError> {
-        Err(StudioError::NotConnected)
+        Err(no_backfill())
     }
 
     async fn backfill_runs(&self, _target: Option<&str>) -> Result<Vec<BackfillRun>, StudioError> {
-        Err(StudioError::NotConnected)
+        Err(no_backfill())
     }
 }
