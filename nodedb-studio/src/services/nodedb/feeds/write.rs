@@ -22,6 +22,19 @@ fn check(label: &str, status: CheckStatus, detail: String) -> PreviewCheck {
     }
 }
 
+/// Why the server would store `endpoint` as another URL, if it would.
+///
+/// The WITH parser of `CREATE CHANGE STREAM` (`change_stream/create.rs`,
+/// `extract_key_value_pairs`) trims quote characters from both ends of a
+/// value and never turns `''` back into `'`. Live: `URL='...?a=''b''z'`
+/// posts to `?a=''b''z`, and a URL ending in `"` loses it. So a URL with
+/// either character cannot be written as typed.
+fn endpoint_issue(endpoint: &str) -> Option<String> {
+    (endpoint.contains('\'') || endpoint.contains('"')).then(|| {
+        "NodeDB 0.6.2 stores a webhook URL with a ' or \" in it as a different URL. Write ' as %27 and \" as %22.".to_string()
+    })
+}
+
 /// `CREATE CHANGE STREAM` for a draft the server can apply: its name,
 /// collection, operations and, for a webhook, the endpoint.
 pub(in crate::services::nodedb) fn create_statement(
@@ -51,9 +64,18 @@ pub(in crate::services::nodedb) fn create_statement(
             reason: "Select at least one operation.".to_string(),
         });
     }
+    // Operation names hold no quote, so `literal` doubles none: the WITH
+    // parser would not undo it (see `endpoint_issue`).
     let mut with = vec![format!("INCLUDE={}", literal(&include.join(",")))];
     match draft.delivery {
-        DeliveryKind::Webhook => with.push(format!("URL={}", literal(draft.endpoint.trim()))),
+        DeliveryKind::Webhook => {
+            let endpoint = draft.endpoint.trim();
+            if let Some(reason) = endpoint_issue(endpoint) {
+                return Err(StudioError::Refused { reason });
+            }
+            // `literal` doubles no quote here: the URL holds none.
+            with.push(format!("URL={}", literal(endpoint)));
+        }
         DeliveryKind::ClientSubscription => {}
     }
     Ok(format!(
@@ -151,7 +173,13 @@ impl NodeDbConnectionService {
                 ),
             )
         };
-        Ok(vec![name_check, source_check])
+        let mut checks = vec![name_check, source_check];
+        if draft.delivery == DeliveryKind::Webhook
+            && let Some(reason) = endpoint_issue(draft.endpoint.trim())
+        {
+            checks.push(check("Endpoint", CheckStatus::Fail, reason));
+        }
+        Ok(checks)
     }
 
     /// Studio's checks for a draft. NodeDB 0.6.2 has no server preview, so
@@ -245,14 +273,22 @@ mod tests {
     }
 
     #[test]
-    fn a_webhook_endpoint_is_one_escaped_literal() {
+    fn a_webhook_endpoint_with_a_quote_is_refused() {
         let mut d = plain();
         d.delivery = DeliveryKind::Webhook;
-        d.endpoint = "https://h.example/x?a='b'".into();
+        // Live: the server posts `x?a=''b''z` for this URL, and drops a
+        // trailing `"`. Its WITH parser never undoes `''`.
+        for bad in ["https://h.example/x?a='b'z", "https://h.example/x?q=\"y\""] {
+            d.endpoint = bad.into();
+            let e = create_statement(&d).expect_err(bad);
+            assert!(matches!(e, StudioError::Refused { .. }), "{e:?}");
+            assert!(e.to_string().contains("%27"), "{e}");
+        }
+        d.endpoint = "https://h.example/x?a=%27b%27".into();
         assert_eq!(
             create_statement(&d).ok().as_deref(),
             Some(
-                "CREATE CHANGE STREAM orders_cdc ON orders WITH (INCLUDE='INSERT,UPDATE,DELETE', URL='https://h.example/x?a=''b''')"
+                "CREATE CHANGE STREAM orders_cdc ON orders WITH (INCLUDE='INSERT,UPDATE,DELETE', URL='https://h.example/x?a=%27b%27')"
             )
         );
     }

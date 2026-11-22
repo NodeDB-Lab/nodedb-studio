@@ -41,6 +41,8 @@ fn create_statement(form: &NewTopic) -> Result<String, StudioError> {
     let days = form
         .retention_value()
         .ok_or_else(|| refused("Enter a retention of 1 to 365 days."))?;
+    // The RETENTION parser (`topic/create.rs`) reads up to the next `'` and
+    // undoes no doubling. `<n> days` holds no quote, so none is doubled.
     Ok(format!(
         "CREATE TOPIC {name} WITH (RETENTION = {})",
         literal(&format!("{days} days"))
@@ -58,6 +60,8 @@ fn publish_statement(topic: &str, draft: &PublishDraft) -> Result<String, Studio
     if let Some(reason) = draft.value_issue() {
         return Err(StudioError::Rejected { reason });
     }
+    // The PUBLISH parser turns `''` back into `'` (live: a value with a
+    // quote reads back intact).
     Ok(format!("PUBLISH TO {topic} {}", literal(&draft.value)))
 }
 
