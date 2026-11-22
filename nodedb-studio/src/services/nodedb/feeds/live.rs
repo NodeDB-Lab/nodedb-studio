@@ -72,6 +72,10 @@ fn records(events: &[FeedEvent]) -> BTreeSet<String> {
     events.iter().map(|e| e.record_id.clone()).collect()
 }
 
+fn records_of(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|s| s.to_string()).collect()
+}
+
 async fn groups_on(svc: &NodeDbConnectionService, feed: &str) -> Vec<String> {
     let table = to_table(
         &svc.client(None)
@@ -81,6 +85,26 @@ async fn groups_on(svc: &NodeDbConnectionService, feed: &str) -> Vec<String> {
             .expect("groups list"),
     );
     super::decode::group_names(&table).expect("decodes")
+}
+
+/// Wait until the server's buffer holds `want` events of `feed`, seen by a
+/// second group, so a read by the tail's own group is not needed for it.
+async fn buffered(svc: &NodeDbConnectionService, feed: &str, watcher: &str, want: usize) {
+    let client = svc.client(None).expect("a session");
+    let sql = format!("SELECT * FROM STREAM {feed} CONSUMER GROUP {watcher} LIMIT 1000");
+    for _ in 0..40 {
+        let rows = client
+            .query(&sql)
+            .await
+            .expect("the watcher reads")
+            .rows
+            .len();
+        if rows >= want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the server never held {want} events of {feed}");
 }
 
 fn creds() -> Credentials {
@@ -102,12 +126,22 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     fresh_feed(&svc, FEED).await;
     let session = svc.open_feed_session(FEED).await.expect("the tail opens");
     assert!(groups_on(&svc, FEED).await.contains(&session.group));
+    const WATCHER: &str = "studio_probe_s_watch";
+    quietly(
+        &svc,
+        &[&format!("CREATE CONSUMER GROUP {WATCHER} ON {FEED}")],
+    )
+    .await;
 
     upsert(&svc, &["k1", "k2", "k3", "k4"]).await;
-    let first = read_until(&svc, &session, 2, 2).await;
-    assert_eq!(first.len(), 2, "LIMIT 2 returns two events");
-    // The server's tail moves past what the tail read.
+    buffered(&svc, FEED, WATCHER, 4).await;
+    let first = svc.read_feed_events(&session, 2).await.expect("a read");
+    assert_eq!(records(&first), records_of(&["k1", "k2"]), "LIMIT 2");
+    // The server's tail moves past what the tail read, and the commit
+    // happens only once the server holds every event: a bare COMMIT
+    // OFFSETS here would commit k6 and skip k3 to k6.
     upsert(&svc, &["k5", "k6"]).await;
+    buffered(&svc, FEED, WATCHER, 6).await;
     svc.commit_feed_offsets(&session)
         .await
         .expect("the commit runs");
@@ -117,10 +151,7 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
     all.extend(records(&rest));
     assert_eq!(
         all,
-        ["k1", "k2", "k3", "k4", "k5", "k6"]
-            .map(String::from)
-            .into_iter()
-            .collect(),
+        records_of(&["k1", "k2", "k3", "k4", "k5", "k6"]),
         "every event arrives once the commit is past: first {first:?}, rest {rest:?}"
     );
     assert!(
