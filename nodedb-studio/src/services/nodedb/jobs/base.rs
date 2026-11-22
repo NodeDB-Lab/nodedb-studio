@@ -22,7 +22,7 @@ use crate::services::job_data::JobData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::admin::access;
 use crate::services::nodedb::jobs::decode;
-use crate::services::nodedb::jobs::write::{self, unanswered};
+use crate::services::nodedb::jobs::write::{self, listed_in, unanswered};
 use crate::services::nodedb::sql::ident;
 use crate::state::caps::jobs::JobsCaps;
 
@@ -51,8 +51,16 @@ impl NodeDbConnectionService {
         Ok(self.client(None)?.query(sql).await?)
     }
 
+    /// The session's database now.
+    pub(in crate::services::nodedb) fn current_database(&self) -> Result<String, StudioError> {
+        let session = self.session.borrow();
+        let s = session.as_ref().ok_or(StudioError::NotConnected)?;
+        Ok(s.database.clone())
+    }
+
     async fn listed_jobs(&self) -> Result<Vec<ScheduledJob>, StudioError> {
-        decode::jobs(&self.table("SHOW SCHEDULES").await?)
+        let database = self.current_database()?;
+        decode::jobs(&self.table("SHOW SCHEDULES").await?, &database)
     }
 
     /// Whether the session may change a job: no open transaction yet (the
@@ -105,9 +113,9 @@ impl JobData for NodeDbConnectionService {
     }
 
     async fn job_runs(&self, job: &str) -> Result<Vec<JobRun>, StudioError> {
-        let name = ident(job, "job")?;
+        let name = ident(listed_in(job, &self.current_database()?)?, "job")?;
         let table = self.table(&format!("SHOW SCHEDULE HISTORY {name}")).await?;
-        decode::runs(&table, name)
+        decode::runs(&table, job)
     }
 
     async fn job_log(&self, _run: &str) -> Result<Vec<LogLine>, StudioError> {
@@ -135,13 +143,13 @@ impl JobData for NodeDbConnectionService {
         revision: u64,
         form: &JobForm,
     ) -> Result<ScheduledJob, StudioError> {
+        let name = ident(listed_in(id, &self.current_database()?)?, "job")?;
         self.may_change_jobs().await?;
-        let name = ident(id, "job")?;
         let current = self
             .listed_jobs()
             .await?
             .into_iter()
-            .find(|j| j.id == name)
+            .find(|j| j.id == id)
             .ok_or_else(|| StudioError::UnknownObject {
                 kind: "scheduled job",
                 id: id.to_string(),
@@ -179,8 +187,8 @@ impl JobData for NodeDbConnectionService {
     }
 
     async fn set_job_enabled(&self, id: &str, enabled: bool) -> Result<ScheduledJob, StudioError> {
+        let name = ident(listed_in(id, &self.current_database()?)?, "job")?;
         self.may_change_jobs().await?;
-        let name = ident(id, "job")?;
         let what = if enabled { "enabling" } else { "disabling" };
         self.write_job(
             &write::set_enabled(name, enabled)?,
@@ -235,6 +243,11 @@ mod tests {
             svc.scheduled_jobs().await,
             Err(StudioError::NotConnected)
         ));
+    }
+
+    /// The id of `name` listed on the default database.
+    fn id(name: &str) -> String {
+        format!("default/{name}")
     }
 
     async fn run(svc: &NodeDbConnectionService, sql: &str) -> Result<(), StudioError> {
@@ -401,7 +414,10 @@ mod tests {
         assert_eq!(listed(&svc, name).await.expect("listed").cron, "0 0 31 2 *");
 
         // The user's own Disable leaves an open edit saveable.
-        let off = svc.set_job_enabled(name, false).await.expect("disables");
+        let off = svc
+            .set_job_enabled(&id(name), false)
+            .await
+            .expect("disables");
         assert!(!off.enabled);
         let mut after = JobForm::of(&saved);
         after.cron = "0 0 30 2 *".into();
@@ -412,13 +428,14 @@ mod tests {
         assert_eq!(resaved.cron, "0 0 30 2 *");
         assert!(!listed(&svc, name).await.expect("listed").enabled);
         assert!(
-            svc.set_job_enabled(name, true)
+            svc.set_job_enabled(&id(name), true)
                 .await
                 .expect("enables")
                 .enabled
         );
         assert!(matches!(
-            svc.set_job_enabled("studio_probe_j_nosuch", true).await,
+            svc.set_job_enabled(&id("studio_probe_j_nosuch"), true)
+                .await,
             Err(StudioError::NotFound(_))
         ));
         run(&svc, &format!("DROP SCHEDULE {name}"))
@@ -441,7 +458,7 @@ mod tests {
         .await;
         let (ro, _) = live_as("studio_probe_j_ro", "jro12345").await;
         assert!(matches!(
-            ro.set_job_enabled(name, true).await,
+            ro.set_job_enabled(&id(name), true).await,
             Err(StudioError::Refused { .. })
         ));
         assert!(
@@ -453,7 +470,7 @@ mod tests {
             .begin_transaction(TxAccess::ReadWrite)
             .await
             .expect("begins");
-        let inside = admin.set_job_enabled(name, true).await;
+        let inside = admin.set_job_enabled(&id(name), true).await;
         admin.rollback_transaction().await.expect("rolls back");
         assert!(
             matches!(inside, Err(StudioError::TransactionOpen)),
@@ -497,6 +514,49 @@ mod tests {
         assert!(!enabled, "nothing ran outside the transaction");
     }
 
+    /// Schedules and views are per database. A list read on one database
+    /// must not act on a same-named object of the database the connection
+    /// switched to.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_an_action_on_another_databases_list_is_refused() {
+        use crate::services::connection_service::ConnectionService;
+        use crate::services::matview_data::MatViewData;
+        let svc = live().await;
+        let name = "studio_probe_j_twin";
+        let _ = run(&svc, "CREATE DATABASE studio_probe_j_db2").await;
+        seed_disabled(&svc, name).await;
+        let job = listed(&svc, name).await.expect("listed in default");
+        let view = svc
+            .materialized_views()
+            .await
+            .expect("views")
+            .into_iter()
+            .next()
+            .expect("a view in default");
+        svc.select_database("studio_probe_j_db2")
+            .await
+            .expect("switches");
+        seed_disabled(&svc, name).await;
+        let acted = svc.set_job_enabled(&job.id, true).await;
+        let refreshed = svc.refresh_view(&view.id).await;
+        let twin = listed(&svc, name).await.expect("listed in db2");
+        if twin.enabled {
+            run(&svc, &format!("ALTER SCHEDULE {name} DISABLE"))
+                .await
+                .expect("disables");
+        }
+        svc.select_database("default").await.expect("switches back");
+        for outcome in [acted.map(drop), refreshed.map(drop)] {
+            assert!(
+                matches!(&outcome, Err(StudioError::Refused { reason })
+                    if reason.contains("default") && reason.contains("studio_probe_j_db2")),
+                "{outcome:?}"
+            );
+        }
+        assert!(!twin.enabled, "the other database's job is unchanged");
+    }
+
     /// Runs come back newest first, finished only, with their errors. A
     /// schedule with no run yet is enabled until it has one, then disabled.
     #[tokio::test]
@@ -522,14 +582,14 @@ mod tests {
                 &format!("CREATE SCHEDULE {name} CRON '* * * * *' AS BEGIN {body}; END"),
             )
             .await;
-            let mut runs = svc.job_runs(name).await.expect("history");
+            let mut runs = svc.job_runs(&id(name)).await.expect("history");
             if runs.is_empty() {
                 run(&svc, &format!("ALTER SCHEDULE {name} ENABLE"))
                     .await
                     .expect("enables");
                 for _ in 0..16 {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    runs = svc.job_runs(name).await.expect("history");
+                    runs = svc.job_runs(&id(name)).await.expect("history");
                     if !runs.is_empty() {
                         break;
                     }
@@ -541,7 +601,7 @@ mod tests {
             let first = runs.first().expect("a finished run within 80 s");
             assert_eq!(first.state, want, "{first:?}");
             assert!(first.duration_ms.is_some());
-            assert!(first.id.starts_with(&format!("{name}@")));
+            assert!(first.id.starts_with(&format!("default/{name}@")));
             if want == RunState::Failed {
                 assert!(first.message.contains("not found"), "{}", first.message);
             }
@@ -553,7 +613,7 @@ mod tests {
             assert!(runs.windows(2).all(|w| w[0].started >= w[1].started));
         }
         assert!(matches!(
-            svc.job_runs("studio_probe_j_nosuch").await,
+            svc.job_runs(&id("studio_probe_j_nosuch")).await,
             Err(StudioError::NotFound(_))
         ));
     }

@@ -12,6 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use crate::models::jobs::{JobRun, OverlapPolicy, RunState, ScheduledJob};
 use crate::services::decode::{Row, Table, decode_rows};
 use crate::services::error::StudioError;
+use crate::services::nodedb::jobs::write::listed_id;
 
 /// A `true` or `false` cell. The server writes `bool::to_string()` and
 /// nothing else, so any other text is an error.
@@ -38,9 +39,9 @@ fn fingerprint(fields: &[&str]) -> u64 {
     h.finish()
 }
 
-/// The jobs `SHOW SCHEDULES` lists, sorted by name: the server lists them
-/// in no fixed order.
-pub(super) fn jobs(table: &Table) -> Result<Vec<ScheduledJob>, StudioError> {
+/// The jobs `SHOW SCHEDULES` lists on `database`, sorted by name: the
+/// server lists them in no fixed order. A job's id names its database.
+pub(super) fn jobs(table: &Table, database: &str) -> Result<Vec<ScheduledJob>, StudioError> {
     let cols = [
         "name",
         "cron",
@@ -67,7 +68,7 @@ pub(super) fn jobs(table: &Table) -> Result<Vec<ScheduledJob>, StudioError> {
             owner,
         ]);
         Ok(ScheduledJob {
-            id: name.to_string(),
+            id: listed_id(database, name),
             name: name.to_string(),
             enabled,
             cron: cron.to_string(),
@@ -220,11 +221,11 @@ mod tests {
                 "nodedb",
             ],
         ]);
-        let jobs = jobs(&t).expect("decodes");
+        let jobs = jobs(&t, "default").expect("decodes");
         let names: Vec<_> = jobs.iter().map(|j| j.name.as_str()).collect();
         assert_eq!(names, ["alpha", "zeta"], "sorted, not in server order");
         let z = &jobs[1];
-        assert_eq!((z.id.as_str(), z.enabled), ("zeta", true));
+        assert_eq!((z.id.as_str(), z.enabled), ("default/zeta", true));
         assert_eq!(z.overlap, OverlapPolicy::Skip);
         assert_eq!(jobs[0].overlap, OverlapPolicy::Allow);
         assert_eq!(
@@ -244,7 +245,7 @@ mod tests {
             let t = listed(&[&[
                 "j", cron, "NORMAL", target, "true", "SKIP", enabled, last, next, "nodedb",
             ]]);
-            jobs(&t).expect("decodes")[0].revision
+            jobs(&t, "default").expect("decodes")[0].revision
         };
         let base = row("0 3 * * *", "log", "true", "never", "2026-11-22T03:00:00Z");
         assert_eq!(
@@ -294,7 +295,7 @@ mod tests {
                 "-",
                 "u",
             ]]);
-            assert_eq!(jobs(&t).expect("decodes")[0].overlap, policy);
+            assert_eq!(jobs(&t, "default").expect("decodes")[0].overlap, policy);
         }
         for bad in ["t", "TRUE", "", "yes"] {
             let t = listed(&[&[
@@ -310,7 +311,7 @@ mod tests {
                 "u",
             ]]);
             assert!(
-                matches!(jobs(&t), Err(StudioError::MalformedRows { .. })),
+                matches!(jobs(&t, "default"), Err(StudioError::MalformedRows { .. })),
                 "{bad}"
             );
         }
@@ -320,7 +321,7 @@ mod tests {
     fn a_setting_fallback_is_an_error_not_an_empty_list() {
         let t = table(&["setting"], &[&[""]]);
         assert!(matches!(
-            jobs(&t),
+            jobs(&t, "default"),
             Err(StudioError::UnexpectedColumns { .. })
         ));
         assert!(matches!(

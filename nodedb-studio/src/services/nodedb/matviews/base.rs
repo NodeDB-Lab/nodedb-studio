@@ -22,7 +22,7 @@ use crate::models::matviews::{
 use crate::services::error::StudioError;
 use crate::services::matview_data::MatViewData;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::jobs::write::unanswered;
+use crate::services::nodedb::jobs::write::{listed_in, unanswered};
 use crate::services::nodedb::matviews::decode;
 use crate::services::nodedb::sql::ident;
 
@@ -44,11 +44,7 @@ fn int(n: usize) -> Value {
 
 impl NodeDbConnectionService {
     async fn listed_views(&self) -> Result<Vec<MaterializedView>, StudioError> {
-        let database = {
-            let session = self.session.borrow();
-            let s = session.as_ref().ok_or(StudioError::NotConnected)?;
-            s.database.clone()
-        };
+        let database = self.current_database()?;
         decode::views(&self.table("SHOW MATERIALIZED VIEWS").await?, &database)
     }
 
@@ -82,7 +78,7 @@ impl MatViewData for NodeDbConnectionService {
         page: usize,
         page_size: usize,
     ) -> Result<ViewRows, StudioError> {
-        let name = ident(view, "view")?;
+        let name = ident(listed_in(view, &self.current_database()?)?, "view")?;
         if !self.listed_view(name).await?.rows_reported {
             return Err(unavailable("has no way to read a streaming view's rows"));
         }
@@ -104,7 +100,7 @@ impl MatViewData for NodeDbConnectionService {
 
     async fn refresh_view(&self, view: &str) -> Result<RefreshRun, StudioError> {
         self.outside_tx()?;
-        let name = ident(view, "view")?;
+        let name = ident(listed_in(view, &self.current_database()?)?, "view")?;
         if self.listed_view(name).await?.policy == RefreshPolicy::Streaming {
             return Err(unavailable(
                 "has no REFRESH for a streaming view: the server keeps it current",
@@ -224,13 +220,13 @@ mod tests {
         assert!(!smv.rows_reported);
 
         let run = svc
-            .refresh_view("studio_probe_j_mv")
+            .refresh_view("default/studio_probe_j_mv")
             .await
             .expect("refreshes");
         assert_eq!(run.detail, "The view holds 3 rows");
         assert_eq!(run.started_by, Trigger::Manual);
         let first = svc
-            .view_rows("studio_probe_j_mv", 0, 2)
+            .view_rows("default/studio_probe_j_mv", 0, 2)
             .await
             .expect("reads");
         assert_eq!(first.total, 3);
@@ -243,26 +239,26 @@ mod tests {
             .collect();
         assert_eq!(cols, [("id", false), ("n", true)]);
         let last = svc
-            .view_rows("studio_probe_j_mv", 1, 2)
+            .view_rows("default/studio_probe_j_mv", 1, 2)
             .await
             .expect("reads");
         assert_eq!(last.rows.len(), 1);
         assert_eq!(last.rows[0].1, ["a3", "3"]);
 
         assert!(matches!(
-            svc.view_rows("studio_probe_j_smv", 0, 10).await,
+            svc.view_rows("default/studio_probe_j_smv", 0, 10).await,
             Err(StudioError::Unsupported { .. })
         ));
         assert!(matches!(
-            svc.refresh_view("studio_probe_j_smv").await,
+            svc.refresh_view("default/studio_probe_j_smv").await,
             Err(StudioError::Unsupported { .. })
         ));
         assert!(matches!(
-            svc.refresh_view("studio_probe_j_nosuch").await,
+            svc.refresh_view("default/studio_probe_j_nosuch").await,
             Err(StudioError::UnknownObject { .. })
         ));
         assert!(matches!(
-            svc.view_rows("studio_probe_j_nosuch", 0, 10).await,
+            svc.view_rows("default/studio_probe_j_nosuch", 0, 10).await,
             Err(StudioError::UnknownObject { .. })
         ));
     }
@@ -285,7 +281,7 @@ mod tests {
         )
         .await;
         let (ro, _) = live_as("studio_probe_j_ro", "jro12345").await;
-        let refused = ro.refresh_view("studio_probe_j_mv").await;
+        let refused = ro.refresh_view("default/studio_probe_j_mv").await;
         assert!(
             matches!(
                 refused,
@@ -294,7 +290,7 @@ mod tests {
             "undetermined or denied, never sent: {refused:?}"
         );
         let (rw, _) = live_as("studio_probe_j_rw", "jrw12345").await;
-        rw.refresh_view("studio_probe_j_mv")
+        rw.refresh_view("default/studio_probe_j_mv")
             .await
             .expect("a writer refreshes");
 
@@ -302,7 +298,7 @@ mod tests {
             .begin_transaction(TxAccess::ReadWrite)
             .await
             .expect("begins");
-        let inside = admin.refresh_view("studio_probe_j_mv").await;
+        let inside = admin.refresh_view("default/studio_probe_j_mv").await;
         admin.rollback_transaction().await.expect("rolls back");
         assert!(
             matches!(inside, Err(StudioError::TransactionOpen)),

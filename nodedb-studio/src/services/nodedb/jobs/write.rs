@@ -110,6 +110,34 @@ pub(super) fn settle(
     }
 }
 
+/// The id of an object listed in `database`. Schedules and materialized
+/// views are per database, so an id names both.
+pub(in crate::services::nodedb) fn listed_id(database: &str, name: &str) -> String {
+    format!("{database}/{name}")
+}
+
+/// The name in `id` when `id` was listed in `current`, the session's
+/// database now. A list read on another database must not act on a
+/// same-named object of this one.
+pub(in crate::services::nodedb) fn listed_in<'a>(
+    id: &'a str,
+    current: &str,
+) -> Result<&'a str, StudioError> {
+    match id.rsplit_once('/') {
+        Some((database, name)) if database == current => Ok(name),
+        Some((database, _)) => Err(StudioError::Refused {
+            reason: format!(
+                "This list is from database {database}, the connection is now on {current}: refresh the list."
+            ),
+        }),
+        None => Err(StudioError::Refused {
+            reason: format!(
+                "Studio cannot tell which database `{id}` was listed in: refresh the list."
+            ),
+        }),
+    }
+}
+
 /// A job named `name` exists already.
 pub(super) fn name_taken(name: &str) -> StudioError {
     StudioError::Refused {
@@ -199,6 +227,26 @@ mod tests {
         );
         assert!(set_enabled("a; DROP SCHEDULE b", true).is_err());
         assert!(set_cron("a b", "* * * * *").is_err());
+    }
+
+    #[test]
+    fn an_id_acts_only_in_the_database_it_was_listed_in() {
+        assert_eq!(listed_id("default", "nightly"), "default/nightly");
+        assert_eq!(
+            listed_in("default/nightly", "default").ok(),
+            Some("nightly")
+        );
+        let other = listed_in("default/nightly", "sales").expect_err("another database");
+        assert!(matches!(other, StudioError::Refused { .. }));
+        let text = other.to_string();
+        assert!(
+            text.contains("from database default") && text.contains("now on sales"),
+            "{text}"
+        );
+        assert!(matches!(
+            listed_in("nightly", "default"),
+            Err(StudioError::Refused { .. })
+        ));
     }
 
     /// NodeDB keeps no revision: the refusal names what Studio compared,

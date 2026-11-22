@@ -13,6 +13,7 @@ use crate::models::matviews::{MaterializedView, RefreshPolicy, ViewColumn, ViewR
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::explorer::sql::id_text;
+use crate::services::nodedb::jobs::write::listed_id;
 use crate::services::nodedb::workbench::render_cell;
 
 /// The policy a `refresh_mode` cell names. The server stores any `WITH
@@ -28,14 +29,14 @@ pub(super) fn policy(mode: &str) -> RefreshPolicy {
 }
 
 /// The views of `database`, sorted by name: the server lists them in no
-/// fixed order.
+/// fixed order. A view's id names its database.
 pub(super) fn views(table: &Table, database: &str) -> Result<Vec<MaterializedView>, StudioError> {
     let mut views = decode_rows(table, &["name", "refresh_mode", "query"], |r| {
         let name = r.field("name")?.to_string();
         let policy = policy(r.field("refresh_mode")?);
         let streaming = policy == RefreshPolicy::Streaming;
         Ok(MaterializedView {
-            id: name.clone(),
+            id: listed_id(database, &name),
             name,
             database: database.to_string(),
             // A streaming view's query is NULL.
