@@ -330,6 +330,11 @@ impl NewTopic {
             .filter(|n| (1..=256).contains(n))
     }
 
+    /// The retention in seconds, as the server stores it.
+    pub fn retention_secs(&self) -> Option<u64> {
+        self.retention_value().map(|d| u64::from(d) * 86_400)
+    }
+
     pub fn retention_value(&self) -> Option<u32> {
         self.retention_days
             .trim()
@@ -560,6 +565,9 @@ mod tests {
         assert_eq!(t(7200).retention_label(), "2 hours");
         assert_eq!(t(90).retention_label(), "90 seconds");
         assert_eq!(t(0).retention_label(), "0 seconds");
+        let mut form = NewTopic::blank();
+        form.retention_days = "3".into();
+        assert_eq!(form.retention_secs(), Some(259_200));
     }
 
     #[test]

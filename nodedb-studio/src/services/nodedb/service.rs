@@ -18,6 +18,7 @@ use nodedb_types::protocol::AuthMethod as WireAuth;
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
+use crate::services::nodedb::feeds::tail::Tail;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
@@ -98,6 +99,9 @@ pub(super) struct Session {
     pub reset: HashSet<String>,
     /// The open transaction, on its database's statement connection.
     pub tx: Option<Tx>,
+    /// Studio's open tails on change feeds, by `FeedSession::id`. A
+    /// connect replaces the session and so forgets them.
+    pub tails: HashMap<u64, Tail>,
 }
 
 impl Session {
@@ -115,6 +119,7 @@ impl Session {
             conns: HashMap::new(),
             reset: HashSet::new(),
             tx: None,
+            tails: HashMap::new(),
         }
     }
 
@@ -612,7 +617,7 @@ mod tests {
         ));
         assert!(matches!(
             svc.close_feed_session(&session).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.change_feeds().await,
