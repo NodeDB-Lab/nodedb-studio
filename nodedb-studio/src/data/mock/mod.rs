@@ -47,7 +47,7 @@ pub use spatial::{
 };
 pub use sync::SyncStore;
 pub use timeseries::{
-    BackfillError, DashError, ExploreError, LifecycleError, TimeseriesStore, backfill_preview,
+    BackfillError, ExploreError, LifecycleError, TimeseriesStore, backfill_preview,
     explore, time_sources,
 };
 pub use transfer::transfer_jobs;

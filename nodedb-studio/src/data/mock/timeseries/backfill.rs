@@ -65,7 +65,10 @@ fn run(
 pub fn preview(spec: &BackfillSpec, lifecycle: &Lifecycle, now: i64) -> BackfillPreview {
     let range = spec.expanded();
     let size = spec.bucket.seconds();
-    let raw_floor = lifecycle.raw_keep.cutoff(now).div_euclid(size) * size;
+    let raw_floor = lifecycle
+        .raw_keep
+        .cutoff(now)
+        .map_or(i64::MIN, |c| c.div_euclid(size) * size);
     let june_first = epoch(2026, 6, 1, 0, 0, 0);
     let buckets: Vec<BucketDelta> = range
         .bucket_starts(spec.bucket)
@@ -326,7 +329,13 @@ mod tests {
         s.range = TimeSpan::new(epoch(2026, 6, 12, 0, 0, 0), epoch(2026, 6, 13, 0, 0, 0));
         let p = preview(&s, &lifecycle(), NOW);
         assert_eq!(p.buckets.len(), 24);
-        assert_eq!(p.dependents, ["sales_daily"]);
+        assert!(p.dependents.is_empty(), "both rollups read the collection");
+        // A rollup cut from another lists it as a dependent.
+        let mut l = lifecycle();
+        if let Some(daily) = l.rollups.iter_mut().find(|r| r.name == "sales_daily") {
+            daily.input = "sales_hourly".into();
+        }
+        assert_eq!(preview(&s, &l, NOW).dependents, ["sales_daily"]);
     }
 
     #[test]

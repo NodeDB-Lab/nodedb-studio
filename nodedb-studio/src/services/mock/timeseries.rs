@@ -5,9 +5,7 @@ use async_trait::async_trait;
 use nodedb_client::NodeDbError;
 use nodedb_types::Value;
 
-use crate::data::mock::{
-    self, BackfillError, DashError, ExploreError, LifecycleError, backfill_preview,
-};
+use crate::data::mock::{self, BackfillError, ExploreError, LifecycleError, backfill_preview};
 use crate::models::timeseries::backfill::{BackfillPreview, BackfillRun, BackfillSpec};
 use crate::models::timeseries::dashboard::{Dashboard, DashboardSummary};
 use crate::models::timeseries::lifecycle::{
@@ -18,30 +16,6 @@ use crate::services::error::StudioError;
 use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{MockBehavior, apply_one_result, apply_result, apply_write};
 use crate::services::timeseries_data::TimeseriesData;
-
-fn dash_error(e: DashError) -> StudioError {
-    match e {
-        DashError::Unknown(id) => StudioError::UnknownObject {
-            kind: "dashboard",
-            id,
-        },
-        DashError::Stale {
-            name,
-            expected,
-            stored,
-        } => StudioError::StaleRevision {
-            object: format!("dashboard {name}"),
-            expected,
-            stored,
-        },
-        DashError::NameTaken(name) => StudioError::Rejected {
-            reason: format!("A dashboard named `{name}` already exists. Choose another name."),
-        },
-        DashError::Invalid(reason) => StudioError::Rejected {
-            reason: reason.to_string(),
-        },
-    }
-}
 
 fn explore_error(e: ExploreError) -> StudioError {
     match e {
@@ -148,8 +122,7 @@ impl TimeseriesData for MockConnectionService {
             .timeseries
             .borrow()
             .dashboards
-            .get(id)
-            .map_err(dash_error);
+            .get(id);
         apply_one_result(self.behavior, read).await
     }
 
@@ -159,7 +132,6 @@ impl TimeseriesData for MockConnectionService {
                 .borrow_mut()
                 .dashboards
                 .save(doc)
-                .map_err(dash_error)
         })
         .await
     }
@@ -174,7 +146,6 @@ impl TimeseriesData for MockConnectionService {
                 .borrow_mut()
                 .dashboards
                 .save_as(name, doc)
-                .map_err(dash_error)
         })
         .await
     }
@@ -190,7 +161,6 @@ impl TimeseriesData for MockConnectionService {
                 .borrow_mut()
                 .dashboards
                 .rename(id, revision, name)
-                .map_err(dash_error)
         })
         .await
     }
@@ -201,7 +171,6 @@ impl TimeseriesData for MockConnectionService {
                 .borrow_mut()
                 .dashboards
                 .duplicate(id)
-                .map_err(dash_error)
         })
         .await
     }
@@ -212,7 +181,6 @@ impl TimeseriesData for MockConnectionService {
                 .borrow_mut()
                 .dashboards
                 .delete(id)
-                .map_err(dash_error)
         })
         .await
     }
@@ -287,7 +255,7 @@ impl TimeseriesData for MockConnectionService {
                 .queue_refresh(rollup, operation.clone(), mock::observed_at())
                 .map_err(|e| lifecycle_error(collection, e))?;
             Ok(Receipt {
-                operation,
+                operation: Some(operation),
                 applied: 1,
                 revision: t.lifecycle.lifecycle.revision,
             })

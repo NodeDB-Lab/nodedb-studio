@@ -1,13 +1,16 @@
 //! The rollup being defined: its draft, and the checks that decide whether it
 //! can become a definition.
+//!
+//! NodeDB 0.6.2 accepts a rollup over a column that does not exist, a text
+//! column, or a zero bucket, and stores NULLs. So every column is checked
+//! here against the collection's described fields, before anything is sent.
 
-use crate::models::timeseries::lifecycle::{Lifecycle, Retention};
-use crate::models::timeseries::rollup::{
-    RefreshPolicy, RollupDef, RollupFn, RollupOutput, source_output,
-};
-use crate::models::timeseries::{Bucket, is_identifier};
+use crate::models::timeseries::lifecycle::Lifecycle;
+use crate::models::timeseries::rollup::{REFRESH_EVERY, RefreshPolicy, RollupFn, RollupOutput};
+use crate::models::timeseries::{Bucket, ddl, is_identifier};
 
-/// A rollup the user is defining.
+/// A rollup the user is defining. It reads the raw collection: NodeDB 0.6.2
+/// builds no rollup from another rollup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollupDraft {
     pub name: String,
@@ -16,8 +19,7 @@ pub struct RollupDraft {
     pub outputs: Vec<RollupOutput>,
     pub group_by: Vec<String>,
     pub refresh: RefreshPolicy,
-    pub keep: Retention,
-    /// The user accepts a coarser grouping than the input has.
+    /// The user accepts a coarser grouping than the collection has.
     pub allow_lossy: bool,
 }
 
@@ -28,7 +30,7 @@ pub enum DraftField {
     Bucket,
     Outputs,
     Group,
-    Keep,
+    Refresh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +47,7 @@ fn bad(field: DraftField, message: impl Into<String>) -> DraftIssue {
 }
 
 impl RollupDraft {
-    /// A draft over the collection with the usual outputs, ready to edit.
+    /// A draft over the collection, ready to edit.
     pub fn blank(l: &Lifecycle) -> Self {
         Self {
             name: String::new(),
@@ -54,21 +56,20 @@ impl RollupDraft {
             outputs: Vec::new(),
             group_by: l.group_fields.clone(),
             refresh: RefreshPolicy::Interval("1m".to_string()),
-            keep: Retention::Days(365),
             allow_lossy: false,
         }
     }
 
-    pub fn def(&self) -> RollupDef {
-        RollupDef {
-            name: self.name.trim().to_string(),
-            input: self.input.clone(),
-            bucket: self.bucket,
-            outputs: self.outputs.clone(),
-            group_by: self.group_by.clone(),
-            refresh: self.refresh.clone(),
-            keep: self.keep,
-        }
+    /// The `CREATE CONTINUOUS AGGREGATE` statement.
+    pub fn sql(&self) -> String {
+        ddl::create_rollup(
+            self.name.trim(),
+            &self.input,
+            self.bucket.label(),
+            &self.outputs,
+            &self.group_by,
+            &self.refresh,
+        )
     }
 
     /// What stops this draft from becoming a definition.
@@ -86,24 +87,12 @@ impl RollupDraft {
                 format!("`{name}` already exists in this database."),
             ));
         }
-        let input_def = l.rollup(&self.input);
-        let input_bucket = input_def.map(|d| d.bucket);
-        if !l.inputs().contains(&self.input) {
+        if self.input != l.collection {
             out.push(bad(
                 DraftField::Input,
-                format!("`{}` is not an input of {}.", self.input, l.collection),
-            ));
-        }
-        if let Some(b) = input_bucket
-            && (self.bucket.seconds() <= b.seconds() || self.bucket.seconds() % b.seconds() != 0)
-        {
-            out.push(bad(
-                DraftField::Bucket,
                 format!(
-                    "{} must be a whole multiple of {}'s bucket of {}.",
-                    self.bucket.label(),
-                    self.input,
-                    b.label()
+                    "A rollup reads {} itself. NodeDB builds no rollup from another rollup.",
+                    l.collection
                 ),
             ));
         }
@@ -111,28 +100,32 @@ impl RollupDraft {
             out.push(bad(DraftField::Outputs, "Store at least one output."));
         }
         for o in &self.outputs {
-            if let Some(d) = input_def
-                && source_output(d, o).is_none()
-            {
-                out.push(bad(
+            match (&o.column, o.func) {
+                (None, RollupFn::Count) => {}
+                (None, f) => out.push(bad(
                     DraftField::Outputs,
-                    format!(
-                        "{} does not store {}. A rollup merges what its input stored.",
-                        d.name,
-                        o.logical()
-                    ),
-                ));
-            }
-            if o.func != RollupFn::Count && o.column.is_none() {
-                out.push(bad(
+                    format!("{} needs a column.", f.label()),
+                )),
+                // A stored count(col) counts NULL rows too on NodeDB 0.6.2.
+                (Some(c), RollupFn::Count) => out.push(bad(
                     DraftField::Outputs,
-                    format!("{} needs a column.", o.func.label()),
-                ));
+                    format!("COUNT({c}) would count rows where {c} is NULL. Store COUNT(*)."),
+                )),
+                (Some(c), _) if !l.numeric_fields.contains(c) => out.push(bad(
+                    DraftField::Outputs,
+                    format!("`{c}` is not a numeric column of {}.", l.collection),
+                )),
+                (Some(_), _) => {}
             }
             if !is_identifier(&o.alias) {
                 out.push(bad(
                     DraftField::Outputs,
                     format!("`{}` is not a valid output name.", o.alias),
+                ));
+            } else if o.alias == "bucket" || self.group_by.contains(&o.alias) {
+                out.push(bad(
+                    DraftField::Outputs,
+                    format!("`{}` is already a column of the rollup.", o.alias),
                 ));
             }
         }
@@ -141,33 +134,33 @@ impl RollupDraft {
         if aliases.windows(2).any(|w| w[0] == w[1]) {
             out.push(bad(DraftField::Outputs, "Two outputs share a name."));
         }
-        let available: Vec<String> = match input_def {
-            Some(d) => d.group_by.clone(),
-            None => l.group_fields.clone(),
-        };
-        if let Some(g) = self.group_by.iter().find(|g| !available.contains(g)) {
+        if let Some(g) = self.group_by.iter().find(|g| !l.group_fields.contains(g)) {
             out.push(bad(
                 DraftField::Group,
-                format!("`{g}` is not a dimension of {}.", self.input),
+                format!("`{g}` is not a text column of {}.", l.collection),
             ));
         }
-        let dropped: Vec<&String> = available
+        let dropped: Vec<&str> = l
+            .group_fields
             .iter()
             .filter(|a| !self.group_by.contains(a))
+            .map(String::as_str)
             .collect();
         if !dropped.is_empty() && !self.allow_lossy {
             out.push(bad(
                 DraftField::Group,
                 format!(
-                    "Dropping {} merges series that differ in it, and the merge cannot be undone. Allow dropping dimensions to continue.",
-                    dropped.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")
+                    "Dropping {} merges series that differ in it. Allow dropping dimensions to continue.",
+                    dropped.join(", ")
                 ),
             ));
         }
-        if !self.keep.valid() {
+        if let RefreshPolicy::Interval(i) = &self.refresh
+            && !REFRESH_EVERY.contains(&i.as_str())
+        {
             out.push(bad(
-                DraftField::Keep,
-                "Retention must be at least 1 and at most 100 years.",
+                DraftField::Refresh,
+                format!("Refresh every {}.", REFRESH_EVERY.join(", ")),
             ));
         }
         out
@@ -177,7 +170,7 @@ impl RollupDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::timeseries::lifecycle::{BeyondHorizon, LatePolicy, LateWrites};
+    use crate::models::timeseries::lifecycle::tests::lifecycle;
 
     fn out(func: RollupFn, column: Option<&str>, alias: &str) -> RollupOutput {
         RollupOutput {
@@ -187,58 +180,27 @@ mod tests {
         }
     }
 
-    fn hourly() -> RollupDef {
-        RollupDef {
-            name: "sales_hourly".into(),
-            input: "sales".into(),
-            bucket: Bucket::Hour1,
-            outputs: vec![
-                out(RollupFn::Sum, Some("revenue"), "revenue"),
-                out(RollupFn::Count, None, "sale_count"),
-            ],
-            group_by: vec!["store_id".into(), "currency".into()],
-            refresh: RefreshPolicy::Interval("1m".into()),
-            keep: Retention::Days(365),
-        }
-    }
-
-    fn lifecycle() -> Lifecycle {
-        Lifecycle {
-            collection: "sales".into(),
-            time_field: "sold_at".into(),
-            partition: "1d".into(),
-            raw_keep: Retention::Days(90),
-            archive: None,
-            rollups: vec![hourly()],
-            late: LatePolicy {
-                horizon_days: 7,
-                within: LateWrites::RecomputeAffected,
-                beyond: BeyondHorizon::Reject,
-            },
-            numeric_fields: vec!["revenue".into(), "quantity".into()],
-            group_fields: vec!["store_id".into(), "product_id".into(), "currency".into()],
-            revision: 1,
-        }
-    }
-
     fn draft() -> RollupDraft {
         RollupDraft {
             name: "sales_daily".into(),
-            input: "sales_hourly".into(),
+            input: "sales".into(),
             bucket: Bucket::Day1,
             outputs: vec![
                 out(RollupFn::Sum, Some("revenue"), "revenue"),
                 out(RollupFn::Count, None, "sale_count"),
             ],
-            group_by: vec!["store_id".into(), "currency".into()],
+            group_by: vec!["store_id".into(), "product_id".into(), "currency".into()],
             refresh: RefreshPolicy::OnSeal,
-            keep: Retention::CalendarYears(3),
             allow_lossy: false,
         }
     }
 
+    fn fields(d: &RollupDraft) -> Vec<DraftField> {
+        d.issues(&lifecycle()).iter().map(|i| i.field).collect()
+    }
+
     #[test]
-    fn a_valid_chained_draft_has_no_issues() {
+    fn a_valid_draft_has_no_issues() {
         assert!(draft().issues(&lifecycle()).is_empty());
     }
 
@@ -246,64 +208,73 @@ mod tests {
     fn a_name_in_use_is_refused() {
         let mut d = draft();
         d.name = "sales_hourly".into();
-        assert!(
-            d.issues(&lifecycle())
-                .iter()
-                .any(|i| i.field == DraftField::Name)
-        );
+        assert_eq!(fields(&d), [DraftField::Name]);
         d.name = "sales".into();
-        assert!(
-            d.issues(&lifecycle())
-                .iter()
-                .any(|i| i.field == DraftField::Name)
-        );
+        assert_eq!(fields(&d), [DraftField::Name]);
     }
 
     #[test]
-    fn a_bucket_that_is_not_a_multiple_of_its_input_is_refused() {
+    fn a_rollup_of_a_rollup_is_refused() {
         let mut d = draft();
-        d.bucket = Bucket::Hour1;
-        assert!(
-            d.issues(&lifecycle())
-                .iter()
-                .any(|i| i.field == DraftField::Bucket)
-        );
+        d.input = "sales_hourly".into();
+        assert_eq!(fields(&d), [DraftField::Input]);
+    }
+
+    /// The server stores NULLs for a column it does not have.
+    #[test]
+    fn a_column_the_collection_lacks_or_does_not_sum_is_refused() {
+        for col in ["nosuch", "store_id"] {
+            let mut d = draft();
+            d.outputs.push(out(RollupFn::Sum, Some(col), "x"));
+            assert_eq!(fields(&d), [DraftField::Outputs], "{col}");
+        }
+        let mut d = draft();
+        d.group_by.push("nosuch".into());
+        assert!(fields(&d).contains(&DraftField::Group));
     }
 
     #[test]
-    fn an_output_the_input_never_stored_is_refused() {
+    fn a_stored_count_of_a_column_is_refused() {
         let mut d = draft();
-        d.outputs
-            .push(out(RollupFn::Min, Some("revenue"), "min_revenue"));
+        d.outputs.push(out(RollupFn::Count, Some("revenue"), "n"));
         let issues = d.issues(&lifecycle());
-        assert!(
-            issues
-                .iter()
-                .any(|i| i.field == DraftField::Outputs && i.message.contains("MIN(revenue)"))
-        );
+        assert!(issues[0].message.contains("Store COUNT(*)"), "{issues:?}");
+    }
+
+    #[test]
+    fn an_output_name_that_is_already_a_column_is_refused() {
+        for alias in ["bucket", "store_id"] {
+            let mut d = draft();
+            d.outputs[0].alias = alias.into();
+            assert_eq!(fields(&d), [DraftField::Outputs], "{alias}");
+        }
+        let mut d = draft();
+        d.outputs[1].alias = "revenue".into();
+        assert_eq!(fields(&d), [DraftField::Outputs]);
     }
 
     #[test]
     fn dropping_a_dimension_needs_consent() {
         let mut d = draft();
         d.group_by = vec!["currency".into()];
-        assert!(
-            d.issues(&lifecycle())
-                .iter()
-                .any(|i| i.field == DraftField::Group)
-        );
+        assert_eq!(fields(&d), [DraftField::Group]);
         d.allow_lossy = true;
         assert!(d.issues(&lifecycle()).is_empty());
     }
 
     #[test]
-    fn a_dimension_the_input_lacks_is_refused() {
+    fn only_the_offered_refresh_intervals_pass() {
         let mut d = draft();
-        d.group_by.push("product_id".into());
-        assert!(
-            d.issues(&lifecycle())
-                .iter()
-                .any(|i| i.field == DraftField::Group)
-        );
+        d.refresh = RefreshPolicy::Interval("5m".into());
+        assert!(d.issues(&lifecycle()).is_empty());
+        d.refresh = RefreshPolicy::Interval("0s'); DROP".into());
+        assert_eq!(fields(&d), [DraftField::Refresh]);
+    }
+
+    #[test]
+    fn the_statement_names_no_retention() {
+        let sql = draft().sql();
+        assert!(sql.starts_with("CREATE CONTINUOUS AGGREGATE sales_daily\nON sales\nBUCKET '1d'"));
+        assert!(!sql.contains("retention"), "{sql}");
     }
 }

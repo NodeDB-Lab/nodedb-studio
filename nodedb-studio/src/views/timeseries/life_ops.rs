@@ -16,21 +16,9 @@ pub fn default_alias(func: RollupFn, column: Option<&str>) -> String {
     }
 }
 
-/// The outputs a rollup over `input` can store. Over the collection: any
-/// aggregate of a numeric column, and a row count. Over a rollup: only what
-/// that rollup stored, because a rollup merges stored state.
-pub fn candidate_outputs(l: &Lifecycle, input: &str) -> Vec<RollupOutput> {
-    if let Some(r) = l.rollup(input) {
-        return r
-            .outputs
-            .iter()
-            .map(|o| RollupOutput {
-                func: o.func,
-                column: o.column.clone(),
-                alias: o.alias.clone(),
-            })
-            .collect();
-    }
+/// The outputs a rollup of the collection can store: a row count, and a
+/// sum, minimum, and maximum of each numeric column.
+pub fn candidate_outputs(l: &Lifecycle) -> Vec<RollupOutput> {
     let mut out = vec![RollupOutput {
         func: RollupFn::Count,
         column: None,
@@ -48,14 +36,6 @@ pub fn candidate_outputs(l: &Lifecycle, input: &str) -> Vec<RollupOutput> {
         }
     }
     out
-}
-
-/// The dimensions a rollup over `input` can keep.
-pub fn candidate_dimensions(l: &Lifecycle, input: &str) -> Vec<String> {
-    match l.rollup(input) {
-        Some(r) => r.group_by.clone(),
-        None => l.group_fields.clone(),
-    }
 }
 
 /// Tick or untick an output.
@@ -82,40 +62,20 @@ pub fn toggle_dimension(d: &mut RollupDraft, dim: &str) {
     }
 }
 
-/// Point the draft at another input. What it ticked belonged to the old
-/// input and may not exist on the new one, so outputs and dimensions reset
-/// to the new input's.
-pub fn set_input(d: &mut RollupDraft, l: &Lifecycle, input: &str) {
-    d.input = input.to_string();
-    d.outputs.clear();
-    d.group_by = candidate_dimensions(l, input);
-    d.allow_lossy = false;
-    if let Some(r) = l.rollup(input) {
-        // The next coarser bucket than the input's, so the draft starts valid.
-        if let Some(next) = crate::models::timeseries::Bucket::ALL
-            .into_iter()
-            .find(|b| b.seconds() > r.bucket.seconds() && b.seconds() % r.bucket.seconds() == 0)
-        {
-            d.bucket = next;
-        }
-    }
-}
-
-/// Queue a change for review. A retention or late-data change replaces the
-/// one already waiting: only the last wish counts. A rollup of the same
-/// name replaces its earlier draft.
+/// Queue a change for review. A change of the same kind and target
+/// replaces the one already waiting: only the last wish counts.
 pub fn queue(ui: &mut LifeUi, change: LifecycleChange) {
-    match &change {
-        LifecycleChange::Retention(_) => ui
-            .pending
-            .retain(|c| !matches!(c, LifecycleChange::Retention(_))),
-        LifecycleChange::LatePolicy(_) => ui
-            .pending
-            .retain(|c| !matches!(c, LifecycleChange::LatePolicy(_))),
-        LifecycleChange::CreateRollup(d) => ui.pending.retain(
-            |c| !matches!(c, LifecycleChange::CreateRollup(x) if x.name.trim() == d.name.trim()),
-        ),
-    }
+    let same = |c: &LifecycleChange| match (c, &change) {
+        (LifecycleChange::CreateRetention(_), LifecycleChange::CreateRetention(_))
+        | (LifecycleChange::LatePolicy(_), LifecycleChange::LatePolicy(_)) => true,
+        (LifecycleChange::DropRetention(a), LifecycleChange::DropRetention(b))
+        | (LifecycleChange::DropRollup(a), LifecycleChange::DropRollup(b)) => a == b,
+        (LifecycleChange::CreateRollup(a), LifecycleChange::CreateRollup(b)) => {
+            a.name.trim() == b.name.trim()
+        }
+        _ => false,
+    };
+    ui.pending.retain(|c| !same(c));
     ui.pending.push(change);
 }
 
@@ -136,10 +96,14 @@ mod tests {
     #[tokio::test]
     async fn the_collection_offers_every_aggregate_of_its_numbers_and_a_row_count() {
         let l = lifecycle().await;
-        let c = candidate_outputs(&l, "sales");
+        let c = candidate_outputs(&l);
         assert!(c.iter().any(|o| o.logical() == "COUNT(*)"));
         assert!(c.iter().any(|o| o.logical() == "SUM(revenue)"));
         assert!(c.iter().any(|o| o.logical() == "MAX(quantity)"));
+        assert!(
+            !c.iter().any(|o| o.func == RollupFn::Count && o.column.is_some()),
+            "a stored count of a column counts NULL rows"
+        );
         let mut aliases: Vec<&str> = c.iter().map(|o| o.alias.as_str()).collect();
         aliases.sort_unstable();
         aliases.dedup();
@@ -147,33 +111,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rollup_offers_only_what_it_stored() {
-        let l = lifecycle().await;
-        let c = candidate_outputs(&l, "sales_hourly");
-        let logical: Vec<String> = c.iter().map(|o| o.logical()).collect();
-        assert_eq!(logical, ["SUM(revenue)", "COUNT(*)"]);
-        assert_eq!(
-            candidate_dimensions(&l, "sales_hourly"),
-            ["store_id", "currency"]
-        );
-    }
-
-    #[tokio::test]
-    async fn changing_the_input_resets_what_was_ticked_and_picks_a_valid_bucket() {
+    async fn every_candidate_passes_the_draft_checks() {
         let l = lifecycle().await;
         let mut d = RollupDraft::blank(&l);
-        toggle_output(&mut d, &candidate_outputs(&l, "sales")[0]);
-        set_input(&mut d, &l, "sales_hourly");
-        assert!(d.outputs.is_empty());
-        assert_eq!(d.group_by, ["store_id", "currency"]);
-        assert!(d.bucket.seconds() > 3_600 && d.bucket.seconds() % 3_600 == 0);
+        d.name = "sales_all".into();
+        d.outputs = candidate_outputs(&l);
+        assert!(d.issues(&l).is_empty(), "{:?}", d.issues(&l));
     }
 
     #[tokio::test]
     async fn ticking_twice_unticks() {
         let l = lifecycle().await;
         let mut d = RollupDraft::blank(&l);
-        let o = candidate_outputs(&l, "sales")[1].clone();
+        let o = candidate_outputs(&l)[1].clone();
         toggle_output(&mut d, &o);
         assert_eq!(d.outputs.len(), 1);
         toggle_output(&mut d, &o);
@@ -189,19 +139,20 @@ mod tests {
     async fn a_later_change_of_the_same_kind_replaces_the_earlier_one() {
         let l = lifecycle().await;
         let mut ui = LifeUi::default();
-        let mut a = RetentionDraft::from(&l);
+        let mut a = RetentionDraft::new(&l);
         a.raw_keep = Retention::Days(30);
-        let mut b = RetentionDraft::from(&l);
+        let mut b = RetentionDraft::new(&l);
         b.raw_keep = Retention::Days(60);
-        queue(&mut ui, LifecycleChange::Retention(a));
-        queue(&mut ui, LifecycleChange::LatePolicy(l.late));
-        queue(&mut ui, LifecycleChange::Retention(b.clone()));
+        queue(&mut ui, LifecycleChange::CreateRetention(a));
+        queue(&mut ui, LifecycleChange::DropRetention("p".into()));
+        queue(&mut ui, LifecycleChange::CreateRetention(b.clone()));
+        queue(&mut ui, LifecycleChange::DropRetention("p".into()));
         assert_eq!(ui.pending.len(), 2);
-        assert!(ui.pending.contains(&LifecycleChange::Retention(b)));
+        assert!(ui.pending.contains(&LifecycleChange::CreateRetention(b)));
     }
 
     #[tokio::test]
-    async fn two_rollups_with_different_names_both_wait() {
+    async fn changes_to_different_rollups_all_wait() {
         let l = lifecycle().await;
         let mut ui = LifeUi::default();
         let mut d = RollupDraft::blank(&l);
@@ -210,6 +161,8 @@ mod tests {
         d.name = "b".into();
         queue(&mut ui, LifecycleChange::CreateRollup(d.clone()));
         queue(&mut ui, LifecycleChange::CreateRollup(d));
-        assert_eq!(ui.pending.len(), 2);
+        queue(&mut ui, LifecycleChange::DropRollup("x".into()));
+        queue(&mut ui, LifecycleChange::DropRollup("y".into()));
+        assert_eq!(ui.pending.len(), 4);
     }
 }

@@ -216,7 +216,7 @@ mod tests {
         assert!(copy.is_ok());
         assert!(matches!(
             svc.save_dashboard_as("copy", &doc).await,
-            Err(StudioError::Rejected { .. })
+            Err(StudioError::Refused { .. })
         ));
         let dup = svc.duplicate_dashboard("dash-2").await.expect("dup");
         assert_eq!(dup.name, "Order volume copy");
@@ -241,25 +241,30 @@ mod tests {
             svc.lifecycle("users").await,
             Err(StudioError::NotFound(_))
         ));
-        let mut d = RetentionDraft::from(&l);
-        d.raw_keep = Retention::Days(180);
-        let changes = [LifecycleChange::Retention(d)];
-        let review = svc
-            .review_lifecycle("sales", &changes)
-            .await
-            .expect("review");
-        assert!(review.blocked.is_empty());
+        let policy = l.policy.clone().expect("a policy");
+        let drop = [LifecycleChange::DropRetention(policy)];
+        let review = svc.review_lifecycle("sales", &drop).await.expect("review");
+        assert!(review.blocked.is_empty(), "{:?}", review.blocked);
         let receipt = svc
-            .apply_lifecycle("sales", &changes, review.revision)
+            .apply_lifecycle("sales", &drop, review.revision)
             .await
             .expect("applied");
-        assert!(receipt.operation.starts_with("op-"));
+        assert!(receipt.operation.is_some_and(|o| o.starts_with("op-")));
+        let l = svc.lifecycle("sales").await.expect("lifecycle");
+        assert_eq!(l.raw_keep, Retention::Forever);
+        let mut d = RetentionDraft::new(&l);
+        d.raw_keep = Retention::Days(180);
+        let create = [LifecycleChange::CreateRetention(d)];
+        let review = svc.review_lifecycle("sales", &create).await.expect("review");
+        svc.apply_lifecycle("sales", &create, review.revision)
+            .await
+            .expect("applied");
         assert_eq!(
             svc.lifecycle("sales").await.expect("lifecycle").raw_keep,
             Retention::Days(180)
         );
         assert!(matches!(
-            svc.apply_lifecycle("sales", &changes, review.revision)
+            svc.apply_lifecycle("sales", &create, review.revision)
                 .await,
             Err(StudioError::StaleRevision { .. })
         ));
@@ -276,7 +281,7 @@ mod tests {
             .rollup_runs("sales", "sales_hourly")
             .await
             .expect("runs");
-        assert_eq!(runs[0].operation, r.operation);
+        assert_eq!(Some(runs[0].operation.clone()), r.operation);
     }
 
     #[tokio::test]

@@ -2,7 +2,11 @@
 //! `CREATE CONTINUOUS AGGREGATE` statement a definition renders as.
 
 use crate::models::timeseries::Bucket;
+use crate::models::timeseries::ddl;
 use crate::models::timeseries::lifecycle::Retention;
+
+/// The intervals a new rollup may refresh on.
+pub const REFRESH_EVERY: [&str; 3] = ["1m", "5m", "1h"];
 
 /// When a rollup folds new rows in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +39,9 @@ impl RefreshPolicy {
     }
 }
 
-/// An aggregate a rollup stores. Averages are not stored: store SUM and
-/// COUNT, which merge exactly, and divide when reading.
+/// An aggregate a rollup stores. Studio never derives an average from a
+/// stored sum and count: a NodeDB 0.6.2 rollup's `count(col)` counts rows
+/// whose value is NULL, which its `sum` skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RollupFn {
     Sum,
@@ -63,16 +68,6 @@ impl RollupFn {
             RollupFn::Count => "COUNT",
             RollupFn::Min => "MIN",
             RollupFn::Max => "MAX",
-        }
-    }
-
-    /// The function that merges stored values of this aggregate into a
-    /// coarser bucket.
-    fn merge(self) -> RollupFn {
-        match self {
-            RollupFn::Sum | RollupFn::Count => RollupFn::Sum,
-            RollupFn::Min => RollupFn::Min,
-            RollupFn::Max => RollupFn::Max,
         }
     }
 }
@@ -108,125 +103,89 @@ pub struct RollupDef {
     pub name: String,
     /// The collection, or the rollup this one is cut from.
     pub input: String,
-    pub bucket: Bucket,
-    pub outputs: Vec<RollupOutput>,
-    pub group_by: Vec<String>,
+    /// The bucket length as the server stores it: `1h`, `90m`.
+    pub bucket: String,
+    /// `None`: not reported.
+    pub outputs: Option<Vec<RollupOutput>>,
+    /// `None`: not reported.
+    pub group_by: Option<Vec<String>>,
     pub refresh: RefreshPolicy,
-    pub keep: Retention,
-}
-
-/// The aggregate an output reads from `input`, when `input` is a rollup:
-/// its stored output of the same function and column.
-pub(super) fn source_output<'a>(
-    input: &'a RollupDef,
-    o: &RollupOutput,
-) -> Option<&'a RollupOutput> {
-    input
-        .outputs
-        .iter()
-        .find(|i| i.func == o.func && i.column == o.column)
+    /// `None`: not reported.
+    pub keep: Option<Retention>,
 }
 
 impl RollupDef {
-    /// The `CREATE CONTINUOUS AGGREGATE` statement. `input_def` is the
-    /// input rollup when this one is cut from another: its outputs merge
-    /// the stored ones, so a count becomes a sum of counts.
-    pub fn sql(&self, collection_input: bool, input_def: Option<&RollupDef>) -> String {
-        let outputs: Vec<String> = self
-            .outputs
-            .iter()
-            .map(|o| {
-                match (
-                    collection_input,
-                    input_def.and_then(|d| source_output(d, o)),
-                ) {
-                    (false, Some(src)) => {
-                        format!("{}({}) AS {}", o.func.merge().sql(), src.alias, o.alias)
-                    }
-                    _ => match &o.column {
-                        Some(c) => format!("{}({c}) AS {}", o.func.sql(), o.alias),
-                        None => format!("count(*) AS {}", o.alias),
-                    },
-                }
-            })
-            .collect();
-        let mut sql = format!(
-            "CREATE CONTINUOUS AGGREGATE {}\nON {}\nBUCKET '{}'\nAGGREGATE {}",
-            self.name,
-            self.input,
-            self.bucket.label(),
-            outputs.join(",\n          ")
-        );
-        if !self.group_by.is_empty() {
-            sql.push_str(&format!("\nGROUP BY {}", self.group_by.join(", ")));
-        }
-        sql.push_str(&format!(
-            "\nWITH ({},\n      retention='{}');",
-            self.refresh.sql(),
-            self.keep.label()
-        ));
-        sql
+    /// The bucket, when it is one Studio charts.
+    pub fn fixed_bucket(&self) -> Option<Bucket> {
+        Bucket::from_label(&self.bucket)
+    }
+
+    /// The retention policy that made this rollup as one of its tiers. The
+    /// server names a tier `_policy_<policy>_tier<n>`.
+    pub fn policy(&self) -> Option<&str> {
+        let (policy, n) = self.name.strip_prefix("_policy_")?.rsplit_once("_tier")?;
+        (!policy.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(policy)
+    }
+
+    /// The `CREATE CONTINUOUS AGGREGATE` statement. `None` when the server
+    /// does not report the outputs.
+    pub fn sql(&self) -> Option<String> {
+        Some(ddl::create_rollup(
+            &self.name,
+            &self.input,
+            &self.bucket,
+            self.outputs.as_deref()?,
+            self.group_by.as_deref().unwrap_or_default(),
+            &self.refresh,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn out(func: RollupFn, column: Option<&str>, alias: &str) -> RollupOutput {
-        RollupOutput {
-            func,
-            column: column.map(str::to_string),
-            alias: alias.into(),
-        }
-    }
-
-    fn hourly() -> RollupDef {
-        RollupDef {
-            name: "sales_hourly".into(),
-            input: "sales".into(),
-            bucket: Bucket::Hour1,
-            outputs: vec![
-                out(RollupFn::Sum, Some("revenue"), "revenue"),
-                out(RollupFn::Count, None, "sale_count"),
-            ],
-            group_by: vec!["store_id".into(), "currency".into()],
-            refresh: RefreshPolicy::Interval("1m".into()),
-            keep: Retention::Days(365),
-        }
-    }
-
-    fn daily() -> RollupDef {
-        RollupDef {
-            name: "sales_daily".into(),
-            input: "sales_hourly".into(),
-            bucket: Bucket::Day1,
-            outputs: vec![
-                out(RollupFn::Sum, Some("revenue"), "revenue"),
-                out(RollupFn::Count, None, "sale_count"),
-            ],
-            group_by: vec!["store_id".into(), "currency".into()],
-            refresh: RefreshPolicy::OnSeal,
-            keep: Retention::CalendarYears(3),
-        }
-    }
+    use crate::models::timeseries::lifecycle::tests::hourly;
 
     #[test]
     fn the_hourly_definition_renders_as_the_server_syntax() {
-        let sql = hourly().sql(true, None);
+        let sql = hourly().sql().expect("reported");
         assert!(sql.starts_with("CREATE CONTINUOUS AGGREGATE sales_hourly\nON sales\nBUCKET '1h'"));
         assert!(sql.contains("sum(revenue) AS revenue"));
         assert!(sql.contains("count(*) AS sale_count"));
         assert!(sql.contains("GROUP BY store_id, currency"));
-        assert!(sql.ends_with("WITH (refresh_interval='1m',\n      retention='365d');"));
+        assert!(sql.ends_with("WITH (refresh_interval='1m')"), "{sql}");
+        assert!(!sql.contains("retention"), "Studio never sets one: {sql}");
     }
 
-    /// A daily count is the sum of the hourly counts, not a recount.
     #[test]
-    fn a_chained_rollup_merges_what_its_input_stored() {
-        let sql = daily().sql(false, Some(&hourly()));
-        assert!(sql.contains("sum(revenue) AS revenue"), "{sql}");
-        assert!(sql.contains("sum(sale_count) AS sale_count"), "{sql}");
-        assert!(sql.contains("ON sales_hourly"), "{sql}");
+    fn an_unreported_definition_renders_nothing() {
+        let mut r = hourly();
+        r.outputs = None;
+        assert_eq!(r.sql(), None);
+    }
+
+    #[test]
+    fn a_policy_tier_names_its_policy() {
+        let mut r = hourly();
+        for (name, policy) in [
+            ("_policy_p1_tier1", Some("p1")),
+            ("_policy_sales_tier_x_tier12", Some("sales_tier_x")),
+            ("_policy__tier1", None),
+            ("_policy_p1_tier", None),
+            ("_policy_p1_tierx", None),
+            ("sales_hourly", None),
+        ] {
+            r.name = name.into();
+            assert_eq!(r.policy(), policy, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_six_studio_buckets_are_fixed() {
+        let mut r = hourly();
+        assert_eq!(r.fixed_bucket(), Some(Bucket::Hour1));
+        r.bucket = "90m".into();
+        assert_eq!(r.fixed_bucket(), None);
     }
 }

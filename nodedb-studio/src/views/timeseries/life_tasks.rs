@@ -61,13 +61,14 @@ pub async fn apply(
             w.pending.clear();
             w.sheet = None;
             w.epoch += 1;
-            w.notice = Some(Notice::ok(format!(
-                "Applied {} change{} as {}. Lifecycle revision {}.",
-                receipt.applied,
-                if receipt.applied == 1 { "" } else { "s" },
-                receipt.operation,
-                receipt.revision
-            )));
+            let plural = if receipt.applied == 1 { "" } else { "s" };
+            w.notice = Some(Notice::ok(match receipt.operation {
+                Some(op) => format!("Applied {} change{plural} as {op}.", receipt.applied),
+                None => format!(
+                    "Applied {} change{plural}. The server read each one back.",
+                    receipt.applied
+                ),
+            }));
         }
         Err(e @ StudioError::StaleRevision { .. }) => {
             life.write().epoch += 1;
@@ -85,8 +86,8 @@ pub async fn apply(
     }
 }
 
-/// Queue a refresh of one rollup. The receipt names the operation: the
-/// refresh runs later and its progress is not reported.
+/// Refresh one rollup. A receipt that names an operation was queued, and
+/// its progress is not reported. One that names none ran to its end.
 pub async fn refresh_now(
     mut life: Signal<LifeUi>,
     backend: Rc<dyn Backend>,
@@ -98,10 +99,12 @@ pub async fn refresh_now(
     match result {
         Ok(receipt) => {
             w.epoch += 1;
-            w.notice = Some(Notice::ok(format!(
-                "Queued a refresh of {rollup} as {}. Its progress is not reported.",
-                receipt.operation
-            )));
+            w.notice = Some(Notice::ok(match receipt.operation {
+                Some(op) => {
+                    format!("Queued a refresh of {rollup} as {op}. Its progress is not reported.")
+                }
+                None => format!("Refreshed {rollup}. The server answered once the fold finished."),
+            }));
         }
         Err(e) => w.notice = Some(Notice::err(e.to_string())),
     }
