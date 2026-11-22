@@ -119,10 +119,8 @@ impl MatViewData for NodeDbConnectionService {
         }
         let at = now();
         let sent = self
-            .client(None)?
-            .query(&format!("REFRESH MATERIALIZED VIEW {name}"))
-            .await
-            .map_err(StudioError::from);
+            .send_write(&format!("REFRESH MATERIALIZED VIEW {name}"))
+            .await;
         match sent {
             Err(e) if unanswered(&e) => {
                 return Err(StudioError::Refused {

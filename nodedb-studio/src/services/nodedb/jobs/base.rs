@@ -13,6 +13,7 @@
 //! does not show.
 
 use async_trait::async_trait;
+use nodedb_client::QueryResult;
 
 use crate::models::cron::normalized;
 use crate::models::jobs::{JobForm, JobList, JobRun, LogLine, ScheduledJob};
@@ -38,12 +39,25 @@ fn now() -> i64 {
 }
 
 impl NodeDbConnectionService {
+    /// Send a write. The transaction check runs right before the send, with
+    /// no `.await` between: the reads before a write await the server, and a
+    /// BEGIN that finished meanwhile must still stop it, because the write
+    /// would run outside the transaction and survive its ROLLBACK.
+    pub(in crate::services::nodedb) async fn send_write(
+        &self,
+        sql: &str,
+    ) -> Result<QueryResult, StudioError> {
+        self.outside_tx()?;
+        Ok(self.client(None)?.query(sql).await?)
+    }
+
     async fn listed_jobs(&self) -> Result<Vec<ScheduledJob>, StudioError> {
         decode::jobs(&self.table("SHOW SCHEDULES").await?)
     }
 
-    /// Whether the session may change a job: no open transaction, and a
-    /// superuser or tenant administrator. A job's SQL runs as a superuser.
+    /// Whether the session may change a job: no open transaction yet (the
+    /// send checks again), and a superuser or tenant administrator. A job's
+    /// SQL runs as a superuser.
     async fn may_change_jobs(&self) -> Result<(), StudioError> {
         self.outside_tx()?;
         let caller = access::session(&self.table("SHOW SESSION").await?)?;
@@ -66,12 +80,7 @@ impl NodeDbConnectionService {
         what: &str,
         applied: impl Fn(&ScheduledJob) -> bool,
     ) -> Result<ScheduledJob, StudioError> {
-        let sent = self
-            .client(None)?
-            .query(sql)
-            .await
-            .map(drop)
-            .map_err(StudioError::from);
+        let sent = self.send_write(sql).await.map(drop);
         if let Err(e) = &sent
             && !unanswered(e)
         {
@@ -439,6 +448,40 @@ mod tests {
             "{inside:?}"
         );
         assert!(!listed(&admin, name).await.expect("listed").enabled);
+    }
+
+    /// The checks before a write await the server, and a BEGIN can finish
+    /// meanwhile. The send itself must still refuse to run outside it.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_a_transaction_opened_after_the_checks_still_stops_the_send() {
+        let svc = live().await;
+        let name = "studio_probe_j_guard";
+        seed_disabled(&svc, name).await;
+        svc.begin_transaction(TxAccess::ReadWrite)
+            .await
+            .expect("begins");
+        // As if `may_change_jobs` had passed before the BEGIN finished.
+        let sent = svc
+            .write_job(
+                &format!("ALTER SCHEDULE {name} ENABLE"),
+                name,
+                "enabling",
+                |j| j.enabled,
+            )
+            .await;
+        svc.rollback_transaction().await.expect("rolls back");
+        let enabled = listed(&svc, name).await.expect("listed").enabled;
+        if enabled {
+            run(&svc, &format!("ALTER SCHEDULE {name} DISABLE"))
+                .await
+                .expect("disables");
+        }
+        assert!(
+            matches!(sent, Err(StudioError::TransactionOpen)),
+            "{sent:?}"
+        );
+        assert!(!enabled, "nothing ran outside the transaction");
     }
 
     /// Runs come back newest first, finished only, with their errors. A
