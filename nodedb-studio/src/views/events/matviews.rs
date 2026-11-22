@@ -77,7 +77,7 @@ pub fn MatViewsTab() -> Element {
         .as_ref()
         .and_then(|id| list.iter().find(|v| &v.id == id).cloned());
 
-    let (filter, notice, page, refreshing, confirm) = {
+    let (filter, notice, page, refreshing, confirm, rows_current) = {
         let u = ui.read();
         (
             u.filter.clone(),
@@ -85,6 +85,7 @@ pub fn MatViewsTab() -> Element {
             u.page,
             u.refreshing,
             u.confirm_refresh,
+            u.shows_rows(&caps),
         )
     };
     let streaming = selected
@@ -238,12 +239,16 @@ pub fn MatViewsTab() -> Element {
                             }
                         }
                         if let Some(v) = selected.clone() {
-                            if v.rows_reported {
-                                ResultRows { view: v, page, page_size: PAGE_SIZE }
-                            } else {
+                            if !v.rows_reported {
                                 div { class: "async-empty",
                                     "Rows not reported: NodeDB has no way to read the rows of a streaming view."
                                 }
+                            } else if !rows_current {
+                                div { class: "async-empty",
+                                    "Refreshing {v.name}: the server empties the view and fills it again, so its rows show when the refresh ends."
+                                }
+                            } else {
+                                ResultRows { view: v, page, page_size: PAGE_SIZE }
                             }
                         } else {
                             div { class: "async-empty", "Select a view to see its rows." }

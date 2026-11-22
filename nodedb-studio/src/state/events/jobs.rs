@@ -1,7 +1,9 @@
 //! Scheduled jobs page state: the selection, the edit buffer, and the
 //! review step.
 
-use crate::models::jobs::JobForm;
+use crate::models::jobs::{JobForm, ScheduledJob};
+use crate::services::error::StudioError;
+use crate::state::events::feeds::Notice;
 
 /// What the editor holds: edits to one job, or a new job.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +46,43 @@ pub struct JobsUi {
 }
 
 impl JobsUi {
+    /// Record how a create or save of the editor's job ended. Either way the
+    /// list is read again: a change whose answer was lost can have applied.
+    pub fn saved(&mut self, target: &Editing, result: Result<ScheduledJob, StudioError>) {
+        match result {
+            Ok(job) => {
+                self.notice = Some(Notice::ok(match target {
+                    Editing::New => format!("Created job {} ({}).", job.name, job.id),
+                    Editing::Job { .. } => format!("Saved {}.", job.name),
+                }));
+                self.selected = Some(job.id);
+                self.editor = None;
+                self.selected_run = None;
+            }
+            Err(e) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.busy = false;
+                    ed.error = Some(e.to_string());
+                }
+            }
+        }
+        self.epoch += 1;
+    }
+
+    /// Record how an enable or disable ended. Either way the list is read
+    /// again, so the job shows the state the server holds.
+    pub fn enabled_set(&mut self, enabled: bool, result: Result<ScheduledJob, StudioError>) {
+        self.notice = Some(match result {
+            Ok(job) if enabled => Notice::ok(format!(
+                "Enabled {}. It runs on its schedule again.",
+                job.name
+            )),
+            Ok(job) => Notice::ok(format!("Disabled {}. Its history stays.", job.name)),
+            Err(e) => Notice::err(e.to_string()),
+        });
+        self.epoch += 1;
+    }
+
     /// Whether the editor holds edits `stored` does not: a new job, or a form
     /// that differs from the job it edits.
     pub fn dirty(&self, stored: Option<&crate::models::jobs::ScheduledJob>) -> bool {
@@ -105,5 +144,33 @@ mod tests {
             e.target = Editing::New;
         }
         assert!(ui.dirty(None));
+    }
+
+    /// A failed write can have applied (a lost answer) or left the list
+    /// stale: the list is read again after every outcome.
+    #[test]
+    fn a_failed_save_or_enable_reads_the_list_again() {
+        let lost = || StudioError::Refused {
+            reason: "The outcome of the schedule of j is unknown".into(),
+        };
+        let mut ui = editing(JobForm::of(&job()));
+        let target = ui
+            .editor
+            .as_ref()
+            .map(|e| e.target.clone())
+            .expect("an edit");
+        ui.saved(&target, Err(lost()));
+        assert_eq!(ui.epoch, 1);
+        assert!(
+            ui.editor
+                .as_ref()
+                .is_some_and(|e| e.error.is_some() && !e.busy)
+        );
+        ui.enabled_set(false, Err(lost()));
+        assert_eq!(ui.epoch, 2);
+        assert!(ui.notice.as_ref().is_some_and(|n| n.error));
+        ui.saved(&target, Ok(job()));
+        assert_eq!(ui.epoch, 3);
+        assert!(ui.editor.is_none());
     }
 }
