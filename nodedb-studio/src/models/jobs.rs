@@ -295,14 +295,11 @@ impl JobForm {
             match self.sql.as_deref().map(str::trim) {
                 // A stored job keeps the SQL the server does not report.
                 None if editing.is_some() => {}
+                // The shape of a NodeDB block is the server's to judge: its
+                // parser refuses a bad body before it stores anything.
                 None | Some("") => {
                     out.push(issue(JobField::Sql, "Enter the SQL the job runs.".into()));
                 }
-                Some(sql) if caps.block_body && !is_block(sql) => out.push(issue(
-                    JobField::Sql,
-                    "Write the SQL as one block: BEGIN, the statements each ending in `;`, then END."
-                        .into(),
-                )),
                 Some(_) => {}
             }
         }
@@ -373,17 +370,6 @@ impl JobForm {
         );
         out
     }
-}
-
-/// Whether `sql` is one `BEGIN ... END` block, as NodeDB requires of a job.
-/// The server parses the inside.
-pub fn is_block(sql: &str) -> bool {
-    let words: Vec<&str> = sql.split_whitespace().collect();
-    let first = words.first().copied().unwrap_or_default();
-    let last = words.last().copied().unwrap_or_default();
-    words.len() >= 2
-        && first.eq_ignore_ascii_case("BEGIN")
-        && last.trim_end_matches(';').eq_ignore_ascii_case("END")
 }
 
 fn line_summary(sql: Option<&str>) -> String {
@@ -526,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn nodedb_checks_a_new_job_for_a_name_a_schedule_and_one_block() {
+    fn nodedb_checks_a_new_job_for_a_name_a_schedule_and_its_sql() {
         let n = JobsCaps::nodedb_0_6();
         let mut f = JobForm::blank("", "nodedb");
         f.name = "nightly".into();
@@ -535,6 +521,9 @@ mod tests {
         // An empty source and owner are no issue: NodeDB takes neither.
         f.source.clear();
         f.owner.clear();
+        let at: Vec<_> = f.issues(&[], None, &n).iter().map(|i| i.at).collect();
+        assert_eq!(at, [JobField::Schedule]);
+        f.sql = Some(String::new());
         let at: Vec<_> = f.issues(&[], None, &n).iter().map(|i| i.at).collect();
         assert_eq!(at, [JobField::Schedule, JobField::Sql]);
         f.cron = "0 2 * * 1".into();
@@ -577,27 +566,6 @@ mod tests {
         assert_eq!(runs, ["2026-06-15 00:00", "2027-02-15 00:00"]);
     }
 
-    #[test]
-    fn a_block_starts_with_begin_and_ends_with_end() {
-        for ok in [
-            "BEGIN RETURN; END",
-            "begin\nx;\nend;",
-            "  BEGIN a; b; END  ",
-        ] {
-            assert!(is_block(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            "BEGIN",
-            "END",
-            "INSERT INTO t VALUES (1)",
-            "BEGINX a; END",
-            "BEGIN a; ENDX",
-        ] {
-            assert!(!is_block(bad), "{bad}");
-        }
-    }
-
     /// A list read at 01:55 and an edit at 02:30: the next run of
     /// `0 2 * * *` is tomorrow, not 02:00 today.
     #[test]
@@ -633,5 +601,24 @@ mod tests {
         );
         f.cron = "@daily".into();
         assert!(!f.runs_this_minute(at, &n));
+    }
+
+    /// NodeDB accepted `BEGIN ...; END; -- nightly` live. The server's own
+    /// block parser decides the shape, so Studio refuses no body it takes.
+    #[test]
+    fn nodedb_leaves_the_block_shape_to_the_server() {
+        let n = JobsCaps::nodedb_0_6();
+        let mut f = JobForm::blank("", "nodedb");
+        f.name = "nightly".into();
+        for body in [
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- nightly",
+            "-- nightly\nBEGIN UPSERT INTO t (id) VALUES ('a'); END",
+            "INSERT INTO t (id) VALUES ('a')",
+        ] {
+            f.sql = Some(body.into());
+            assert!(f.issues(&[], None, &n).is_empty(), "{body}");
+        }
+        f.sql = Some("  ".into());
+        assert_eq!(f.issues(&[], None, &n)[0].at, JobField::Sql);
     }
 }

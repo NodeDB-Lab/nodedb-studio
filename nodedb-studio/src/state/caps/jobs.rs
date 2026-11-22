@@ -18,7 +18,8 @@ pub struct JobsCaps {
     /// reports neither its SQL nor that policy back, and only its schedule
     /// and enabled state change.
     pub full_definition: bool,
-    /// A job's SQL must be one `BEGIN ... END` block.
+    /// A job's SQL is one `BEGIN ... END` block. The editor says so, and
+    /// the server's parser judges the body.
     pub block_body: bool,
     /// Runs in progress, Run now, Cancel run, and the log of a run. Off: the
     /// server lists finished runs only.

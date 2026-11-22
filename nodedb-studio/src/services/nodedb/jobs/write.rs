@@ -16,7 +16,9 @@ use crate::services::nodedb::sql::{ident, literal};
 use crate::state::caps::jobs::JobsCaps;
 
 /// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.6.2's rules
-/// first. Returns the statement and the cron it sends.
+/// first. The body's block shape is left to the server's parser, which
+/// refuses a bad body before it stores anything. Returns the statement and
+/// the cron it sends.
 pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
     if let Some(issue) = form
         .issues(&[], None, &JobsCaps::nodedb_0_6())
@@ -143,7 +145,7 @@ mod tests {
         f.cron = "@daily".into();
         assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
         let mut f = form();
-        f.sql = Some("INSERT INTO t (id) VALUES ('a')".into());
+        f.sql = Some("  ".into());
         assert!(matches!(create(&f), Err(StudioError::Refused { .. })));
         let mut f = form();
         f.name = "Bad-Name".into();

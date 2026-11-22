@@ -343,6 +343,16 @@ mod tests {
         form.overlap = OverlapPolicy::Skip;
         form.sql =
             Some("BEGIN\n  UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1);\nEND".into());
+        // A body that is no block reaches the server's parser, which
+        // refuses it before anything is stored.
+        let mut bare = form.clone();
+        bare.sql = Some("UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1)".into());
+        let refused = svc.create_job(&bare).await;
+        assert!(
+            matches!(&refused, Err(StudioError::Setup(e)) if e.to_string().contains("expected Begin")),
+            "{refused:?}"
+        );
+        assert!(listed(&svc, name).await.is_none(), "nothing was created");
         let made = svc.create_job(&form).await.expect("creates");
         assert_eq!(
             (
