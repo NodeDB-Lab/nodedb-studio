@@ -17,6 +17,7 @@ use crate::state::caps::streams::{edits_feed_settings, shows_feed_delivery};
 use crate::state::connection::ActiveConnection;
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::FeedEditor;
+use crate::state::events::feeds::use_scope;
 use crate::state::gates::use_caps;
 use crate::state::workspace::Surface;
 use crate::views::events::common::{NoticeLine, StatusText};
@@ -66,7 +67,7 @@ pub fn collection_options(catalog: &[String], feeds: &[ChangeFeed]) -> Vec<Strin
 #[component]
 pub fn FeedsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let events = use_context::<EventsUi>();
     let mut ui = events.feeds;
     let epoch = use_memo(move || ui.read().epoch);
@@ -78,8 +79,9 @@ pub fn FeedsTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            // Feeds belong to the connection's database: a switch re-reads them.
-            let (_conn, _epoch) = (conn(), epoch());
+            // Feeds belong to the connection and its database: a switch of
+            // either re-reads them.
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.change_feeds().await }
         })
     };
@@ -87,7 +89,7 @@ pub fn FeedsTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let _conn = conn();
+            let _scope = scope();
             async move { backend.catalog().await }
         })
     };
@@ -325,6 +327,36 @@ mod tests {
         assert_eq!(matching(&feeds, None, "WEBHOOK").len(), 2);
         assert_eq!(matching(&feeds, Some("sales"), "audit").len(), 1);
         assert!(matching(&feeds, Some("sales"), "customer").is_empty());
+    }
+
+    /// Every read of the streams screens names the connection and database
+    /// it belongs to, so a database switch re-reads it. The connection name
+    /// alone does not change on a database pick.
+    #[test]
+    fn every_stream_resource_reads_the_connection_and_database() {
+        // Built so this test's own text holds no match.
+        let needle = concat!("use_", "resource(");
+        for (file, text) in [
+            ("feeds.rs", include_str!("feeds.rs")),
+            ("feed_events.rs", include_str!("feed_events.rs")),
+            ("feed_details.rs", include_str!("feed_details.rs")),
+            ("feed_editor.rs", include_str!("feed_editor.rs")),
+            ("topics.rs", include_str!("topics.rs")),
+            ("topic_messages.rs", include_str!("topic_messages.rs")),
+            ("topic_sheets.rs", include_str!("topic_sheets.rs")),
+            ("notify.rs", include_str!("notify.rs")),
+        ] {
+            let resources: Vec<&str> = text.split(needle).skip(1).collect();
+            assert!(!resources.is_empty(), "{file} has no resource");
+            for r in resources {
+                let head = r.split("async move").next().unwrap_or_default();
+                assert!(
+                    head.contains("scope()"),
+                    "{file}: a resource reads no scope: {}",
+                    head.lines().take(4).collect::<Vec<_>>().join(" ")
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ use crate::models::topics::{MessageRange, Topic, TopicMessage, parse_range};
 use crate::services::backend::Backend;
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::Notice;
+use crate::state::events::feeds::use_scope;
 use crate::state::events::topics::PublishSheet;
 
 /// The messages as JSON Lines: key, offset, timestamp, and the value as JSON.
@@ -58,7 +59,7 @@ fn shown<T: std::fmt::Display>(value: Option<T>) -> String {
 #[component]
 pub fn MessagesPanel(topic: Topic) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().topics;
     let copier = use_copier();
     let epoch = use_memo(move || ui.read().epoch);
@@ -77,7 +78,7 @@ pub fn MessagesPanel(topic: Topic) -> Element {
         let key = (topic.id.clone(), applied);
         use_resource(use_reactive!(|key| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move {
                 let (id, (partition, from, to)) = key;
                 backend.topic_messages(&id, partition, from, to).await

@@ -16,6 +16,7 @@ use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
 use crate::state::caps::streams::shows_topic_offsets;
 use crate::state::events::EventsUi;
+use crate::state::events::feeds::use_scope;
 use crate::state::events::topics::{PublishSheet, TopicSheet};
 use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
@@ -54,7 +55,7 @@ pub fn topic_meta(t: &Topic) -> String {
 #[component]
 pub fn TopicsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().topics;
     let layout = use_context::<Signal<Workspace>>();
     let epoch = use_memo(move || ui.read().epoch);
@@ -64,7 +65,7 @@ pub fn TopicsTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.topics().await }
         })
     };
@@ -88,7 +89,7 @@ pub fn TopicsTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let (_conn, _epoch, id) = (conn(), epoch(), selected_id());
+            let (_scope, _epoch, id) = (scope(), epoch(), selected_id());
             async move {
                 match id {
                     Some(id) => backend.consumer_groups(&id).await,

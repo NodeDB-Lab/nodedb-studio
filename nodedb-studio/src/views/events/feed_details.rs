@@ -20,6 +20,7 @@ use crate::routes::Route;
 use crate::services::backend::Backend;
 use crate::state::caps::streams::{edits_feed_settings, shows_feed_delivery};
 use crate::state::events::EventsUi;
+use crate::state::events::feeds::use_scope;
 use crate::state::events::feeds::{FeedEditor, FeedTab};
 use crate::state::explorer::{RecordView, Selected, select_collection};
 use crate::state::gates::use_caps;
@@ -30,7 +31,7 @@ use crate::views::events::feed_tasks;
 #[component]
 pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let nav = use_navigator();
     let mut ui = use_context::<EventsUi>().feeds;
     let mut selected = use_context::<Signal<Option<Selected>>>();
@@ -51,7 +52,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
         let id = id.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.feed_consumers(&id).await }
         }))
     };
@@ -60,7 +61,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
         let id = id.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.delivery_attempts(&id).await }
         }))
     };
@@ -69,7 +70,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
         let id = id.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
+            let (_scope, _epoch) = (scope(), epoch());
             async move { backend.recent_events(&id).await }
         }))
     };

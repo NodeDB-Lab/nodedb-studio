@@ -20,6 +20,7 @@ use crate::models::listen::{NotifyChannel, send_issue};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
 use crate::state::events::EventsUi;
+use crate::state::events::feeds::use_scope;
 use crate::state::workspace::Surface;
 use crate::views::events::common::NoticeLine;
 use crate::views::events::notify_tasks;
@@ -37,14 +38,14 @@ pub fn showing(n: usize) -> String {
 #[component]
 pub fn NotifyTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let conn = use_context::<Memo<Option<String>>>();
+    let scope = use_scope();
     let mut ui = use_context::<EventsUi>().notify;
 
     let channels = {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let _conn = conn();
+            let _scope = scope();
             async move { backend.notify_channels().await }
         })
     };
@@ -58,7 +59,8 @@ pub fn NotifyTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let session = session();
+            // A switch drops the loop: the session belongs to the old scope.
+            let (_scope, session) = (scope(), session());
             async move {
                 let Some(session) = session else { return };
                 loop {
