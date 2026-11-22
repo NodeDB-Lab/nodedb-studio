@@ -13,7 +13,7 @@ use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side, region_style};
 use crate::models::feeds::Tone;
-use crate::models::jobs::{JobForm, ScheduledJob};
+use crate::models::jobs::{JobForm, ListClock, ScheduledJob};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
@@ -91,9 +91,7 @@ pub fn JobsTab() -> Element {
         let _ = jobs.read();
         std::time::Instant::now()
     });
-    let now = list
-        .as_ref()
-        .map_or(0, |l| l.clock(read_at.read().elapsed()));
+    let clock = ListClock::of(jobs.read().as_ref(), *read_at.read());
 
     let selected_id = use_memo(move || {
         let (chosen, drafting) = {
@@ -232,7 +230,7 @@ pub fn JobsTab() -> Element {
                             JobDetails {
                                 job: selected.clone(),
                                 editor: editor.clone(),
-                                now,
+                                clock,
                                 sources: sources.clone(),
                                 switch_to,
                                 jobs: all.clone(),
@@ -278,7 +276,7 @@ pub fn JobsTab() -> Element {
                     }
                 }
                 if let Some(r) = review {
-                    ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), now }
+                    ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), clock }
                 }
                 if log_open && caps.run_control {
                     if let Some(j) = selected.clone() {

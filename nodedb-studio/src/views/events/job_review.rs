@@ -8,16 +8,18 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
-use crate::models::cron::no_run_label;
+use crate::models::cron::{CronDialect, no_run_label};
 use crate::models::format::date_second;
-use crate::models::jobs::{ScheduledJob, secs_label};
+use crate::models::jobs::{ListClock, ScheduledJob, secs_label};
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor};
 use crate::state::gates::use_caps;
 use crate::views::events::common::SqlBlock;
-use crate::views::events::job_editor::{DISABLED_NO_RUNS, SQL_NOT_REPORTED, next_runs_label};
+use crate::views::events::job_editor::{
+    DISABLED_NO_RUNS, NO_CLOCK, SQL_NOT_REPORTED, next_runs_label,
+};
 use crate::views::events::job_tasks;
 
 #[component]
@@ -25,7 +27,7 @@ pub fn ReviewSheet(
     editor: JobEditor,
     job: Option<ScheduledJob>,
     jobs: Vec<ScheduledJob>,
-    now: i64,
+    clock: Option<ListClock>,
 ) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let mut ui = use_context::<EventsUi>().jobs;
@@ -33,12 +35,13 @@ pub fn ReviewSheet(
     let form = editor.form.clone();
     let name = form.name.trim().to_string();
     let creating = editor.target == Editing::New;
-    let changes = job
-        .as_ref()
-        .map(|j| form.changes_from(j))
-        .unwrap_or_default();
+    // `None` while the stored job is not read: no change can be stated.
+    let changes = job.as_ref().map(|j| form.changes_from(j));
     let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()), &caps);
-    let next = form.next_runs(now, 3, &caps).unwrap_or_default();
+    let now = clock.map(|c| c.now());
+    // `None` while no clock is known: no run can be stated.
+    let next = now.map(|n| form.next_runs(n, 3, &caps).unwrap_or_default());
+    let unread = !creating && job.is_none();
     // An edit leaves a disabled job disabled: the server runs nothing.
     let disabled = !creating && job.as_ref().is_some_and(|j| !j.enabled);
     let save_label = if creating {
@@ -67,7 +70,9 @@ pub fn ReviewSheet(
                     button { class: "btn", disabled: editor.busy, onclick: move |_| close(), "Back to edit" }
                     button {
                         class: "btn primary",
-                        disabled: editor.busy || !issues.is_empty(),
+                        // A save needs the stored job read: its changes are
+                        // stated against it.
+                        disabled: editor.busy || !issues.is_empty() || unread,
                         onclick: move |_| {
                             let backend = backend.clone();
                             spawn_forever(async move { job_tasks::save(ui, backend).await });
@@ -100,11 +105,13 @@ pub fn ReviewSheet(
                 } else {
                     div { class: "review-block",
                         h3 { class: "section-title", "Changes" }
-                        if changes.is_empty() {
+                        if changes.is_none() {
+                            div { class: "insp-sub", "Changes show once the job list is read." }
+                        } else if changes.as_ref().is_some_and(Vec::is_empty) {
                             div { class: "insp-sub", "No field differs from the saved job." }
                         }
                         div { class: "kv",
-                            for (label, was, now_value) in changes {
+                            for (label, was, now_value) in changes.clone().unwrap_or_default() {
                                 div { key: "{label}", class: "kv-row",
                                     span { "{label}" }
                                     span { class: "change-values",
@@ -126,7 +133,7 @@ pub fn ReviewSheet(
                         }
                     }
                 }
-                if creating && form.runs_this_minute(now, &caps) {
+                if creating && now.is_some_and(|n| form.runs_this_minute(n, &caps)) {
                     div { class: "callout warn",
                         Ico { icon: Icon::TriangleAlert, size: 16 }
                         span {
@@ -134,11 +141,21 @@ pub fn ReviewSheet(
                         }
                     }
                 }
+                if creating && now.is_none() && caps.cron == CronDialect::NodeDb {
+                    div { class: "callout warn",
+                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                        span {
+                            "Studio cannot tell whether {form.cron} matches the current minute until the job list is read. NodeDB runs a new job in the minute it is created when its cron matches."
+                        }
+                    }
+                }
                 div { class: "review-block",
                     h3 { class: "section-title", "{next_runs_label(&caps)}" }
                     if disabled {
                         div { class: "insp-sub", "{DISABLED_NO_RUNS}" }
-                    } else if next.is_empty() {
+                    } else if next.is_none() {
+                        div { class: "insp-sub", "{NO_CLOCK}" }
+                    } else if next.as_ref().is_some_and(Vec::is_empty) {
                         div { class: "insp-sub", "{no_run_label()}" }
                     }
                     if !caps.full_definition {
@@ -147,7 +164,7 @@ pub fn ReviewSheet(
                         }
                     }
                     ul { class: "next-list",
-                        for t in next.iter().copied().filter(|_| !disabled) {
+                        for t in next.clone().unwrap_or_default().into_iter().filter(|_| !disabled) {
                             li { key: "{t}", class: "mono", "{date_second(t, 0)}" }
                         }
                     }
@@ -213,7 +230,15 @@ mod tests {
 
     /// The review of a cron edit to `listed()`, with the NodeDB 0.6 flags.
     fn render_edit() -> String {
-        fn app() -> Element {
+        render_edit_with(true)
+    }
+
+    /// The same review, with or without the job list read: a failed save
+    /// re-reads the list while the sheet stays open.
+    fn render_edit_with(read: bool) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Seed(bool);
+        fn app(seed: Seed) -> Element {
             use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>);
             EventsUi::provide();
             use_context_provider(|| {
@@ -244,11 +269,20 @@ mod tests {
                 busy: false,
                 error: None,
             };
+            let (stored, jobs) = if seed.0 {
+                (Some(job.clone()), vec![job])
+            } else {
+                (None, Vec::new())
+            };
+            let clock = seed.0.then(|| ListClock {
+                observed_at: 1_795_000_000,
+                read_at: std::time::Instant::now(),
+            });
             rsx! {
-                ReviewSheet { editor, job: Some(job.clone()), jobs: vec![job], now: 0 }
+                ReviewSheet { editor, job: stored, jobs, clock }
             }
         }
-        let mut dom = VirtualDom::new(app);
+        let mut dom = VirtualDom::new_with_props(app, Seed(read));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -271,5 +305,15 @@ mod tests {
             html.contains("a changed SQL is not caught"),
             "the review says what the stale check covers: {html}"
         );
+    }
+
+    /// With no job list read there is no stored job to compare and no
+    /// clock: the review must not claim "no change" or show 1970.
+    #[test]
+    fn a_review_with_no_list_read_states_no_change_and_no_runs() {
+        let html = render_edit_with(false);
+        assert!(!html.contains("No field differs"), "{html}");
+        assert!(!html.contains("1970"), "{html}");
+        assert!(html.contains("once the job list is read"), "{html}");
     }
 }

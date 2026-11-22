@@ -12,7 +12,8 @@ use crate::models::cron::no_run_label;
 use crate::models::feeds::Tone;
 use crate::models::format::date_second;
 use crate::models::jobs::{
-    BACKOFFS, JobField, JobForm, JobIssue, OverlapPolicy, ScheduledJob, TIMEOUTS, secs_label,
+    BACKOFFS, JobField, JobForm, JobIssue, ListClock, OverlapPolicy, ScheduledJob, TIMEOUTS,
+    secs_label,
 };
 use crate::models::workbench::console::Protocol;
 use crate::models::zone::Zone;
@@ -36,6 +37,10 @@ pub fn next_runs_label(caps: &JobsCaps) -> &'static str {
         "Next executions (UTC, if the server uses its default time zone)"
     }
 }
+
+/// Shown instead of next runs while no job list is read: no clock to count
+/// from, and never the epoch.
+pub const NO_CLOCK: &str = "Next runs show once the job list is read.";
 
 /// Shown instead of next runs for a disabled job: the server runs nothing.
 pub const DISABLED_NO_RUNS: &str = "Disabled: no runs. Enable the job to run it on this schedule.";
@@ -100,7 +105,7 @@ fn secs_options(values: &[u32], current: u32) -> Vec<u32> {
 pub fn JobDetails(
     job: Option<ScheduledJob>,
     editor: Option<JobEditor>,
-    now: i64,
+    clock: Option<ListClock>,
     sources: Vec<String>,
     switch_to: Option<String>,
     jobs: Vec<ScheduledJob>,
@@ -121,7 +126,7 @@ pub fn JobDetails(
     let tried = editor.as_ref().is_some_and(|e| e.tried);
     let issues = form.issues(&jobs, job.as_ref().map(|j| j.id.as_str()), &caps);
     let name = form.name.trim().to_string();
-    let next = form.next_runs(now, 3, &caps);
+    let next = clock.map(|c| form.next_runs(c.now(), 3, &caps));
     let schedule_error = issue_at(&issues, JobField::Schedule, true);
     let zone_error = issue_at(&issues, JobField::Timezone, true);
     let owner_error = issue_at(&issues, JobField::Owner, tried);
@@ -375,15 +380,16 @@ pub fn JobDetails(
                         span { class: "muted", "{DISABLED_NO_RUNS}" }
                     } else {
                         match next.clone() {
-                            Ok(runs) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
-                            Ok(runs) => rsx! {
+                            None => rsx! { span { class: "muted", "{NO_CLOCK}" } },
+                            Some(Ok(runs)) if runs.is_empty() => rsx! { span { class: "muted", "{no_run_label()}" } },
+                            Some(Ok(runs)) => rsx! {
                                 ul { class: "next-list",
                                     for t in runs {
                                         li { key: "{t}", class: "mono", "{date_second(t, 0)}" }
                                     }
                                 }
                             },
-                            Err(_) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
+                            Some(Err(_)) => rsx! { span { class: "muted", "Fix the schedule to see its next runs." } },
                         }
                     }
                 }
@@ -529,7 +535,10 @@ mod tests {
                 JobDetails {
                     job: Some(job.clone()),
                     editor: None,
-                    now: seed.3,
+                    clock: Some(ListClock {
+                        observed_at: seed.3,
+                        read_at: std::time::Instant::now(),
+                    }),
                     sources: vec![],
                     switch_to: None,
                     jobs: vec![job],

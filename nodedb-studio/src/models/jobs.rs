@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::cron::{CronDialect, CronError, Schedule};
 use crate::models::feeds::Tone;
 use crate::models::zone::Zone;
+use crate::services::error::StudioError;
 use crate::state::caps::jobs::JobsCaps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,12 +124,39 @@ pub struct JobList {
     pub jobs: Vec<ScheduledJob>,
 }
 
-impl JobList {
-    /// The clock a preview counts from, `since_read` after the list was
-    /// read: an edit made later must not show a run already past.
-    pub fn clock(&self, since_read: std::time::Duration) -> i64 {
+/// When a job list was read: the reader's clock then, and the local
+/// monotonic instant, so a preview drawn later counts from now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListClock {
+    pub observed_at: i64,
+    pub read_at: std::time::Instant,
+}
+
+impl ListClock {
+    /// The clock of the list `read` holds, read at `read_at`: any list the
+    /// server returned, an empty one included. `None` when no list was read
+    /// or the read failed: the clock is then unknown, never the epoch.
+    pub fn of(
+        read: Option<&Result<JobList, StudioError>>,
+        read_at: std::time::Instant,
+    ) -> Option<Self> {
+        let list = read?.as_ref().ok()?;
+        Some(Self {
+            observed_at: list.observed_at,
+            read_at,
+        })
+    }
+
+    /// The clock `since_read` after the read: an edit made later must not
+    /// show a run already past.
+    pub fn at(&self, since_read: std::time::Duration) -> i64 {
         self.observed_at
             .saturating_add(i64::try_from(since_read.as_secs()).unwrap_or(i64::MAX))
+    }
+
+    /// The clock now.
+    pub fn now(&self) -> i64 {
+        self.at(self.read_at.elapsed())
     }
 }
 
@@ -570,11 +598,11 @@ mod tests {
     /// `0 2 * * *` is tomorrow, not 02:00 today.
     #[test]
     fn a_preview_counts_from_now_not_from_the_read() {
-        let list = JobList {
+        let clock = ListClock {
             observed_at: epoch(2026, 6, 13, 1, 55, 0),
-            jobs: Vec::new(),
+            read_at: std::time::Instant::now(),
         };
-        let now = list.clock(std::time::Duration::from_secs(35 * 60));
+        let now = clock.at(std::time::Duration::from_secs(35 * 60));
         assert_eq!(now, epoch(2026, 6, 13, 2, 30, 0));
         let mut f = JobForm::of(&listed());
         f.cron = "0 2 * * *".into();
@@ -620,5 +648,25 @@ mod tests {
         }
         f.sql = Some("  ".into());
         assert_eq!(f.issues(&[], None, &n)[0].at, JobField::Sql);
+    }
+
+    /// A database with no jobs is a list the server returned: its clock is
+    /// known. Only no read at all, or a failed one, leaves it unknown.
+    #[test]
+    fn an_empty_list_has_a_clock() {
+        let at = std::time::Instant::now();
+        let empty: Result<JobList, StudioError> = Ok(JobList {
+            observed_at: 1_795_000_000,
+            jobs: Vec::new(),
+        });
+        assert_eq!(
+            ListClock::of(Some(&empty), at).map(|c| c.observed_at),
+            Some(1_795_000_000)
+        );
+        assert_eq!(ListClock::of(None, at), None);
+        assert_eq!(
+            ListClock::of(Some(&Err(StudioError::NotConnected)), at),
+            None
+        );
     }
 }
