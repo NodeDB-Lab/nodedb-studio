@@ -194,3 +194,305 @@ impl JobData for NodeDbConnectionService {
         Err(unavailable("cannot cancel a job run"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::models::cron::{CronDialect, NODEDB_CRON_CASES, Schedule};
+    use crate::models::format::date_second;
+    use crate::models::jobs::{OverlapPolicy, RunState};
+    use crate::models::workbench::TxAccess;
+    use crate::models::zone::Zone;
+    use crate::services::decode::decode_rows;
+    use crate::services::nodedb::service::{live, live_as};
+    use crate::services::nodedb::sql::literal;
+    use crate::services::workbench_data::WorkbenchData;
+
+    #[tokio::test]
+    async fn what_nodedb_cannot_do_is_unsupported_without_a_session() {
+        let svc = NodeDbConnectionService::default();
+        assert!(matches!(
+            svc.job_log("j@2026-11-21 16:44:05").await,
+            Err(StudioError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            svc.run_job_now("j").await,
+            Err(StudioError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            svc.cancel_job_run("j@2026-11-21 16:44:05").await,
+            Err(StudioError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            svc.scheduled_jobs().await,
+            Err(StudioError::NotConnected)
+        ));
+    }
+
+    async fn run(svc: &NodeDbConnectionService, sql: &str) -> Result<(), StudioError> {
+        Ok(svc.client(None)?.query(sql).await.map(drop)?)
+    }
+
+    async fn listed(svc: &NodeDbConnectionService, name: &str) -> Option<ScheduledJob> {
+        svc.scheduled_jobs()
+            .await
+            .expect("lists")
+            .jobs
+            .into_iter()
+            .find(|j| j.name == name)
+    }
+
+    /// A disabled schedule whose cron the tests change. It never runs.
+    async fn seed_disabled(svc: &NodeDbConnectionService, name: &str) {
+        let _ = run(svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let _ = run(
+            svc,
+            &format!("CREATE SCHEDULE {name} CRON '0 3 * * *' AS BEGIN UPSERT INTO studio_probe_j_log (id, n) VALUES ('{name}', 1); END"),
+        )
+        .await;
+        run(svc, &format!("ALTER SCHEDULE {name} DISABLE"))
+            .await
+            .expect("disables");
+    }
+
+    /// Every form in `NODEDB_CRON_CASES` goes to the server through ALTER
+    /// SCHEDULE SET CRON, which parses a cron as CREATE SCHEDULE does. The
+    /// server and Studio's NodeDB dialect must give the same verdict, and
+    /// the server's next run must be Studio's.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_cron_dialect_matches_the_server() {
+        let svc = live().await;
+        let name = "studio_probe_j_cron";
+        seed_disabled(&svc, name).await;
+        let mut disagree = Vec::new();
+        for (expr, accepted) in NODEDB_CRON_CASES {
+            let server = run(
+                &svc,
+                &format!("ALTER SCHEDULE {name} SET CRON {}", literal(expr)),
+            )
+            .await
+            .is_ok();
+            let studio = Schedule::parse(expr, CronDialect::NodeDb).is_ok();
+            if server != *accepted || studio != server {
+                disagree.push(format!(
+                    "`{expr}`: server {server}, Studio {studio}, table {accepted}"
+                ));
+            }
+        }
+        // Next run: the 15th that is a Monday, never fires before 2027.
+        run(
+            &svc,
+            &format!("ALTER SCHEDULE {name} SET CRON '0 0 15 * 1'"),
+        )
+        .await
+        .expect("sets");
+        run(&svc, &format!("ALTER SCHEDULE {name} ENABLE"))
+            .await
+            .expect("enables");
+        let shown = svc.table("SHOW SCHEDULES").await.expect("lists");
+        run(&svc, &format!("ALTER SCHEDULE {name} DISABLE"))
+            .await
+            .expect("disables");
+        assert!(disagree.is_empty(), "{disagree:#?}");
+        let next = decode_rows(&shown, &["name", "next_run"], |r| {
+            Ok((
+                r.field("name")?.to_string(),
+                r.field("next_run")?.to_string(),
+            ))
+        })
+        .expect("decodes")
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, next)| next);
+        let first = |dialect| {
+            Schedule::parse("0 0 15 * 1", dialect)
+                .expect("parses")
+                .next_runs(now(), Zone::Utc, 1)
+                .first()
+                .map(|t| format!("{}Z", date_second(*t, 0).replace(' ', "T")))
+        };
+        assert_eq!(
+            next,
+            first(CronDialect::NodeDb),
+            "the server's next run is Studio's"
+        );
+        // Vixie, the mock's dialect, reads the text as the 15th or any
+        // Monday: an earlier run.
+        assert!(first(CronDialect::Vixie) < next);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_create_change_and_read_back() {
+        let svc = live().await;
+        let name = "studio_probe_j_made";
+        let _ = run(&svc, &format!("DROP SCHEDULE IF EXISTS {name}")).await;
+        let _ = run(&svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let mut form = JobForm::blank("", "nodedb");
+        form.name = name.into();
+        // Feb 30th never comes, so the job never runs.
+        form.cron = "0  0 30 2 *".into();
+        form.overlap = OverlapPolicy::Skip;
+        form.sql =
+            "BEGIN\n  UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1);\nEND".into();
+        let made = svc.create_job(&form).await.expect("creates");
+        assert_eq!(
+            (
+                made.cron.as_str(),
+                made.overlap,
+                made.enabled,
+                made.sql.as_deref()
+            ),
+            ("0 0 30 2 *", OverlapPolicy::Skip, true, None),
+            "the cron as sent, and the SQL not reported"
+        );
+        assert!(matches!(
+            svc.create_job(&form).await,
+            Err(StudioError::Conflict(_))
+        ));
+
+        let job = listed(&svc, name).await.expect("listed");
+        let mut edit = JobForm::of(&job);
+        edit.cron = "0 0 31 2 *".into();
+        let saved = svc
+            .save_job(&job.id, job.revision, &edit)
+            .await
+            .expect("saves");
+        assert_eq!(saved.cron, "0 0 31 2 *");
+        assert_ne!(saved.revision, job.revision);
+        assert!(matches!(
+            svc.save_job(&job.id, job.revision, &edit).await,
+            Err(StudioError::StaleRevision { .. })
+        ));
+        let mut other = JobForm::of(&saved);
+        other.overlap = OverlapPolicy::Allow;
+        assert!(matches!(
+            svc.save_job(&saved.id, saved.revision, &other).await,
+            Err(StudioError::Unsupported { .. })
+        ));
+        let mut bad = JobForm::of(&saved);
+        bad.cron = "@daily".into();
+        assert!(matches!(
+            svc.save_job(&saved.id, saved.revision, &bad).await,
+            Err(StudioError::Refused { .. })
+        ));
+        assert_eq!(listed(&svc, name).await.expect("listed").cron, "0 0 31 2 *");
+
+        let off = svc.set_job_enabled(name, false).await.expect("disables");
+        assert!(!off.enabled);
+        assert!(!listed(&svc, name).await.expect("listed").enabled);
+        assert!(
+            svc.set_job_enabled(name, true)
+                .await
+                .expect("enables")
+                .enabled
+        );
+        assert!(matches!(
+            svc.set_job_enabled("studio_probe_j_nosuch", true).await,
+            Err(StudioError::NotFound(_))
+        ));
+        run(&svc, &format!("DROP SCHEDULE {name}"))
+            .await
+            .expect("drops");
+    }
+
+    /// The server lets a readonly user and a transaction's ROLLBACK leave an
+    /// ALTER SCHEDULE in place. Studio refuses both before sending it.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_changes_are_refused_to_a_reader_and_inside_a_transaction() {
+        let admin = live().await;
+        let name = "studio_probe_j_guard";
+        seed_disabled(&admin, name).await;
+        let _ = run(
+            &admin,
+            "CREATE USER studio_probe_j_ro WITH PASSWORD 'jro12345' ROLE readonly",
+        )
+        .await;
+        let (ro, _) = live_as("studio_probe_j_ro", "jro12345").await;
+        assert!(matches!(
+            ro.set_job_enabled(name, true).await,
+            Err(StudioError::Refused { .. })
+        ));
+        assert!(
+            !listed(&ro, name).await.expect("listed").enabled,
+            "nothing reached the server"
+        );
+
+        admin
+            .begin_transaction(TxAccess::ReadWrite)
+            .await
+            .expect("begins");
+        let inside = admin.set_job_enabled(name, true).await;
+        admin.rollback_transaction().await.expect("rolls back");
+        assert!(
+            matches!(inside, Err(StudioError::TransactionOpen)),
+            "{inside:?}"
+        );
+        assert!(!listed(&admin, name).await.expect("listed").enabled);
+    }
+
+    /// Runs come back newest first, finished only, with their errors. A
+    /// schedule with no run yet is enabled until it has one, then disabled.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    async fn live_jobs_history_lists_finished_runs() {
+        let svc = live().await;
+        let _ = run(&svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let jobs = [
+            (
+                "studio_probe_j_ok",
+                "UPSERT INTO studio_probe_j_log (id, n) VALUES ('tick', 1)",
+                RunState::Success,
+            ),
+            (
+                "studio_probe_j_fail",
+                "INSERT INTO studio_probe_j_nosuch (id) VALUES ('t')",
+                RunState::Failed,
+            ),
+        ];
+        for (name, body, want) in jobs {
+            let _ = run(
+                &svc,
+                &format!("CREATE SCHEDULE {name} CRON '* * * * *' AS BEGIN {body}; END"),
+            )
+            .await;
+            let mut runs = svc.job_runs(name).await.expect("history");
+            if runs.is_empty() {
+                run(&svc, &format!("ALTER SCHEDULE {name} ENABLE"))
+                    .await
+                    .expect("enables");
+                for _ in 0..16 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    runs = svc.job_runs(name).await.expect("history");
+                    if !runs.is_empty() {
+                        break;
+                    }
+                }
+            }
+            run(&svc, &format!("ALTER SCHEDULE {name} DISABLE"))
+                .await
+                .expect("disables");
+            let first = runs.first().expect("a finished run within 80 s");
+            assert_eq!(first.state, want, "{first:?}");
+            assert!(first.duration_ms.is_some());
+            assert!(first.id.starts_with(&format!("{name}@")));
+            if want == RunState::Failed {
+                assert!(first.message.contains("not found"), "{}", first.message);
+            }
+            let mut ids: Vec<_> = runs.iter().map(|r| r.id.as_str()).collect();
+            let n = ids.len();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), n, "unique run ids");
+            assert!(runs.windows(2).all(|w| w[0].started >= w[1].started));
+        }
+        assert!(matches!(
+            svc.job_runs("studio_probe_j_nosuch").await,
+            Err(StudioError::NotFound(_))
+        ));
+    }
+}
