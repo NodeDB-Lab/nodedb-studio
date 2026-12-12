@@ -16,11 +16,12 @@ use crate::services::error::StudioError;
 
 /// A stored geometry as a shape. A kind Studio does not draw is `None`.
 pub(super) fn shape_of(value: &Value) -> Option<Shape> {
-    match value {
-        Value::Geometry(Geometry::Point { coordinates }) => {
-            Some(Shape::Point(coordinates[0], coordinates[1]))
-        }
-        Value::Geometry(Geometry::Polygon { coordinates }) => Some(Shape::Polygon(
+    let Value::Geometry(g) = value else {
+        return None;
+    };
+    match g.geometry() {
+        Geometry::Point { coordinates } => Some(Shape::Point(coordinates[0], coordinates[1])),
+        Geometry::Polygon { coordinates } => Some(Shape::Polygon(
             coordinates
                 .iter()
                 .map(|ring| ring.iter().map(|c| (c[0], c[1])).collect())

@@ -4,7 +4,7 @@
 //! the user's time zone for times.
 
 use nodedb_types::Value;
-use nodedb_types::geometry::Geometry;
+use nodedb_types::geometry::{Geometry, Srid, SridGeometry};
 
 use crate::models::format::date_second;
 use crate::models::records::Record;
@@ -41,15 +41,23 @@ pub fn ttl_label(secs: Option<i64>) -> String {
     }
 }
 
-/// `Point(-73.9857, 40.7484)`.
-pub fn geometry_label(g: &Geometry) -> String {
-    match g {
+/// `Point(-73.9857, 40.7484)`. A geometry outside WGS 84 leads with its
+/// SRID, `SRID=3857;Point(..)`, so its numbers never read as longitude and
+/// latitude.
+pub fn geometry_label(g: &SridGeometry) -> String {
+    let srid = if g.srid == Srid::WGS84 {
+        String::new()
+    } else {
+        format!("SRID={};", g.srid.code())
+    };
+    let shape = match g.geometry() {
         Geometry::Point { coordinates } => {
             format!("Point({}, {})", coordinates[0], coordinates[1])
         }
         other => sonic_rs::to_string(other)
             .map_or_else(|_| "Geometry".to_string(), |t| t.chars().take(40).collect()),
-    }
+    };
+    format!("{srid}{shape}")
 }
 
 /// The first components of an embedding: `[0.021, -0.104, …]`.
@@ -183,7 +191,15 @@ mod tests {
         let g = Geometry::Point {
             coordinates: [-73.9857, 40.7484],
         };
-        assert_eq!(geometry_label(&g), "Point(-73.9857, 40.7484)");
+        assert_eq!(
+            geometry_label(&g.clone().into()),
+            "Point(-73.9857, 40.7484)"
+        );
+        let mercator = SridGeometry::new(Srid::known(3857), g);
+        assert_eq!(
+            geometry_label(&mercator),
+            "SRID=3857;Point(-73.9857, 40.7484)"
+        );
     }
 
     #[test]

@@ -236,7 +236,7 @@ mod tests {
     use nodedb_types::geometry::Geometry;
 
     fn is_point(value: &Value) -> bool {
-        matches!(value, Value::Geometry(Geometry::Point { .. }))
+        matches!(value, Value::Geometry(g) if matches!(g.geometry(), Geometry::Point { .. }))
     }
 
     fn page(collection: &str, query: &RecordQuery) -> RecordPage {
