@@ -14,7 +14,8 @@ pub enum AuditResult {
     Denied,
     /// The server tried and the operation did not complete.
     Failed,
-    /// An event kind Studio does not know. Never read as a success.
+    /// An event kind Studio does not know, or one written before its action
+    /// ran. Never read as a success.
     Unknown,
 }
 
