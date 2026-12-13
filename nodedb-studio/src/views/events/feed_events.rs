@@ -264,8 +264,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                     onclick: {
                         let backend = backend.clone();
                         move |_| {
+                            if !feed_tasks::claim_start(ui) { return; }
                             let backend = backend.clone();
-                            spawn_forever(async move { feed_tasks::stop_tail(ui, backend).await });
+                            spawn_forever(async move { feed_tasks::stop_claimed(ui, backend).await });
                         }
                     },
                     Ico { icon: Icon::Square, size: 16 }

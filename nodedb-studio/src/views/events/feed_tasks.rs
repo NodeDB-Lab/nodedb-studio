@@ -88,6 +88,13 @@ pub async fn start_tail(
     ui.write().opening = false;
 }
 
+/// Stop the tail for a click that won `claim_start`, and end the claim
+/// once the close is done: the next open makes a group of the same name.
+pub async fn stop_claimed(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>) {
+    stop_tail(ui, backend).await;
+    ui.write().opening = false;
+}
+
 /// Close Studio's session. The feed keeps delivering.
 pub async fn stop_tail(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>) {
     let session = ui.peek().tail.session.clone();
@@ -316,6 +323,46 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_millis(50), dom.wait_for_work()).await;
             assert!(!ui.peek().opening, "{feed}: the open ended");
         }
+    }
+
+    /// A Start waits until a Stop's close ends: the close's DROP of the
+    /// group could land after the next open's CREATE of the same name.
+    #[tokio::test]
+    async fn a_start_waits_until_a_stop_ends() {
+        let mock = Rc::new(MockConnectionService::delayed(Duration::from_millis(50)));
+        let old = mock
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("opens");
+        let backend: Rc<dyn Backend> = mock.clone();
+        let mut dom = VirtualDom::new_with_props(
+            App,
+            Root {
+                backend: backend.clone(),
+                session: old,
+            },
+        );
+        dom.rebuild_in_place();
+        let ui = dom
+            .in_scope(ScopeId::APP, consume_context::<EventsUi>)
+            .feeds;
+        assert!(dom.in_runtime(|| claim_start(ui)), "the stop");
+        dom.in_runtime(|| {
+            spawn_forever(stop_claimed(ui, backend));
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(10), dom.wait_for_work()).await;
+        assert!(ui.peek().tail.session.is_none(), "the tail stopped");
+        assert!(!dom.in_runtime(|| claim_start(ui)), "a start meanwhile");
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                dom.wait_for_work().await;
+            }
+        })
+        .await;
+        assert!(
+            dom.in_runtime(|| claim_start(ui)),
+            "a start after the close"
+        );
     }
 
     /// The studio closes while a new tail waits for the old one to stop.
