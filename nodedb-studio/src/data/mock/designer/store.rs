@@ -7,27 +7,19 @@ use crate::models::designer::change::{
     ApplyReport, ChangeKind, ChangeReview, DryRun, PendingChange,
 };
 use crate::models::designer::ddl;
-use crate::models::designer::new_check::is_identifier;
 use crate::models::designer::{
-    DesignCollection, DesignIndex, DesignSchema, LogicalReference, ObjectState, VectorMetric,
-    VectorParams,
+    DesignCollection, DesignIndex, DesignSchema, LogicalReference, ObjectState,
 };
-use crate::models::schema::{FieldType, IndexKind};
+use crate::models::schema::IndexKind;
 use crate::services::error::StudioError;
-
-fn rejected(reason: impl Into<String>) -> StudioError {
-    StudioError::Rejected {
-        reason: reason.into(),
-    }
-}
+use crate::state::staged_changes::{StagedChanges, check};
 
 #[derive(Debug, Clone)]
 pub struct DesignerStore {
     created: Vec<DesignCollection>,
     indexes: Vec<DesignIndex>,
     references: Vec<LogicalReference>,
-    pending: Vec<PendingChange>,
-    seq: u32,
+    staged: StagedChanges,
     /// Moves when the catalog or the staged set does.
     revision: u64,
 }
@@ -39,8 +31,7 @@ impl DesignerStore {
             created: Vec::new(),
             indexes: Vec::new(),
             references: seed_references(),
-            pending: Vec::new(),
-            seq: 0,
+            staged: StagedChanges::default(),
             revision: 1,
         };
         let draft = DesignIndex {
@@ -81,103 +72,13 @@ impl DesignerStore {
     }
 
     pub fn pending(&self) -> Vec<PendingChange> {
-        self.pending.clone()
+        self.staged.pending().to_vec()
     }
 
     /// Check a change against the applied schema plus the other staged
-    /// changes. The index gains the vector parameters its field implies.
+    /// changes.
     fn check(&self, others: &[PendingChange], kind: ChangeKind) -> Result<ChangeKind, StudioError> {
-        let schema = self.schema().with_pending(others);
-        match kind {
-            ChangeKind::CreateCollection(new) => match new.issues(&schema).into_iter().next() {
-                Some(first) => Err(rejected(first.message)),
-                None => Ok(ChangeKind::CreateCollection(new)),
-            },
-            ChangeKind::CreateIndex(mut index) => {
-                if !is_identifier(&index.name) {
-                    return Err(rejected(format!(
-                        "`{}` is not a valid index name. Use lowercase letters, digits, and underscores.",
-                        index.name
-                    )));
-                }
-                if schema.index(&index.name).is_some() {
-                    return Err(rejected(format!(
-                        "An index named `{}` already exists. Index names are unique in {}.",
-                        index.name, schema.database
-                    )));
-                }
-                let owner = schema.collection(&index.collection).ok_or_else(|| {
-                    rejected(format!("`{}` is not a collection.", index.collection))
-                })?;
-                let choice = index
-                    .choice()
-                    .ok_or_else(|| rejected("The Designer cannot create this kind of index."))?;
-                let field = index
-                    .fields
-                    .first()
-                    .and_then(|f| owner.field(f))
-                    .ok_or_else(|| {
-                        rejected(format!("Pick a field of {} to index.", owner.name()))
-                    })?;
-                if !choice.accepts(field.ty()) {
-                    return Err(rejected(format!(
-                        "A {} index cannot sit on `{}` ({}).",
-                        choice.label().to_lowercase(),
-                        field.name(),
-                        field.ty().keyword()
-                    )));
-                }
-                index.vector = match field.ty() {
-                    FieldType::Vector { dimensions } if index.kind == IndexKind::Vector => {
-                        Some(VectorParams {
-                            dimensions,
-                            metric: index.vector.map_or(VectorMetric::Cosine, |v| v.metric),
-                        })
-                    }
-                    FieldType::String { .. }
-                    | FieldType::Int64
-                    | FieldType::Float64
-                    | FieldType::Decimal { .. }
-                    | FieldType::Bool
-                    | FieldType::Timestamp
-                    | FieldType::Datetime
-                    | FieldType::Uuid
-                    | FieldType::Object
-                    | FieldType::Array
-                    | FieldType::Json
-                    | FieldType::Vector { .. }
-                    | FieldType::Geometry { .. }
-                    | FieldType::Bytes => None,
-                };
-                Ok(ChangeKind::CreateIndex(index))
-            }
-            ChangeKind::AddReference(r) => {
-                let has =
-                    |c: &str, f: &str| schema.collection(c).is_some_and(|c| c.field(f).is_some());
-                if !has(&r.from_collection, &r.from_field) {
-                    return Err(rejected(format!(
-                        "`{}.{}` does not exist.",
-                        r.from_collection, r.from_field
-                    )));
-                }
-                if !has(&r.to_collection, &r.to_field) {
-                    return Err(rejected(format!(
-                        "`{}.{}` does not exist.",
-                        r.to_collection, r.to_field
-                    )));
-                }
-                let twin = schema.references.iter().any(|e| {
-                    e.from_collection == r.from_collection
-                        && e.from_field == r.from_field
-                        && e.to_collection == r.to_collection
-                        && e.to_field == r.to_field
-                });
-                if twin {
-                    return Err(rejected(format!("{} already exists.", r.label())));
-                }
-                Ok(ChangeKind::AddReference(r))
-            }
-        }
+        check(&self.schema().with_pending(others), kind)
     }
 
     /// Stage a change, or replace the staged change `replace`.
@@ -186,57 +87,23 @@ impl DesignerStore {
         replace: Option<&str>,
         kind: ChangeKind,
     ) -> Result<PendingChange, StudioError> {
-        let others: Vec<PendingChange> = self
-            .pending
-            .iter()
-            .filter(|p| Some(p.id.as_str()) != replace)
-            .cloned()
-            .collect();
-        let kind = self.check(&others, kind)?;
-        if let Some(id) = replace {
-            let slot = self
-                .pending
-                .iter_mut()
-                .find(|p| p.id == id)
-                .ok_or_else(|| StudioError::UnknownChange(id.to_string()))?;
-            slot.kind = kind;
-            let replaced = slot.clone();
-            self.revision += 1;
-            return Ok(replaced);
-        }
+        let schema = self.schema();
+        let change = self.staged.stage(replace, kind, |others, kind| {
+            check(&schema.with_pending(others), kind)
+        })?;
         self.revision += 1;
-        self.seq += 1;
-        let change = PendingChange {
-            id: format!("chg-{}", self.seq),
-            kind,
-        };
-        self.pending.push(change.clone());
         Ok(change)
     }
 
     /// Remove a staged change, and any staged change that needs it.
     pub fn discard(&mut self, id: &str) -> Result<(), StudioError> {
-        let before = self.pending.len();
-        let gone: Option<PendingChange> = self.pending.iter().find(|p| p.id == id).cloned();
-        self.pending.retain(|p| p.id != id);
-        if self.pending.len() == before {
-            return Err(StudioError::UnknownChange(id.to_string()));
-        }
+        self.staged.discard(id)?;
         self.revision += 1;
-        if let Some(ChangeKind::CreateCollection(c)) = gone.map(|g| g.kind) {
-            self.pending.retain(|p| match &p.kind {
-                ChangeKind::CreateIndex(i) => i.collection != c.name,
-                ChangeKind::AddReference(r) => {
-                    r.from_collection != c.name && r.to_collection != c.name
-                }
-                ChangeKind::CreateCollection(_) => true,
-            });
-        }
         Ok(())
     }
 
     pub fn clear(&mut self) {
-        self.pending.clear();
+        self.staged.clear();
         self.revision += 1;
     }
 
@@ -246,13 +113,13 @@ impl DesignerStore {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         let mut kept: Vec<PendingChange> = Vec::new();
-        for change in &self.pending {
+        for change in self.staged.pending() {
             match self.check(&kept, change.kind.clone()) {
                 Ok(_) => kept.push(change.clone()),
                 Err(e) => errors.push(format!("{}: {e}", change.title())),
             }
         }
-        let schema = self.schema().with_pending(&self.pending);
+        let schema = self.schema().with_pending(self.staged.pending());
         for r in schema.references.iter().filter(|r| r.state.is_draft()) {
             let Some(target) = schema.collection(&r.to_collection) else {
                 continue;
@@ -278,7 +145,7 @@ impl DesignerStore {
     /// What reviewing the staged changes reports, for a session running as
     /// `role`. A read-only session cannot apply.
     pub fn review(&self, role: &str, read_only: bool) -> ChangeReview {
-        let (blocks, unsupported) = ddl::blocks(&self.pending);
+        let (blocks, unsupported) = ddl::blocks(self.staged.pending());
         ChangeReview {
             revision: self.revision,
             blocks,
@@ -323,8 +190,7 @@ impl DesignerStore {
         }
         let mut applied = Vec::new();
         let mut failed = None;
-        while !self.pending.is_empty() {
-            let change = self.pending[0].clone();
+        while let Some(change) = self.staged.pending().first().cloned() {
             // Re-check against what the database holds now: another session
             // may have taken a name since the change was staged.
             let ok = self.check(&[], change.kind.clone());
@@ -350,7 +216,7 @@ impl DesignerStore {
                 }
             }
             applied.push(change.id.clone());
-            self.pending.remove(0);
+            self.staged.applied(&change.id);
         }
         self.revision += 1;
         Ok(ApplyReport { applied, failed })
@@ -361,6 +227,7 @@ impl DesignerStore {
 mod tests {
     use super::*;
     use crate::models::designer::new::{ConstraintKind, NewCollection, SchemaMode};
+    use crate::models::schema::FieldType;
 
     fn index(name: &str, collection: &str, field: &str, kind: IndexKind) -> ChangeKind {
         ChangeKind::CreateIndex(DesignIndex {

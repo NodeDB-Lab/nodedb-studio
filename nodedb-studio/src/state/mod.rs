@@ -25,6 +25,7 @@ pub mod query;
 pub mod record_editor;
 pub mod search;
 pub mod spatial;
+pub mod staged_changes;
 pub mod sync;
 pub mod timeseries;
 pub mod ui;
