@@ -13,9 +13,15 @@ use crate::services::backend::Backend;
 use crate::state::search::{IndexesUi, SearchUi};
 use crate::views::search::indexes::edit;
 
-/// Create the job the plan describes and show its run.
+/// Mark a rebuild write as running. False when one already is: a second
+/// click sends no second write.
+fn claim(mut i: Signal<IndexesUi>) -> bool {
+    let mut s = i.write();
+    !std::mem::replace(&mut s.plan_busy, true)
+}
+
+/// Create the job the plan describes and show its run. Claim first.
 async fn create(mut i: Signal<IndexesUi>, backend: Rc<dyn Backend>, plan: RebuildPlan) {
-    i.write().plan_busy = true;
     let out = backend
         .search_start_rebuild(&plan.index, plan.target_revision)
         .await;
@@ -75,6 +81,9 @@ pub fn RebuildSheet(index: String, error: Option<String>) -> Element {
                             let (backend, plan) = (backend.clone(), plan.clone());
                             move |_| {
                                 let Some(plan) = plan.clone() else { return };
+                                if !claim(i) {
+                                    return;
+                                }
                                 let backend = backend.clone();
                                 spawn_forever(create(i, backend, plan));
                             }
@@ -115,10 +124,9 @@ pub fn RebuildSheet(index: String, error: Option<String>) -> Element {
     }
 }
 
-/// Rebuild every index of `collection`, then read its indexes again
-/// whatever the outcome: an unknown outcome can have rebuilt them.
+/// Start a rebuild of the full-text indexes of `collection`, then read its
+/// indexes again whatever the outcome. Claim first.
 async fn reindex(mut i: Signal<IndexesUi>, backend: Rc<dyn Backend>, collection: String) {
-    i.write().plan_busy = true;
     let out = backend.search_reindex(&collection).await;
     let mut s = i.write();
     s.plan_busy = false;
@@ -162,7 +170,11 @@ pub fn ReindexSheet(collection: String, index: String, error: Option<String>) ->
                         disabled: busy,
                         onclick: {
                             let (backend, collection) = (backend.clone(), collection.clone());
-                            move |_| { spawn_forever(reindex(i, backend.clone(), collection.clone())); }
+                            move |_| {
+                                if claim(i) {
+                                    spawn_forever(reindex(i, backend.clone(), collection.clone()));
+                                }
+                            }
                         },
                         if busy { "Starting…" } else { "Start the rebuild" }
                     }

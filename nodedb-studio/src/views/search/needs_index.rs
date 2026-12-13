@@ -11,8 +11,20 @@ use crate::models::search::SearchCollection;
 use crate::services::backend::Backend;
 use crate::state::search::{IndexesUi, ResultsUi, SearchUi};
 
-/// Create the index, then read the collections again whatever the outcome:
-/// an unknown outcome can have created it.
+/// Mark `collection` as being indexed. False when it already is: a second
+/// click sends no second write.
+fn claim(mut r: Signal<ResultsUi>, collection: &str) -> bool {
+    let mut s = r.write();
+    if s.indexing.iter().any(|c| c == collection) {
+        return false;
+    }
+    s.indexing.push(collection.to_string());
+    s.index_error = s.index_error.take().filter(|(c, _)| c != collection);
+    true
+}
+
+/// Create the index on a claimed collection, then read the collections
+/// again whatever the outcome: an unknown outcome can have created it.
 async fn create(
     mut r: Signal<ResultsUi>,
     mut i: Signal<IndexesUi>,
@@ -20,15 +32,10 @@ async fn create(
     collection: String,
     field: String,
 ) {
-    {
-        let mut s = r.write();
-        s.indexing = Some(collection.clone());
-        s.index_error = None;
-    }
     let out = backend.search_create_index(&collection, &field).await;
     {
         let mut s = r.write();
-        s.indexing = None;
+        s.indexing.retain(|c| *c != collection);
         if let Err(e) = out {
             s.index_error = Some((collection, e.to_string()));
         }
@@ -44,7 +51,7 @@ pub fn NeedsIndex(collection: SearchCollection) -> Element {
     let first = collection.text_columns.first().cloned().unwrap_or_default();
     let mut field = use_signal(|| first);
     let name = collection.name.clone();
-    let busy = r.read().indexing.is_some();
+    let busy = r.read().indexing.contains(&name);
     let list = format!("srch-text-cols-{name}");
     rsx! {
         div { class: "empty-state",
@@ -75,6 +82,9 @@ pub fn NeedsIndex(collection: SearchCollection) -> Element {
                     onclick: {
                         let (backend, name) = (backend.clone(), name.clone());
                         move |_| {
+                            if !claim(r, &name) {
+                                return;
+                            }
                             let f = field.peek().trim().to_string();
                             spawn_forever(create(r, i, backend.clone(), name.clone(), f));
                         }
