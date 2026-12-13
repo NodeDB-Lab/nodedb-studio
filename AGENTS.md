@@ -81,7 +81,7 @@ binary counts as a `dx` bundle and loads no stylesheet. Scenes live in
 
 The mock is the default. CI, the tests, and the screenshot scenes use only the mock.
 
-Run the app on the real backend, against a NodeDB 0.6.2 server:
+Run the app on the real backend, against a NodeDB 0.7.0 server:
 
 ```bash
 NODEDB_STUDIO_BACKEND=native cargo run -p nodedb-studio
@@ -89,7 +89,7 @@ NODEDB_STUDIO_BACKEND=native cargo run -p nodedb-studio
 
 Any other non-empty value logs a warning and uses the mock.
 
-The live tests are `#[ignore]` and need a NodeDB 0.6.2 server:
+The live tests are `#[ignore]` and need a NodeDB 0.7.0 server:
 
 ```bash
 NODEDB_PROBE_ADDR=host:port NODEDB_PROBE_USER=... NODEDB_PROBE_PASSWORD=... \
