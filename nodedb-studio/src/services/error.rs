@@ -5,7 +5,7 @@
 //! affordance gated on `is_retriable()`.
 
 use nodedb_client::NodeDbError;
-use nodedb_types::error::ErrorDetails;
+use nodedb_types::error::{ErrorCode, ErrorDetails};
 use thiserror::Error;
 
 // The seam's Result error: returned by every `ConnectionService` method and
@@ -191,17 +191,29 @@ type Category = fn(NodeDbError) -> StudioError;
 
 impl From<NodeDbError> for StudioError {
     fn from(e: NodeDbError) -> Self {
-        // A variant added after nodedb-types 0.6.2 has no arm yet: it shows
+        // A variant added after nodedb-types 0.7.0 has no arm yet: it shows
         // as Server until it gets one.
-        category_of(e.details()).unwrap_or(StudioError::Server)(e)
+        category(&e).unwrap_or(StudioError::Server)(e)
     }
 }
 
-/// The category of each `ErrorDetails` variant nodedb-types 0.6.2 defines,
+/// The category of `e`. A code that shares its `ErrorDetails` variant with
+/// another code, and means something else, is matched by code first.
+fn category(e: &NodeDbError) -> Option<Category> {
+    // A write refused because stored bytes reached the quota. It shares
+    // `QuotaExceeded` with the connection caps, and only writes are refused.
+    if e.code() == ErrorCode::STORAGE_QUOTA_EXCEEDED {
+        return Some(StudioError::ReadOnly);
+    }
+    category_of(e.details())
+}
+
+/// The category of each `ErrorDetails` variant nodedb-types 0.7.0 defines,
 /// `None` only for a variant added later. The coverage test asserts `Some`
 /// for every code in `ErrorCode::ALL`, so a new variant that arrives with a
 /// new code fails it. A new variant that reuses an existing code is not
-/// caught: diff `details.rs` on every crate bump.
+/// caught, and neither is a new code that reuses an existing variant: diff
+/// `details.rs` and `code_table.rs` on every crate bump.
 fn category_of(details: &ErrorDetails) -> Option<Category> {
     // ErrorDetails is foreign and #[non_exhaustive] -> the `_` arm is
     // REQUIRED by the compiler. This is NOT a violation of the studio's
@@ -258,13 +270,17 @@ fn category_of(details: &ErrorDetails) -> Option<Category> {
         | D::LegalHoldActive { .. }
         | D::RetentionViolation { .. }
         | D::MirrorNotPromoted { .. }
-        | D::CloneWriteRequiresMaterialize { .. } => StudioError::ReadOnly,
+        | D::CloneWriteRequiresMaterialize { .. }
+        | D::ReadOnlySqlTransaction { .. } => StudioError::ReadOnly,
 
         // The request, the session, or the config must change: the same
         // request fails the same way. `ObjectNotReady` is an object in a state
         // that refuses the operation (`currval` before `nextval`, a CDC offset
         // out of range, an expired cursor). `Array` is mostly a bad array
-        // operation, though an engine fault shares the variant.
+        // operation, though an engine fault shares the variant. The data
+        // exceptions are a value the expression cannot take. The transaction
+        // refusals are a statement the block's state refuses: ROLLBACK, or a
+        // statement outside the block, clears them.
         D::Config
         | D::BadRequest
         | D::SqlNotEnabled
@@ -274,9 +290,20 @@ fn category_of(details: &ErrorDetails) -> Option<Category> {
         | D::UndefinedFunction { .. }
         | D::DivisionByZero
         | D::DataException { .. }
+        | D::InvalidArgumentForLogarithm { .. }
+        | D::InvalidArgumentForPowerFunction { .. }
+        | D::InvalidTextRepresentation { .. }
+        | D::InvalidDatetimeFormat { .. }
+        | D::DatetimeFieldOverflow { .. }
+        | D::DatatypeMismatch { .. }
+        | D::CardinalityViolation { .. }
         | D::InvalidLimitValue { .. }
         | D::ProgramLimitExceeded { .. }
         | D::ActiveSqlTransaction { .. }
+        | D::InFailedSqlTransaction
+        | D::NoActiveSqlTransaction
+        | D::InvalidSavepointSpecification { .. }
+        | D::InvalidTransactionState { .. }
         | D::ObjectNotReady { .. }
         | D::Array { .. }
         | D::PeriodLockMisconfigured { .. }
@@ -294,7 +321,8 @@ fn category_of(details: &ErrorDetails) -> Option<Category> {
         // Server-side faults, a spent statement or memory budget, and the
         // sync-only errors Studio never triggers. `Dispatch` also covers a
         // write whose outcome is unknown (its response channel closed), so it
-        // gets no Retry.
+        // gets no Retry. `MirrorSyncTimeout` is a write that committed while a
+        // sync mirror did not confirm it: a Retry would write it twice.
         D::DeadlineExceeded
         | D::MemoryExhausted { .. }
         | D::Dispatch { .. }
@@ -311,7 +339,8 @@ fn category_of(details: &ErrorDetails) -> Option<Category> {
         | D::MoveTenantSnapshotFailed { .. }
         | D::MoveTenantCutoverFailed { .. }
         | D::SyncDeltaRejected { .. }
-        | D::ShapeSubscriptionFailed { .. } => StudioError::Server,
+        | D::ShapeSubscriptionFailed { .. }
+        | D::MirrorSyncTimeout { .. } => StudioError::Server,
 
         _ => return None,
     };
@@ -321,13 +350,12 @@ fn category_of(details: &ErrorDetails) -> Option<Category> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodedb_types::error::ErrorCode;
     use std::mem::discriminant;
 
     const RETRY: bool = true;
     const FINAL: bool = false;
 
-    /// Every code nodedb-types 0.6.2 defines, with the category and Retry flag
+    /// Every code nodedb-types 0.7.0 defines, with the category and Retry flag
     /// Studio gives it. A crate bump that adds a code fails
     /// `every_error_code_has_a_deliberate_category_and_retry_flag` until the
     /// new code gets a row here and an arm in `category_of`.
@@ -355,6 +383,11 @@ mod tests {
             (C::TYPE_GUARD_VIOLATION, Conflict, FINAL),
             (C::TRANSACTION_ROLLBACK, Conflict, RETRY),
             (C::ACTIVE_SQL_TRANSACTION, Setup, FINAL),
+            (C::IN_FAILED_SQL_TRANSACTION, Setup, FINAL),
+            (C::NO_ACTIVE_SQL_TRANSACTION, Setup, FINAL),
+            (C::INVALID_SAVEPOINT_SPECIFICATION, Setup, FINAL),
+            (C::INVALID_TRANSACTION_STATE, Setup, FINAL),
+            (C::READ_ONLY_SQL_TRANSACTION, ReadOnly, FINAL),
             // Read path
             (C::COLLECTION_NOT_FOUND, NotFound, FINAL),
             (C::DOCUMENT_NOT_FOUND, NotFound, FINAL),
@@ -376,6 +409,13 @@ mod tests {
             (C::AMBIGUOUS_COLUMN, Setup, FINAL),
             (C::DATA_EXCEPTION, Setup, FINAL),
             (C::PROGRAM_LIMIT_EXCEEDED, Setup, FINAL),
+            (C::INVALID_ARGUMENT_FOR_LOGARITHM, Setup, FINAL),
+            (C::INVALID_ARGUMENT_FOR_POWER_FUNCTION, Setup, FINAL),
+            (C::INVALID_TEXT_REPRESENTATION, Setup, FINAL),
+            (C::INVALID_DATETIME_FORMAT, Setup, FINAL),
+            (C::DATETIME_FIELD_OVERFLOW, Setup, FINAL),
+            (C::DATATYPE_MISMATCH, Setup, FINAL),
+            (C::CARDINALITY_VIOLATION, Setup, FINAL),
             // Engine ops
             (C::ARRAY, Setup, FINAL),
             // Quota
@@ -383,6 +423,7 @@ mod tests {
             (C::TENANT_QUOTA_EXCEEDED, Connection, FINAL),
             (C::DATABASE_QUOTA_EXCEEDED, Connection, FINAL),
             (C::SERVER_OVERLOAD, Connection, RETRY),
+            (C::STORAGE_QUOTA_EXCEEDED, ReadOnly, FINAL),
             // Clone
             (C::CLONE_DEPTH_EXCEEDED, Setup, FINAL),
             (C::CANNOT_CLONE_MIRROR, Setup, FINAL),
@@ -393,6 +434,7 @@ mod tests {
             (C::MIRROR_READ_ONLY, ReadOnly, FINAL),
             (C::STALE_READ_NOT_LEADER, Connection, FINAL),
             (C::MIRROR_NOT_PROMOTED, ReadOnly, FINAL),
+            (C::MIRROR_SYNC_TIMEOUT, Server, FINAL),
             (C::CANNOT_DROP_DEFAULT_DATABASE, Setup, FINAL),
             // Move tenant
             (C::MOVE_TENANT_DRAIN_TIMEOUT, Server, FINAL),
@@ -452,7 +494,7 @@ mod tests {
                 continue;
             };
             let wire = NodeDbError::from_wire(code, "msg");
-            if category_of(wire.details()).is_none() {
+            if super::category(&wire).is_none() {
                 mismatches.push(format!("{code}: no arm in category_of"));
                 continue;
             }

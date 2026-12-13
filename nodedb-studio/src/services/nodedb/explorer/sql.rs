@@ -112,14 +112,14 @@ impl Meta {
     }
 
     /// The fields a text search reads, each name checked. A schemaless
-    /// collection declares no fields, and 0.6.2 has no statement that matches
+    /// collection declares no fields, and 0.7.0 has no statement that matches
     /// text anywhere in a document: `document` reads as NULL in a filter and
     /// `text_match` needs a full-text index (checked live).
     fn text_fields(&self) -> Result<Vec<&str>, StudioError> {
         if !self.schema.typed_headers {
             return Err(StudioError::Unsupported {
                 what: format!(
-                    "text search on schemaless collection {}: NodeDB 0.6.2 has no statement that \
+                    "text search on schemaless collection {}: NodeDB 0.7.0 has no statement that \
                      matches text anywhere in a document. Filter by a field instead.",
                     self.collection
                 ),
@@ -328,7 +328,7 @@ fn canonical(value: &Value, out: &mut String) {
 
 /// FNV-1a over the record's canonical text, so equal content gives an equal
 /// number.
-// ponytail: the server exposes no per-record revision in 0.6.2, so this
+// ponytail: the server exposes no per-record revision in 0.7.0, so this
 // content fingerprint stands in for it. It detects any change since the read
 // and not the order of changes. Replace it when the server exposes one.
 pub(in crate::services::nodedb) fn revision(value: &Value) -> u64 {
@@ -594,7 +594,7 @@ pub(in crate::services::nodedb) mod tests {
             ..RecordQuery::new(5)
         };
         match page_statements(&schemaless(), &q, 0) {
-            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.6.2"), "{what}"),
+            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.7.0"), "{what}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
         assert!(page_statements(&schemaless(), &RecordQuery::new(5), 0).is_ok());

@@ -1,10 +1,11 @@
 //! Graph edges, read and removed through `MATCH` and `GRAPH` statements.
 //!
 //! A graph is an overlay on a document collection: its nodes are that
-//! collection's ids, and an edge is `(from, label, to)`. The server has no
-//! statement that pages edges. `MATCH (a)-[r]->(b)` lists every edge as
-//! `a`, `r = "a|label|b"` and `b`, and ignores `LIMIT`. So a read lists them
-//! all and pages here. Properties come from one `GRAPH TRAVERSE ... DEPTH 1`
+//! collection's ids, and an edge is `(from, label, to)` plus an edge id. The
+//! id is empty for an edge inserted without `ID`, so parallel edges differ by
+//! it alone. The server has no statement that pages edges.
+//! `MATCH (a)-[r]->(b)` lists every edge as `a`, `r = "a|label|b"`, `b` and
+//! `id(r)`, and ignores `LIMIT`. So a read lists them all and pages here. Properties come from one `GRAPH TRAVERSE ... DEPTH 1`
 //! per distinct source node on the page. Node and graph names are bound as
 //! parameters. The server reports no node type, so `NodeRef.kind` is empty.
 
@@ -14,7 +15,6 @@ use nodedb_client::{NodeDb, QueryResult};
 use nodedb_types::Value;
 
 use crate::models::graph::records::{Edge, EdgePage, EdgeQuery, NodeRef};
-use crate::models::records::json::parse_object;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::records::write_error;
@@ -23,11 +23,22 @@ use crate::services::nodedb::sql::ident;
 /// One listed edge, before its properties are read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::services::nodedb) struct EdgeKey {
-    /// The server's own name for the edge, `from|label|to`.
+    /// Studio's name for the edge: `from|label|to`, then `#<edge id>` when
+    /// the edge has one.
     pub id: String,
     pub from: String,
     pub label: String,
     pub to: String,
+    /// The server's edge id, empty for an edge inserted without `ID`.
+    pub edge_id: String,
+}
+
+fn studio_id(from: &str, label: &str, to: &str, edge_id: &str) -> String {
+    if edge_id.is_empty() {
+        format!("{from}|{label}|{to}")
+    } else {
+        format!("{from}|{label}|{to}#{edge_id}")
+    }
 }
 
 fn malformed(reason: String) -> StudioError {
@@ -41,9 +52,10 @@ fn text(value: &Value) -> Option<&str> {
     }
 }
 
-/// The edges a `MATCH (a)-[r]->(b) RETURN a, r, b` result lists. The label is
-/// what `r` holds between `a|` and `|b`, so an id that contains `|` still
-/// splits right.
+/// The edges a `MATCH (a)-[r]->(b) RETURN a, r, b, id(r) AS eid` result
+/// lists. The label is what `r` holds between `a|` and `|b`, so an id that
+/// contains `|` still splits right. Two edges with one Studio id are an
+/// error: removing one could remove the other.
 pub(in crate::services::nodedb) fn edge_keys(
     result: &QueryResult,
 ) -> Result<Vec<EdgeKey>, StudioError> {
@@ -55,18 +67,20 @@ pub(in crate::services::nodedb) fn edge_keys(
             .iter()
             .position(|c| c == name)
             .ok_or_else(|| StudioError::UnexpectedColumns {
-                expected: "a, r, b".to_string(),
+                expected: "a, r, b, eid".to_string(),
                 got: result.columns.join(", "),
             })
     };
-    let (a, r, b) = (at("a")?, at("r")?, at("b")?);
-    result
+    let (a, r, b, eid) = (at("a")?, at("r")?, at("b")?, at("eid")?);
+    let mut keys = result
         .rows
         .iter()
         .map(|row| {
             let cell = |i: usize| row.get(i).and_then(text);
-            let (Some(from), Some(id), Some(to)) = (cell(a), cell(r), cell(b)) else {
-                return Err(malformed("an edge row is not three strings".to_string()));
+            let (Some(from), Some(id), Some(to), Some(edge_id)) =
+                (cell(a), cell(r), cell(b), cell(eid))
+            else {
+                return Err(malformed("an edge row is not four strings".to_string()));
             };
             let label = id
                 .strip_prefix(from)
@@ -75,13 +89,19 @@ pub(in crate::services::nodedb) fn edge_keys(
                 .and_then(|s| s.strip_suffix('|'))
                 .ok_or_else(|| malformed(format!("edge `{id}` is not `{from}|label|{to}`")))?;
             Ok(EdgeKey {
-                id: id.to_string(),
+                id: studio_id(from, label, to, edge_id),
                 from: from.to_string(),
                 label: label.to_string(),
                 to: to.to_string(),
+                edge_id: edge_id.to_string(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, StudioError>>()?;
+    keys.sort();
+    if let Some(w) = keys.windows(2).find(|w| w[0].id == w[1].id) {
+        return Err(malformed(format!("two edges share the id `{}`", w[0].id)));
+    }
+    Ok(keys)
 }
 
 /// The edges `query` keeps, in id order, and every relation the graph holds.
@@ -108,14 +128,12 @@ pub(in crate::services::nodedb) fn select_edges(
 pub(in crate::services::nodedb) fn traversed_properties(
     result: &QueryResult,
 ) -> Result<HashMap<String, Value>, StudioError> {
-    let json = result
+    let cell = result
         .rows
         .first()
         .and_then(|r| r.first())
-        .and_then(text)
         .ok_or_else(|| malformed("GRAPH TRAVERSE returned no result cell".to_string()))?;
-    let parsed = parse_object(json, &[]).map_err(|e| malformed(e.message))?;
-    let Value::Object(top) = parsed else {
+    let Value::Object(top) = cell else {
         return Err(malformed(
             "GRAPH TRAVERSE result is not an object".to_string(),
         ));
@@ -134,7 +152,8 @@ pub(in crate::services::nodedb) fn traversed_properties(
                 .get("properties")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(HashMap::new()));
-            out.insert(format!("{from}|{label}|{to}"), props);
+            let edge_id = part("id").unwrap_or_default();
+            out.insert(studio_id(from, label, to, edge_id), props);
         }
     }
     Ok(out)
@@ -145,7 +164,7 @@ impl NodeDbConnectionService {
         let client = self.client(None)?;
         let result = client
             .execute_sql(
-                "MATCH (a)-[r]->(b) IN $1 RETURN a, r, b",
+                "MATCH (a)-[r]->(b) IN $1 RETURN a, r, b, id(r) AS eid",
                 &[Value::String(ident(graph, "graph")?.to_string())],
             )
             .await?;
@@ -228,17 +247,22 @@ impl NodeDbConnectionService {
             .into_iter()
             .find(|e| e.id == id)
             .ok_or_else(missing)?;
+        // Without `ID` the server deletes only the edge that has none.
+        let mut params = vec![
+            Value::String(graph.to_string()),
+            Value::String(edge.from),
+            Value::String(edge.to),
+            Value::String(edge.label),
+        ];
+        let sql = if edge.edge_id.is_empty() {
+            "GRAPH DELETE EDGE IN $1 FROM $2 TO $3 TYPE $4"
+        } else {
+            params.push(Value::String(edge.edge_id));
+            "GRAPH DELETE EDGE IN $1 FROM $2 TO $3 TYPE $4 ID $5"
+        };
         let result = self
             .client(None)?
-            .execute_sql(
-                "GRAPH DELETE EDGE IN $1 FROM $2 TO $3 TYPE $4",
-                &[
-                    Value::String(graph.to_string()),
-                    Value::String(edge.from),
-                    Value::String(edge.to),
-                    Value::String(edge.label),
-                ],
-            )
+            .execute_sql(sql, &params)
             .await
             .map_err(|e| write_error(e, "DELETE", graph))?;
         if result.rows_affected == 0 {
@@ -252,9 +276,9 @@ impl NodeDbConnectionService {
 mod tests {
     use super::*;
 
-    fn listing(rows: &[[&str; 3]]) -> QueryResult {
+    fn listing(rows: &[[&str; 4]]) -> QueryResult {
         QueryResult {
-            columns: vec!["a".into(), "r".into(), "b".into()],
+            columns: vec!["a".into(), "r".into(), "b".into(), "eid".into()],
             rows: rows
                 .iter()
                 .map(|r| r.iter().map(|c| Value::String((*c).into())).collect())
@@ -267,8 +291,8 @@ mod tests {
     #[test]
     fn a_listing_splits_each_edge_into_from_label_and_to() {
         let keys = edge_keys(&listing(&[
-            ["a", "a|KNOWS|b", "b"],
-            ["x|y", "x|y|L|z", "z"],
+            ["a", "a|KNOWS|b", "b", ""],
+            ["x|y", "x|y|L|z", "z", ""],
         ]))
         .expect("splits");
         assert_eq!(
@@ -279,7 +303,7 @@ mod tests {
             keys[1].label, "L",
             "a pipe inside a node id still splits right"
         );
-        assert!(edge_keys(&listing(&[["a", "a|KNOWS|c", "b"]])).is_err());
+        assert!(edge_keys(&listing(&[["a", "a|KNOWS|c", "b", ""]])).is_err());
         assert!(edge_keys(&listing(&[])).expect("no edges").is_empty());
         assert!(
             matches!(
@@ -291,11 +315,32 @@ mod tests {
     }
 
     #[test]
+    fn parallel_edges_differ_by_edge_id_and_a_shared_id_is_an_error() {
+        let keys = edge_keys(&listing(&[
+            ["a", "a|KNOWS|b", "b", ""],
+            ["a", "a|KNOWS|b", "b", "second"],
+        ]))
+        .expect("splits");
+        let ids: Vec<_> = keys
+            .iter()
+            .map(|k| (k.id.as_str(), k.edge_id.as_str()))
+            .collect();
+        assert_eq!(ids, [("a|KNOWS|b", ""), ("a|KNOWS|b#second", "second")]);
+        assert!(
+            edge_keys(&listing(&[
+                ["a", "a|KNOWS|b", "b", ""],
+                ["a", "a|KNOWS|b", "b", ""],
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn a_query_filters_by_relation_and_text_then_the_page_counts_what_is_left() {
         let all = edge_keys(&listing(&[
-            ["a", "a|KNOWS|b", "b"],
-            ["a", "a|LIKES|c", "c"],
-            ["b", "b|KNOWS|c", "c"],
+            ["a", "a|KNOWS|b", "b", ""],
+            ["a", "a|LIKES|c", "c", ""],
+            ["b", "b|KNOWS|c", "c", ""],
         ]))
         .expect("splits");
         let by_relation = EdgeQuery {
@@ -314,16 +359,36 @@ mod tests {
 
     #[test]
     fn traverse_properties_key_by_edge_id() {
-        let json = r#"{"nodes":[],"edges":[{"from":"a","to":"b","label":"KNOWS","properties":{"since":2020}},{"from":"a","to":"c","label":"LIKES","properties":{}}]}"#;
+        let edge = |to: &str, id: Option<&str>, since: i64| {
+            let mut e: HashMap<String, Value> = [("from", "a"), ("to", to), ("label", "KNOWS")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), Value::String(v.into())))
+                .collect();
+            if let Some(id) = id {
+                e.insert("id".into(), Value::String(id.into()));
+            }
+            let props = HashMap::from([("since".to_string(), Value::Integer(since))]);
+            e.insert("properties".into(), Value::Object(props));
+            Value::Object(e)
+        };
+        let top = HashMap::from([(
+            "edges".to_string(),
+            Value::Array(vec![edge("b", None, 2020), edge("b", Some("second"), 2021)]),
+        )]);
         let result = QueryResult {
             columns: vec!["result".into()],
-            rows: vec![vec![Value::String(json.into())]],
+            rows: vec![vec![Value::Object(top)]],
             rows_affected: 0,
             command: None,
         };
-        let props = traversed_properties(&result).expect("parses");
+        let props = traversed_properties(&result).expect("reads");
         assert_eq!(props.len(), 2);
-        assert!(matches!(&props["a|KNOWS|b"], Value::Object(m) if m.contains_key("since")));
+        let since = |id: &str| match &props[id] {
+            Value::Object(m) => m.get("since").cloned(),
+            _ => None,
+        };
+        assert_eq!(since("a|KNOWS|b"), Some(Value::Integer(2020)));
+        assert_eq!(since("a|KNOWS|b#second"), Some(Value::Integer(2021)));
         assert!(traversed_properties(&QueryResult::empty()).is_err());
     }
 
@@ -347,6 +412,9 @@ mod tests {
             ),
             format!("GRAPH INSERT EDGE IN '{name}' FROM 'a' TO 'c' TYPE 'LIKES'"),
             format!("GRAPH INSERT EDGE IN '{name}' FROM 'b' TO 'c' TYPE 'KNOWS'"),
+            format!(
+                "GRAPH INSERT EDGE IN '{name}' FROM 'a' TO 'b' TYPE 'KNOWS' ID 'second' PROPERTIES '{{\"since\": 2021}}'"
+            ),
         ] {
             c.query(&sql).await.expect("seeds");
         }
@@ -359,15 +427,20 @@ mod tests {
         let name = "studio_probe_x_graph";
         seed(&svc, name).await;
         let all = svc.edges(name, &EdgeQuery::new(2)).await.expect("page 0");
-        assert_eq!((all.total, all.edges.len()), (3, 2));
+        assert_eq!((all.total, all.edges.len()), (4, 2));
         assert_eq!(all.relations, ["KNOWS", "LIKES"]);
+        let since = |e: &Edge| match &e.properties {
+            Value::Object(m) => m.get("since").cloned(),
+            _ => None,
+        };
         let first = &all.edges[0];
         assert_eq!(first.id, "a|KNOWS|b");
         assert_eq!((first.from.id.as_str(), first.to.id.as_str()), ("a", "b"));
         assert_eq!(first.from.collection, name);
-        assert!(
-            matches!(&first.properties, Value::Object(m) if m.get("since") == Some(&Value::Integer(2020)))
-        );
+        assert_eq!(since(first), Some(Value::Integer(2020)));
+        let parallel = &all.edges[1];
+        assert_eq!(parallel.id, "a|KNOWS|b#second");
+        assert_eq!(since(parallel), Some(Value::Integer(2021)));
         let second = svc
             .edges(
                 name,
@@ -378,7 +451,7 @@ mod tests {
             )
             .await
             .expect("page 1");
-        assert_eq!(second.edges.len(), 1);
+        assert_eq!(second.edges.len(), 2);
 
         let knows = svc
             .edges(
@@ -390,7 +463,7 @@ mod tests {
             )
             .await
             .expect("filtered");
-        assert_eq!(knows.total, 2);
+        assert_eq!(knows.total, 3);
         let text = svc
             .edges(
                 name,
@@ -402,6 +475,15 @@ mod tests {
             .await
             .expect("text");
         assert_eq!(text.total, 1);
+
+        // Removing the parallel edge leaves the one without an id.
+        svc.delete_edge(name, "a|KNOWS|b#second")
+            .await
+            .expect("delete");
+        let left = svc.edges(name, &EdgeQuery::new(10)).await.expect("after");
+        assert_eq!(left.total, 3);
+        assert_eq!(left.edges[0].id, "a|KNOWS|b");
+        assert_eq!(since(&left.edges[0]), Some(Value::Integer(2020)));
 
         svc.delete_edge(name, "a|LIKES|c").await.expect("delete");
         assert_eq!(
@@ -424,11 +506,13 @@ mod tests {
             .await
             .expect("no edges");
         assert_eq!((empty.total, empty.edges.len()), (0, 0));
-        assert!(matches!(
-            svc.edges("studio_probe_x_no_such_graph", &EdgeQuery::new(10))
-                .await,
-            Err(StudioError::NotFound(_))
-        ));
+        // NodeDB 0.7.0 answers `MATCH` on a missing collection with no rows
+        // and no error, so a missing graph reads as one with no edges.
+        let missing = svc
+            .edges("studio_probe_x_no_such_graph", &EdgeQuery::new(10))
+            .await
+            .expect("no error");
+        assert_eq!(missing.total, 0);
     }
 
     #[tokio::test]

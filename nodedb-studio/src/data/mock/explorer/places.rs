@@ -11,9 +11,12 @@ const PLACES: usize = 104;
 const CATEGORIES: [&str; 6] = ["cafe", "park", "library", "transit", "museum", "landmark"];
 
 fn point(lon: f64, lat: f64) -> Value {
-    Value::Geometry(Geometry::Point {
-        coordinates: [lon, lat],
-    })
+    Value::Geometry(
+        Geometry::Point {
+            coordinates: [lon, lat],
+        }
+        .into(),
+    )
 }
 
 fn place(i: usize) -> Record {
@@ -70,9 +73,10 @@ pub const PLACES_SET: Dataset = Dataset {
 /// The point a record's geometry holds, as longitude and latitude.
 pub fn lon_lat(record: &Record) -> Option<(f64, f64)> {
     match record.get("geometry") {
-        Some(Value::Geometry(Geometry::Point { coordinates })) => {
-            Some((coordinates[0], coordinates[1]))
-        }
+        Some(Value::Geometry(g)) => match g.geometry() {
+            Geometry::Point { coordinates } => Some((coordinates[0], coordinates[1])),
+            _ => None,
+        },
         _ => None,
     }
 }

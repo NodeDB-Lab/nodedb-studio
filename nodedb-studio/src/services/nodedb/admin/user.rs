@@ -1,4 +1,4 @@
-//! Creating a user on NodeDB 0.6.2.
+//! Creating a user on NodeDB 0.7.0.
 //!
 //! `CREATE USER <name> WITH PASSWORD '<pw>' [ROLE <role>]` is the only way
 //! to create a user. It takes no bound `$n`, so the password enters the
@@ -115,7 +115,7 @@ pub(in crate::services::nodedb) fn plan_create(
         PrincipalKind::User => {}
         PrincipalKind::ServiceAccount => {
             return fail(
-                "Studio does not create service accounts on NodeDB 0.6.2: the server lists none, so Studio could not show or check one."
+                "Studio does not create service accounts on NodeDB 0.7.0: the server lists none, so Studio could not show or check one."
                     .to_string(),
             );
         }

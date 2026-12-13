@@ -15,13 +15,13 @@ use crate::models::admin::access::{
 use crate::services::error::StudioError;
 use crate::services::nodedb::admin::access::{Grant, NO_DATABASE, RoleRow, UserRow};
 
-/// What the access lists leave out because NodeDB 0.6.2 reports it nowhere.
-const USER_TENANT_GRANTS: &str = "NodeDB 0.6.2 does not list a tenant-wide grant made to a user itself (GRANT … ON TENANT … TO <user>). Such a grant does not show here.";
+/// What the access lists leave out because NodeDB 0.7.0 reports it nowhere.
+const USER_TENANT_GRANTS: &str = "NodeDB 0.7.0 does not list a tenant-wide grant made to a user itself (GRANT … ON TENANT … TO <user>). Such a grant does not show here.";
 /// The server lists no database grant, and a user who is not a superuser
 /// opens only the default database and the databases granted to it
 /// (`session_auth/identity.rs`, `authorization/service.rs`).
-const USER_DATABASE_GRANTS: &str = "NodeDB 0.6.2 does not list database grants (GRANT … ON DATABASE … TO <user>). This user opens the default database and each database granted to it, and no other. A row in another database applies only if such a grant exists.";
-const HOLDER_DATABASE_GRANTS: &str = "NodeDB 0.6.2 does not list database grants (GRANT … ON DATABASE … TO <user>). A holder who is not a superuser opens the default database and each database granted to it, and no other.";
+const USER_DATABASE_GRANTS: &str = "NodeDB 0.7.0 does not list database grants (GRANT … ON DATABASE … TO <user>). This user opens the default database and each database granted to it, and no other. A row in another database applies only if such a grant exists.";
+const HOLDER_DATABASE_GRANTS: &str = "NodeDB 0.7.0 does not list database grants (GRANT … ON DATABASE … TO <user>). A holder who is not a superuser opens the default database and each database granted to it, and no other.";
 
 /// The privileges one server permission name holds. The server's set is
 /// closed, so any other name is an error, never a silent drop.
@@ -39,7 +39,7 @@ fn privileges(permission: &str) -> Result<Vec<Privilege>, StudioError> {
         other => {
             return Err(StudioError::MalformedRows {
                 reason: format!(
-                    "permission `{other}` is not one NodeDB 0.6.2 defines, so Studio cannot show what it allows"
+                    "permission `{other}` is not one NodeDB 0.7.0 defines, so Studio cannot show what it allows"
                 ),
             });
         }

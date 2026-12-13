@@ -15,7 +15,7 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::arrays::no_array_source;
-use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::sql::quoted;
 
 /// `SHOW COLLECTIONS` reports an array with this `partition_strategy`.
 const ARRAY_STRATEGY: &str = "array";
@@ -132,7 +132,7 @@ fn parse_type(raw: &str) -> FieldType {
             precision: Some(typmod.precision()),
             scale: Some(typmod.scale()),
         },
-        // Checked live on 0.6.2: a bare DECIMAL or NUMERIC stores `3.14159`
+        // Checked live on 0.7.0: a bare DECIMAL or NUMERIC stores `3.14159`
         // as given, so it has no limit for the editor to enforce.
         ColumnType::Decimal(None) => FieldType::Decimal {
             precision: None,
@@ -336,7 +336,7 @@ impl ExplorerData for NodeDbConnectionService {
                 profile_of_describe(
                     &name,
                     &self
-                        .table(&format!("DESCRIBE {}", ident(&name, "collection")?))
+                        .table(&format!("DESCRIBE {}", quoted(&name, "collection")?))
                         .await?,
                 )?
             };
@@ -355,10 +355,12 @@ impl ExplorerData for NodeDbConnectionService {
     async fn collection_schema(&self, collection: &str) -> Result<CollectionSchema, StudioError> {
         // An unknown collection fails here with the server's not-found error.
         // `SHOW INDEXES ON` would answer an empty list instead.
-        let collection = ident(collection, "collection")?;
-        let describe = self.table(&format!("DESCRIBE {collection}")).await?;
+        // Quoted, a name the catalog listed reads as written. Writes keep
+        // to bare names: see `meta`.
+        let name = quoted(collection, "collection")?;
+        let describe = self.table(&format!("DESCRIBE {name}")).await?;
         let profile = profile_of_describe(collection, &describe)?;
-        let indexes = decode_indexes(&self.table(&format!("SHOW INDEXES ON {collection}")).await?)?;
+        let indexes = decode_indexes(&self.table(&format!("SHOW INDEXES ON {name}")).await?)?;
         schema_of(collection, profile, &describe, &indexes)
     }
     async fn collection_access(&self, collection: &str) -> Result<CollectionAccess, StudioError> {
@@ -499,7 +501,7 @@ mod tests {
                 },
             ),
             // `DESCRIBE` prints a bare DECIMAL or NUMERIC as written (live,
-            // 0.6.2): no limit.
+            // 0.7.0): no limit.
             (
                 "DECIMAL",
                 FieldType::Decimal {
@@ -627,7 +629,8 @@ mod tests {
     #[tokio::test]
     async fn a_name_outside_the_identifier_set_is_refused_before_the_server() {
         let svc = NodeDbConnectionService::default();
-        for bad in ["a; DROP", ""] {
+        // Any other name goes quoted, where it cannot leave its quotes.
+        for bad in ["", "a\"; DROP", "a\nb"] {
             assert!(
                 matches!(
                     svc.collection_schema(bad).await,

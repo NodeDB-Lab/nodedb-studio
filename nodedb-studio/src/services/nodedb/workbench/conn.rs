@@ -29,11 +29,12 @@ use crate::services::nodedb::service::{Session, next_id};
 use crate::services::nodedb::workbench::tx::Tx;
 
 /// A failed block refuses every statement except transaction control. This
-/// read answers in an open block and is refused in a failed one.
+/// read answers `on` or `off` in an open block and is refused in a failed
+/// one.
 const PROBE: &str = "SHOW transaction_read_only";
 
 /// A connection idle this long is checked with the server before its next
-/// call. 0.6.2 closes a native session idle for `idle_timeout_secs` (3600 s
+/// call. 0.7.0 closes a native session idle for `idle_timeout_secs` (3600 s
 /// by default), and rolls its transaction back.
 pub(in crate::services::nodedb) const IDLE_PROBE_AFTER: Duration = Duration::from_secs(30);
 
@@ -139,13 +140,16 @@ pub(in crate::services::nodedb) fn ended(
     }
 }
 
-/// Whether the server holds the transaction failed.
-pub(in crate::services::nodedb) async fn failed_on(
+/// `None` when the server holds the transaction failed, else whether it is
+/// read-only.
+pub(in crate::services::nodedb) async fn probe(
     conn: &mut NativeConnection,
-) -> Result<bool, Gone> {
-    Ok(bounded(CONTROL_LIMIT, conn.execute_sql(PROBE))
-        .await?
-        .is_err())
+) -> Result<Option<bool>, Gone> {
+    let answer = bounded(CONTROL_LIMIT, conn.execute_sql(PROBE)).await?;
+    Ok(answer.ok().map(|r| {
+        let setting = r.rows.first().and_then(|row| row.first());
+        setting.and_then(Value::as_str) == Some("on")
+    }))
 }
 
 /// Open a statement connection, as the pool would.
@@ -336,7 +340,7 @@ impl NodeDbConnectionService {
             if !idle {
                 return Ok(lease);
             }
-            match failed_on(lease.conn()?).await {
+            match probe(lease.conn()?).await {
                 Ok(_) => return Ok(lease),
                 Err(Gone(detail)) => {
                     let in_tx = lease.tx.is_some();

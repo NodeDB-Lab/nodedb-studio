@@ -3,7 +3,7 @@
 
 use dioxus::prelude::*;
 use nodedb_types::Value;
-use nodedb_types::geometry::Geometry;
+use nodedb_types::geometry::{Geometry, Srid};
 
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
@@ -35,26 +35,37 @@ pub fn geojson_text(schema: &CollectionSchema, record: &Record) -> String {
             format!("    \"{}\": \"{}\"", f.name, v.replace('"', "\\\""))
         })
         .collect();
-    match geometry {
-        Some(Value::Geometry(Geometry::Point { coordinates })) => format!(
+    match (geometry, geometry.and_then(lon_lat)) {
+        (_, Some(coordinates)) => format!(
             "{{\n  \"type\": \"Feature\",\n  \"geometry\": {{\n    \"type\": \"Point\",\n    \"coordinates\": [{}, {}]\n  }},\n  \"properties\": {{\n{}\n  }}\n}}",
             coordinates[0],
             coordinates[1],
             props.join(",\n")
         ),
-        Some(other) => pretty(other, &[]),
-        None => "{}".to_string(),
+        (Some(other), None) => pretty(other, &[]),
+        (None, None) => "{}".to_string(),
+    }
+}
+
+/// A WGS 84 point as `[longitude, latitude]`. A point in any other SRID
+/// holds other units, so it is not one.
+fn lon_lat(value: &Value) -> Option<[f64; 2]> {
+    match value {
+        Value::Geometry(g) if g.srid == Srid::WGS84 => match g.geometry() {
+            Geometry::Point { coordinates } => Some(*coordinates),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
 /// The point of a feature, as longitude and latitude.
 fn point(schema: &CollectionSchema, record: &Record) -> Option<(f64, f64)> {
-    match schema.geometry().and_then(|(f, _)| record.get(&f.name)) {
-        Some(Value::Geometry(Geometry::Point { coordinates })) => {
-            Some((coordinates[0], coordinates[1]))
-        }
-        _ => None,
-    }
+    schema
+        .geometry()
+        .and_then(|(f, _)| record.get(&f.name))
+        .and_then(lon_lat)
+        .map(|[lon, lat]| (lon, lat))
 }
 
 /// A small position preview: a graticule, the point, and its coordinates.

@@ -1,6 +1,6 @@
 //! Record reads and writes against a live server.
 //!
-//! 0.6.2 exposes no per-record revision. `Record.revision` is a fingerprint of
+//! 0.7.0 exposes no per-record revision. `Record.revision` is a fingerprint of
 //! the record's content (`explorer::sql::revision`). A write reads the record
 //! again, compares fingerprints, and refuses a stale one with
 //! `StudioError::RevisionConflict`. The write itself then names, in its
@@ -152,7 +152,17 @@ impl NodeDbConnectionService {
     }
 
     async fn stored(&self, meta: &Meta, id: &str) -> Result<Record, StudioError> {
-        let result = self.read(&select_one(meta, id)?).await?;
+        let mut result = self.read(&select_one(meta, id)?).await?;
+        // 0.7.0 answers a keyed read of a document whose id it generated
+        // without the key column. The one row it matched by key is that
+        // record.
+        if let Some(key) = meta.schema.id_field.as_deref()
+            && !result.columns.iter().any(|c| c == key)
+            && let [row] = result.rows.as_mut_slice()
+        {
+            row.push(meta.id_value(id)?);
+            result.columns.push(key.to_string());
+        }
         // A keyed read returns the one row. A keyless read returns every row
         // at the id's time: the one `records_of` names `id` is the record.
         let keyed = meta.schema.id_field.is_some();
@@ -196,14 +206,17 @@ impl NodeDbConnectionService {
         let result = self
             .run(&statement, |e| write_error(e, "INSERT", &meta.collection))
             .await?;
-        match records_of(&meta, &result)?.into_iter().next() {
-            Some(record) => Ok(record),
-            // A server that returns no row for RETURNING: read the record back.
-            None => match id {
-                Some(id) => self.stored(&meta, id).await,
-                None => Err(inserted_unseen(&meta.collection)),
-            },
-        }
+        let id = match records_of(&meta, &result)?.into_iter().next() {
+            Some(record) => record.id,
+            // A server that returns no row for RETURNING.
+            None => id
+                .map(str::to_string)
+                .ok_or_else(|| inserted_unseen(&meta.collection))?,
+        };
+        // 0.7.0 types a RETURNING row apart from a SELECT row: a UUID comes
+        // back as text. The record and its fingerprint come from a read, as
+        // every later write compares them with one.
+        self.stored(&meta, &id).await
     }
 
     /// The stored record, after a check that nobody changed it since the
@@ -546,6 +559,9 @@ mod tests {
             .await
             .expect("server id");
         assert!(!auto.id.is_empty());
+        // 0.7.0 reads it back by key without its id column.
+        let again = svc.record(name, &auto.id).await.expect("read by its id");
+        assert_eq!(again, auto);
         let next = obj(&[("id", s("d1")), ("name", s("dee2"))]);
         let saved = svc
             .update_record(name, "d1", made.revision, next)
@@ -564,7 +580,7 @@ mod tests {
             ..RecordQuery::new(10)
         };
         match svc.records(name, &search).await {
-            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.6.2"), "{what}"),
+            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.7.0"), "{what}"),
             other => panic!("text search on a schemaless collection must refuse, got {other:?}"),
         }
     }
@@ -909,8 +925,13 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name}: insert: {e}"));
             let meta = svc.meta(name).await.expect("meta");
             if columns.contains("dn DECIMAL") {
-                // A bare DECIMAL keeps its places and the editor sets no limit.
-                assert_eq!(read.get("dn"), Some(&s("3.14159")), "{name}");
+                // A bare DECIMAL keeps its places and the editor sets no
+                // limit. 0.7.0 sends it as a decimal, not as text.
+                assert!(
+                    matches!(read.get("dn"), Some(Value::Decimal(d)) if d.to_string() == "3.14159"),
+                    "{name}: {:?}",
+                    read.get("dn")
+                );
                 assert_eq!(
                     meta.schema.field("dn").map(|f| f.ty),
                     Some(crate::models::schema::FieldType::Decimal {
@@ -926,10 +947,10 @@ mod tests {
             // A guard the server does not match on an unchanged record is a
             // refusal that names it, never a conflict.
             let write = delete_statement(&meta, &read.id, &read.value).expect("builds");
-            // A declared UUID stays out. Schemaless `u` is text, and guards.
+            // A UUID guards, declared or schemaless text.
             assert_eq!(
                 write.guards.iter().any(|g| g == "u"),
-                columns.is_empty(),
+                read.get("u").is_some(),
                 "{name}: {:?}",
                 write.guards
             );
@@ -999,13 +1020,13 @@ mod tests {
         }
     }
 
-    /// Documents a 0.6.2 defect: bytes written over the native protocol
-    /// read back as other bytes or as text. Studio refuses to write bytes
-    /// because of it. When this test fails, the server stores bytes as
-    /// written: lift `NO_BYTES` in `explorer::write`.
+    /// 0.7.0 stores bytes written over the native protocol as written in a
+    /// strict or schemaless collection, so Studio writes them there. A
+    /// key-value entry still reads them back as text: when that part fails,
+    /// lift `NO_KV_BYTES` in `explorer::write`.
     #[tokio::test]
     #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
-    async fn live_explorer_bytes_do_not_round_trip() {
+    async fn live_explorer_bytes_round_trip_outside_key_value() {
         let svc = live().await;
         let written = Value::Bytes((0u8..16).collect());
         let st = "studio_probe_x_rec_bin_st";
@@ -1025,7 +1046,13 @@ mod tests {
             Err(StudioError::Refused { reason }) => assert!(reason.contains(why), "{reason}"),
             other => panic!("expected a refusal naming {why}, got {other:?}"),
         };
-        for (name, key, field) in [(st, "id", "b"), (doc, "id", "b"), (kv, "key", "value")] {
+        // 0.7.0 keeps bytes in a strict or schemaless collection, and reads
+        // them back as text from a key-value entry.
+        for (name, key, field, kept) in [
+            (st, "id", "b", true),
+            (doc, "id", "b", true),
+            (kv, "key", "value", false),
+        ] {
             svc.client(None)
                 .expect("a client")
                 .execute_sql(
@@ -1035,38 +1062,28 @@ mod tests {
                 .await
                 .expect("seeds");
             let back = svc.record(name, "r1").await.expect("reads");
-            assert!(back.get(field).is_some(), "{name}: {back:?}");
-            assert_ne!(
-                back.get(field),
-                Some(&written),
-                "{name}: bytes now round-trip: lift NO_BYTES in explorer_write"
-            );
+            assert_eq!(back.get(field) == Some(&written), kept, "{name}: {back:?}");
+            let insert = svc
+                .insert_record(name, Some("r2"), obj(&[(field, written.clone())]))
+                .await;
+            if kept {
+                let made = insert.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(made.get(field), Some(&written), "{name}");
+            } else {
+                refused(insert, "key-value");
+            }
             refused(
-                svc.insert_record(name, Some("r2"), obj(&[(field, written.clone())]))
-                    .await,
-                "0.6.2",
-            );
-            refused(
-                svc.insert_record(name, Some("r2"), obj(&[(field, s("<16 bytes>"))]))
+                svc.insert_record(name, Some("r3"), obj(&[(field, s("<16 bytes>"))]))
                     .await,
                 &format!("`{field}`"),
             );
-            for value in [written.clone(), s("<16 bytes>")] {
-                let mut edit = back.value.clone();
-                if let Value::Object(m) = &mut edit {
-                    m.insert(field.into(), value);
-                }
-                refused(
-                    svc.update_record(name, "r1", back.revision, edit).await,
-                    &format!("`{field}`"),
-                );
-            }
-            assert_eq!(
-                svc.record(name, "r1").await.expect("reads"),
-                back,
-                "{name}: untouched"
-            );
         }
+        // Text into a BYTES field would be read as base64.
+        refused(
+            svc.insert_record(st, Some("r4"), obj(&[("b", s("abc"))]))
+                .await,
+            "base64",
+        );
         // An edit that leaves the bytes alone still saves.
         let back = svc.record(st, "r1").await.expect("reads");
         let mut edit = back.value.clone();

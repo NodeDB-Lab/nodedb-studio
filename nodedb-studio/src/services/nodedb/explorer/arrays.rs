@@ -1,4 +1,4 @@
-//! Arrays have no source in NodeDB 0.6.2.
+//! Arrays have no source in NodeDB 0.7.0.
 //!
 //! The server describes an array nowhere: `DESCRIBE` answers not-found, there
 //! is no `SHOW ARRAYS`, and `SHOW COLLECTIONS` lists only a name. `ARRAY_SLICE`
@@ -12,7 +12,7 @@ use crate::services::error::StudioError;
 pub(in crate::services::nodedb) fn no_array_source(array: &str) -> StudioError {
     StudioError::Unsupported {
         what: format!(
-            "describing array `{array}`: NodeDB 0.6.2 has no statement that reports an array's dimensions, extents or attributes"
+            "describing array `{array}`: NodeDB 0.7.0 has no statement that reports an array's dimensions, extents or attributes"
         ),
     }
 }

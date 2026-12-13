@@ -1,8 +1,10 @@
-//! Statement text, read the way NodeDB 0.6.2 reads it before it runs it.
+//! Statement text, read the way NodeDB 0.7.0 reads it before it runs it.
 //!
-//! `control_of` mirrors the server's transaction-control classifier
-//! (`control/server/shared/txn_control` at v0.6.2): the same tokens and the
-//! same grammar. Comments, whitespace and a closing `;` are skipped, keywords
+//! `statements` mirrors the server's splitter
+//! (`control/server/shared/sql_split.rs` at v0.7.0): the server runs each
+//! statement of a text in turn. `control_of` mirrors the server's
+//! transaction-control classifier (`nodedb-sql/src/txn_control` at v0.7.0):
+//! the same tokens and the same grammar. Comments, whitespace and a closing `;` are skipped, keywords
 //! match in any case, and an unquoted savepoint name folds to lower case. A
 //! statement the server runs as transaction control is one Studio tracks as
 //! transaction control. The one exception is BEGIN: any BEGIN counts, so no
@@ -136,6 +138,9 @@ pub(in crate::services::nodedb) enum Control {
     Begin,
     Commit,
     Rollback,
+    /// `COMMIT AND CHAIN` or `ROLLBACK AND CHAIN`: it ends the transaction
+    /// and opens the next one.
+    Chain,
     Savepoint(String),
     Release(String),
     RollbackTo(String),
@@ -149,12 +154,14 @@ fn skip_noise(tokens: &[Token]) -> &[Token] {
     }
 }
 
-/// Nothing, or exactly `AND NO CHAIN`.
-fn ends(tokens: &[Token]) -> bool {
+/// `ending` for nothing or `AND NO CHAIN`, `Chain` for `AND CHAIN`, `None`
+/// for anything else.
+fn ends(tokens: &[Token], ending: Control) -> Option<Control> {
     match tokens {
-        [] => true,
-        [and, no, chain] => and.is("AND") && no.is("NO") && chain.is("CHAIN"),
-        _ => false,
+        [] => Some(ending),
+        [and, chain] if and.is("AND") && chain.is("CHAIN") => Some(Control::Chain),
+        [and, no, chain] if and.is("AND") && no.is("NO") && chain.is("CHAIN") => Some(ending),
+        _ => None,
     }
 }
 
@@ -184,15 +191,15 @@ pub(in crate::services::nodedb) fn control_of(sql: &str) -> Option<Control> {
             .first()
             .filter(|t| t.is("TRANSACTION"))
             .map(|_| Control::Begin),
-        "COMMIT" | "END" => ends(skip_noise(rest)).then_some(Control::Commit),
-        "ABORT" => ends(skip_noise(rest)).then_some(Control::Rollback),
+        "COMMIT" | "END" => ends(skip_noise(rest), Control::Commit),
+        "ABORT" => ends(skip_noise(rest), Control::Rollback),
         "ROLLBACK" => {
             let rest = skip_noise(rest);
             match rest.split_first() {
                 Some((to, target)) if to.is("TO") => {
                     savepoint_name(target, true).map(Control::RollbackTo)
                 }
-                _ => ends(rest).then_some(Control::Rollback),
+                _ => ends(rest, Control::Rollback),
             }
         }
         "SAVEPOINT" => savepoint_name(rest, false).map(Control::Savepoint),
@@ -201,9 +208,97 @@ pub(in crate::services::nodedb) fn control_of(sql: &str) -> Option<Control> {
     }
 }
 
-/// Whether a BEGIN asks for a read-only transaction.
-pub(in crate::services::nodedb) fn asks_read_only(sql: &str) -> bool {
-    tokenize(sql).is_some_and(|t| t.windows(2).any(|p| p[0].is("READ") && p[1].is("ONLY")))
+/// The statement texts that open a body whose `;` do not end the statement
+/// until `END;`.
+const PROCEDURAL: [&str; 11] = [
+    "CREATE TRIGGER ",
+    "CREATE OR REPLACE TRIGGER ",
+    "CREATE SYNC TRIGGER ",
+    "CREATE OR REPLACE SYNC TRIGGER ",
+    "CREATE DEFERRED TRIGGER ",
+    "CREATE OR REPLACE DEFERRED TRIGGER ",
+    "CREATE FUNCTION ",
+    "CREATE OR REPLACE FUNCTION ",
+    "CREATE PROCEDURE ",
+    "CREATE OR REPLACE PROCEDURE ",
+    "CREATE SCHEDULE ",
+];
+
+/// The statements the server runs for `sql`, trimmed, without empty ones.
+/// A `;` ends a statement outside a quote, a dollar quote and a comment.
+/// After BEGIN in a statement that opens with `PROCEDURAL`, only a `;` right
+/// after the word END does. Every delimiter is ASCII, so the byte scan never
+/// splits a character.
+pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
+    let bytes = sql.as_bytes();
+    let mut out = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    // Inside a procedural body, and whether its last word was END.
+    let (mut body, mut after_end) = (false, false);
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let c = rest[0];
+        let len = if c == b';' {
+            if !body || after_end {
+                out.push(&sql[start..at]);
+                start = at + 1;
+                (body, after_end) = (false, false);
+            }
+            1
+        } else if c == b'\'' {
+            literal_len(rest, false)
+        } else if c == b'"' {
+            rest[1..]
+                .iter()
+                .position(|&b| b == b'"')
+                .map_or(rest.len(), |i| i + 2)
+        } else if let n @ 1.. = comment_len(rest) {
+            n
+        } else if c == b'$' && (at == 0 || !(is_word(bytes[at - 1]) || bytes[at - 1] == b'$')) {
+            dollar_len(&sql[at..])
+        } else if is_word(c) {
+            let n = rest.iter().position(|&b| !is_word(b)).unwrap_or(rest.len());
+            let word = &rest[..n];
+            if matches!(word, b"E" | b"e") && rest.get(1) == Some(&b'\'') {
+                1 + literal_len(&rest[1..], true)
+            } else {
+                if body {
+                    after_end = word.eq_ignore_ascii_case(b"END");
+                } else if word.eq_ignore_ascii_case(b"BEGIN") {
+                    let head = sql[start..at].trim_start().to_ascii_uppercase();
+                    body = PROCEDURAL.iter().any(|p| head.starts_with(p));
+                    after_end = false;
+                }
+                n
+            }
+        } else {
+            1
+        };
+        at += len.max(1);
+    }
+    out.push(&sql[start..]);
+    out.into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// The byte length of the dollar quote `$tag$ .. $tag$` that opens `rest`,
+/// or `1` for a `$` that opens none (`$1`). Unclosed, it runs to the end.
+fn dollar_len(rest: &str) -> usize {
+    let tag_len = rest[1..]
+        .char_indices()
+        .find(|&(i, c)| !(c.is_alphabetic() || c == '_' || (i > 0 && c.is_alphanumeric())))
+        .filter(|&(_, c)| c == '$')
+        .map(|(i, _)| i);
+    let Some(tag_len) = tag_len else {
+        return 1;
+    };
+    let delimiter = &rest[..tag_len + 2];
+    rest[delimiter.len()..]
+        .find(delimiter)
+        .map_or(rest.len(), |i| 2 * delimiter.len() + i)
 }
 
 /// The first word of `sql`, upper-cased, after whitespace, comments and
@@ -220,12 +315,6 @@ pub(in crate::services::nodedb) fn first_word(sql: &str) -> Option<String> {
         return None;
     }
     None
-}
-
-/// Whether `sql` can reset the server session. 0.6.2 answers `DISCARD ALL`
-/// by dropping the session's state, the open transaction with it.
-pub(in crate::services::nodedb) fn resets_session(sql: &str) -> bool {
-    first_word(sql).as_deref() == Some("DISCARD")
 }
 
 /// What the history keeps in place of a password.
@@ -471,7 +560,9 @@ mod tests {
         for sql in [
             "SELECT 1",
             "BEGINNING",
-            "COMMIT AND CHAIN",
+            "COMMIT CHAIN",
+            "COMMIT AND",
+            "ROLLBACK TO SAVEPOINT s1 AND CHAIN",
             "COMMIT OFFSETS ON s CONSUMER GROUP g",
             "COMMIT PREPARED 'x'",
             ";COMMIT",
@@ -489,13 +580,78 @@ mod tests {
     }
 
     #[test]
-    fn read_only_is_found_among_the_modes() {
-        assert!(asks_read_only("BEGIN READ ONLY"));
-        assert!(asks_read_only(
-            "start transaction isolation level serializable, read only;"
-        ));
-        assert!(!asks_read_only("BEGIN READ WRITE"));
-        assert!(!asks_read_only("BEGIN"));
+    fn and_chain_ends_one_transaction_and_opens_the_next() {
+        for sql in [
+            "COMMIT AND CHAIN",
+            "commit work and chain;",
+            "END TRANSACTION AND CHAIN",
+            "COMMIT /* note */ AND CHAIN",
+            "ROLLBACK AND CHAIN",
+            "abort work and chain",
+            "ROLLBACK -- keep\n AND CHAIN",
+        ] {
+            assert_eq!(control_of(sql), Some(Control::Chain), "{sql}");
+        }
+        assert_eq!(control_of("ROLLBACK AND NO CHAIN"), Some(Control::Rollback));
+    }
+
+    /// The server's own split table (`sql_split_tests.rs`, 0.7.0), and the
+    /// quotes it names.
+    #[test]
+    fn statements_split_where_the_server_splits() {
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SELECT 1; END";
+        let if_block = "CREATE TRIGGER n BEFORE INSERT ON u FOR EACH ROW BEGIN IF NEW.a = TRUE THEN INSERT INTO x (id) VALUES (NEW.id); END IF; END";
+        for (sql, expected) in [
+            ("", &[][..]),
+            (" ; ", &[]),
+            (";;  ;", &[]),
+            ("SELECT 1", &["SELECT 1"]),
+            ("SELECT 1;", &["SELECT 1"]),
+            ("SELECT 1; SELECT 2", &["SELECT 1", "SELECT 2"]),
+            ("SELECT 1;; SELECT 2;", &["SELECT 1", "SELECT 2"]),
+            (
+                "INSERT INTO t (v) VALUES ('a;b'); SELECT 2",
+                &["INSERT INTO t (v) VALUES ('a;b')", "SELECT 2"],
+            ),
+            (
+                "SELECT \"a;b\" FROM t; SELECT 2",
+                &["SELECT \"a;b\" FROM t", "SELECT 2"],
+            ),
+            ("SELECT $$a;b$$; SELECT 2", &["SELECT $$a;b$$", "SELECT 2"]),
+            (
+                "SELECT $t$a;$$;b$t$; SELECT 2",
+                &["SELECT $t$a;$$;b$t$", "SELECT 2"],
+            ),
+            ("SELECT $1; SELECT 2", &["SELECT $1", "SELECT 2"]),
+            (
+                "SELECT E'a\\';b'; SELECT 2",
+                &["SELECT E'a\\';b'", "SELECT 2"],
+            ),
+            (
+                "SELECT 'it''s;'; SELECT 2",
+                &["SELECT 'it''s;'", "SELECT 2"],
+            ),
+            (
+                "-- one; two\nSELECT 1; /* a; /* b; */ c */ SELECT 2",
+                &["-- one; two\nSELECT 1", "/* a; /* b; */ c */ SELECT 2"],
+            ),
+            (
+                "  BEGIN ;\n INSERT INTO t (id) VALUES ('a') ; COMMIT ",
+                &["BEGIN", "INSERT INTO t (id) VALUES ('a')", "COMMIT"],
+            ),
+            (
+                "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SELECT 1; END; SELECT 2",
+                &[trigger, "SELECT 2"],
+            ),
+            (
+                "CREATE TRIGGER n BEFORE INSERT ON u FOR EACH ROW BEGIN IF NEW.a = TRUE THEN INSERT INTO x (id) VALUES (NEW.id); END IF; END; SELECT 1;",
+                &[if_block, "SELECT 1"],
+            ),
+            // Only a procedural statement opens a body.
+            ("SELECT 1 AS begin; END", &["SELECT 1 AS begin", "END"]),
+        ] {
+            assert_eq!(statements(sql), expected, "{sql:?}");
+        }
     }
 
     #[test]
@@ -508,19 +664,6 @@ mod tests {
         assert_eq!(first_word("(SELECT 1)"), None);
         assert_eq!(first_word("/* open"), None);
         assert_eq!(first_word(" ; "), None);
-    }
-
-    #[test]
-    fn discard_in_any_spelling_resets_the_session() {
-        for sql in [
-            "DISCARD ALL",
-            "discard all;",
-            "/* c */ Discard All",
-            ";DISCARD ALL",
-        ] {
-            assert!(resets_session(sql), "{sql}");
-        }
-        assert!(!resets_session("SELECT 'DISCARD ALL'"));
     }
 
     #[test]

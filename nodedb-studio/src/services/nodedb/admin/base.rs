@@ -26,10 +26,10 @@ use crate::services::nodedb::admin::user::Statement;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
 
-/// A typed error for something NodeDB 0.6.2 cannot supply.
+/// A typed error for something NodeDB 0.7.0 cannot supply.
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.6.2 {what}"),
+        what: format!("NodeDB 0.7.0 {what}"),
     }
 }
 
@@ -554,7 +554,7 @@ mod tests {
         ));
         let e = svc.credentials().await.expect_err("no credentials");
         assert!(matches!(e, StudioError::Unsupported { .. }), "{e:?}");
-        assert!(e.to_string().contains("0.6.2"), "{e}");
+        assert!(e.to_string().contains("0.7.0"), "{e}");
     }
 
     #[tokio::test]
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(again.id, first.id);
         let grants = svc
             .audit_events(&AuditQuery {
-                action: Some("PrivilegeChange".into()),
+                action: Some("privilege_change".into()),
                 ..week()
             })
             .await
@@ -636,7 +636,7 @@ mod tests {
         );
         let facets = svc.audit_facets().await.expect("facets");
         assert!(facets.actors.iter().any(|a| a == "nodedb"));
-        assert!(facets.actions.iter().any(|a| a == "PermissionDenied"));
+        assert!(facets.actions.iter().any(|a| a == "permission_denied"));
         assert_eq!(facets.retention_days, None);
 
         let set = svc.policy_set("default").await.expect("policy set");
@@ -912,7 +912,7 @@ mod tests {
         let denied = svc
             .audit_events(&AuditQuery {
                 range: AuditRange::Last24Hours,
-                action: Some("PermissionDenied".into()),
+                action: Some("permission_denied".into()),
                 target: Some(TargetType::Database),
                 page_size: 200,
                 ..AuditQuery::default()
@@ -941,16 +941,14 @@ mod tests {
         quietly(&svc, &[&format!("CREATE ROLE {role}")]).await;
         let created = format!("created role '{role}'");
         let stored = svc.table("SHOW AUDIT LOG LIMIT 20").await.expect("raw");
-        // Shown, not asserted: the server moves events to its catalog every
-        // 10 seconds, so the raw read misses them until then.
-        println!(
-            "SHOW AUDIT LOG already holds the event: {}",
-            stored.rows.iter().flatten().any(|c| *c == created)
+        assert!(
+            stored.rows.iter().flatten().any(|c| *c == created),
+            "SHOW AUDIT LOG holds the event at once"
         );
         let page = svc
             .audit_events(&AuditQuery {
                 range: AuditRange::Last24Hours,
-                action: Some("PrivilegeChange".into()),
+                action: Some("privilege_change".into()),
                 page_size: 50,
                 ..AuditQuery::default()
             })
@@ -965,12 +963,11 @@ mod tests {
         if all.total == audit::FETCH_LIMIT {
             assert!(all.truncated, "a full list says it is cut");
         }
-        // Unflushed events lack a database, and they are the newest: no
-        // event without one follows an event with one.
-        let first_stored = all.events.iter().position(|e| e.database.is_some());
+        // The stored read runs second and holds the newest rows, so its
+        // copy, which names the database, replaces every fresh one.
         assert!(
-            first_stored.is_none_or(|i| all.events[i..].iter().all(|e| e.database.is_some())),
-            "only events younger than the last flush lack a database"
+            all.events.iter().all(|e| e.database.is_some()),
+            "every listed event names its database"
         );
         quietly(&svc, &[&format!("DROP ROLE IF EXISTS {role}")]).await;
     }
@@ -1029,7 +1026,7 @@ mod tests {
         assert!(held.memberships.iter().any(|m| m.role == ROLE));
         let trail = svc
             .audit_events(&AuditQuery {
-                action: Some("PrivilegeChange".into()),
+                action: Some("privilege_change".into()),
                 page_size: 50,
                 ..week()
             })

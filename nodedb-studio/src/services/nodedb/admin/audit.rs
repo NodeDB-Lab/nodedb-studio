@@ -1,23 +1,19 @@
 //! The audit trail.
 //!
-//! NodeDB 0.6.2 rows hold `seq, timestamp_us, event, tenant_id, source,
-//! detail`, and `SHOW AUDIT LOG` adds `database_id`. There is no actor
-//! column, no result, no before/after permissions, no client name, and no
-//! correlation id. Each field here is one of those columns, read from the
-//! text of one, or empty.
+//! NodeDB 0.7.0 rows hold `seq, timestamp_us, event, tenant_id, source,
+//! detail`, and `SHOW AUDIT LOG` adds `database_id`. `event` is the
+//! snake_case kind name. There is no actor column, no result, no
+//! before/after permissions, no client name, and no correlation id. Each
+//! field here is one of those columns, read from the text of one, or empty.
 //!
-//! Where the newest events are (server source):
-//! - New events stay in memory and move to the catalog every 10 seconds.
-//!   `SHOW AUDIT LOG LIMIT n` reads the catalog only: the newest `n`
-//!   persisted rows, so it misses every event since the last move.
-//! - `_system.audit_log` reads the catalog and the in-memory tail, and
-//!   takes `WHERE`, `ORDER BY` and `LIMIT`. It has no `database_id`, and it
-//!   reads at most the oldest 100,000 catalog rows before the tail.
+//! Both reads hold the in-memory tail and the catalog, newest first.
+//! `_system.audit_log` takes `WHERE`, `ORDER BY` and `LIMIT`, reads at most
+//! the newest 100,000 rows, and has no `database_id`.
 //!
 //! So Studio reads both and merges them by `seq`: `_system.audit_log` with
 //! the time range and the action pushed down, and `SHOW AUDIT LOG` for the
-//! database and for the newest persisted rows past 100,000. A list that may
-//! miss a matching event says so (`AuditPage::truncated`).
+//! database. A list that may miss a matching event says so
+//! (`AuditPage::truncated`).
 //!
 //! `KINDS` classifies every event kind the server defines: its result,
 //! what it acts on, and which column names the acting user.
@@ -79,84 +75,86 @@ const fn kind(
 }
 
 use Actor::{Login, Nobody, Source};
-use AuditResult::{Denied, Failed, Success};
+use AuditResult::{Denied, Failed, Success, Unknown};
 use TargetType as T;
 
-/// Every `AuditEvent` of NodeDB 0.6.2 (`control/security/audit/event.rs`),
+/// Every `AuditEvent` of NodeDB 0.7.0 (`control/security/audit/event.rs`),
 /// in its order. A kind the server never emits takes `Nobody`.
-const KINDS: [Kind; 47] = [
-    kind("AuthSuccess", Success, Some(T::Principal), Login),
-    kind("AuthFailure", Denied, Some(T::Principal), Login),
+const KINDS: [Kind; 48] = [
+    kind("auth_success", Success, Some(T::Principal), Login),
+    kind("auth_failure", Denied, Some(T::Principal), Login),
     // A sync write refused: `source` is the sync session id.
-    kind("AuthzDenied", Denied, Some(T::Collection), Nobody),
-    kind("PrivilegeChange", Success, None, Source),
-    kind("TenantCreated", Success, Some(T::Tenant), Source),
-    kind("TenantDeleted", Success, Some(T::Tenant), Source),
-    kind("SnapshotBegin", Success, Some(T::Snapshot), Nobody),
-    kind("SnapshotEnd", Success, Some(T::Snapshot), Nobody),
-    kind("RestoreBegin", Success, Some(T::Snapshot), Nobody),
-    kind("RestoreEnd", Success, Some(T::Snapshot), Nobody),
-    kind("CertRotation", Success, Some(T::Credential), Source),
-    kind("CertRotationFailed", Failed, Some(T::Credential), Source),
-    kind("KeyRotation", Success, Some(T::Credential), Nobody),
+    kind("authz_denied", Denied, Some(T::Collection), Nobody),
+    kind("privilege_change", Success, None, Source),
+    kind("tenant_created", Success, Some(T::Tenant), Source),
+    kind("tenant_deleted", Success, Some(T::Tenant), Source),
+    kind("snapshot_begin", Success, Some(T::Snapshot), Nobody),
+    kind("snapshot_end", Success, Some(T::Snapshot), Nobody),
+    kind("restore_begin", Success, Some(T::Snapshot), Nobody),
+    kind("restore_end", Success, Some(T::Snapshot), Nobody),
+    kind("cert_rotation", Success, Some(T::Credential), Source),
+    kind("cert_rotation_failed", Failed, Some(T::Credential), Source),
+    kind("key_rotation", Success, Some(T::Credential), Nobody),
     // Emitted for collection changes: materialized sums, period locks.
-    kind("ConfigChange", Success, Some(T::Collection), Source),
-    kind("NodeJoined", Success, Some(T::Node), Nobody),
-    kind("NodeLeft", Success, Some(T::Node), Nobody),
-    kind("AdminAction", Success, None, Source),
-    kind("SessionConnect", Success, Some(T::Principal), Nobody),
-    kind("SessionDisconnect", Success, Some(T::Principal), Nobody),
-    kind("QueryExec", Success, Some(T::Data), Nobody),
-    kind("RlsDenied", Denied, Some(T::Collection), Nobody),
-    kind("RowChange", Success, Some(T::Data), Nobody),
-    kind("DdlChange", Success, None, Source),
+    kind("config_change", Success, Some(T::Collection), Source),
+    kind("node_joined", Success, Some(T::Node), Nobody),
+    kind("node_left", Success, Some(T::Node), Nobody),
+    kind("admin_action", Success, None, Source),
+    kind("session_connect", Success, Some(T::Principal), Nobody),
+    kind("session_disconnect", Success, Some(T::Principal), Nobody),
+    kind("query_exec", Success, Some(T::Data), Nobody),
+    kind("rls_denied", Denied, Some(T::Collection), Nobody),
+    kind("row_change", Success, Some(T::Data), Nobody),
+    kind("ddl_change", Success, None, Source),
     kind(
-        "SessionHandleFingerprintMismatch",
+        "session_handle_fingerprint_mismatch",
         Denied,
         Some(T::Other),
         Source,
     ),
     kind(
-        "SessionHandleResolveMissSpike",
+        "session_handle_resolve_miss_spike",
         Denied,
         Some(T::Other),
         Source,
     ),
-    kind("AuditCheckpoint", Success, Some(T::Other), Source),
-    kind("SessionRevoked", Success, Some(T::Principal), Source),
+    kind("audit_checkpoint", Success, Some(T::Other), Source),
+    kind("session_revoked", Success, Some(T::Principal), Source),
     // Audit rows may be missing: the trail itself failed.
-    kind("AuditBusLagged", Failed, Some(T::Other), Source),
-    kind("PermissionDenied", Denied, None, Source),
-    kind("RlsRejected", Denied, Some(T::Collection), Source),
+    kind("audit_bus_lagged", Failed, Some(T::Other), Source),
+    kind("permission_denied", Denied, None, Source),
+    kind("rls_rejected", Denied, Some(T::Collection), Source),
     // `source` is the locked user.
-    kind("LockoutTriggered", Denied, Some(T::Principal), Source),
-    kind("LoginRateLimited", Denied, Some(T::Principal), Login),
-    kind("DatabaseCreated", Success, Some(T::Database), Source),
-    kind("DatabaseDropped", Success, Some(T::Database), Source),
-    kind("DatabaseRenamed", Success, Some(T::Database), Source),
-    kind("DatabaseQuotaChanged", Success, Some(T::Database), Source),
-    kind("DatabaseCloned", Success, Some(T::Database), Source),
-    kind("DatabaseMirrored", Success, Some(T::Database), Source),
-    kind("DatabasePromoted", Success, Some(T::Database), Source),
-    kind("DatabaseMaterialized", Success, Some(T::Database), Source),
-    kind("TenantMoved", Success, Some(T::Tenant), Nobody),
-    kind("DatabaseBackedUp", Success, Some(T::Snapshot), Nobody),
-    kind("DatabaseRestored", Success, Some(T::Snapshot), Nobody),
+    kind("lockout_triggered", Denied, Some(T::Principal), Source),
+    kind("login_rate_limited", Denied, Some(T::Principal), Login),
+    kind("database_created", Success, Some(T::Database), Source),
+    kind("database_dropped", Success, Some(T::Database), Source),
+    kind("database_renamed", Success, Some(T::Database), Source),
+    kind("database_quota_changed", Success, Some(T::Database), Source),
+    kind("database_cloned", Success, Some(T::Database), Source),
+    kind("database_mirrored", Success, Some(T::Database), Source),
+    kind("database_promoted", Success, Some(T::Database), Source),
+    kind("database_materialized", Success, Some(T::Database), Source),
+    kind("tenant_moved", Success, Some(T::Tenant), Nobody),
+    kind("database_backed_up", Success, Some(T::Snapshot), Nobody),
+    kind("database_restored", Success, Some(T::Snapshot), Nobody),
     // `source` is the user id, or `unknown`.
-    kind("DmlAudit", Success, Some(T::Data), Source),
+    kind("dml_audit", Success, Some(T::Data), Source),
     kind(
-        "DatabaseAuditDmlChanged",
+        "database_audit_dml_changed",
         Success,
         Some(T::Database),
         Source,
     ),
     kind(
-        "DatabaseIdleTimeoutChanged",
+        "database_idle_timeout_changed",
         Success,
         Some(T::Database),
         Source,
     ),
-    kind("OidcProviderChanged", Success, Some(T::Config), Source),
+    kind("oidc_provider_changed", Success, Some(T::Config), Source),
+    // Written before the action commits: the row does not prove it ran.
+    kind("action_intent", Unknown, None, Source),
 ];
 
 /// Sources that relay an event for another actor and name none.
@@ -204,7 +202,7 @@ fn bare(name: &str) -> &str {
     }
 }
 
-/// What a `PermissionDenied` detail names, and the object's name (empty
+/// What a `permission_denied` detail names, and the object's name (empty
 /// when the text names none). The server writes a fixed set of texts:
 /// `authorization/service.rs`, `security/permission/check.rs`, the DDL
 /// gates (the statement refused), `USE DATABASE`, and the sync schema
@@ -337,7 +335,7 @@ fn event_of(
     let (target_type, named) = match known.map(|k| k.target) {
         None => (TargetType::Other, String::new()),
         Some(Some(t)) => (t, String::new()),
-        Some(None) if event == "PermissionDenied" => denied(detail),
+        Some(None) if event == "permission_denied" => denied(detail),
         Some(None) => (target_of(ddl_kind, detail), String::new()),
     };
     let (target, object) = match &structured {
@@ -540,55 +538,56 @@ mod tests {
         events(&table(&[row]), ROOT).expect("decodes").remove(0).1
     }
 
-    /// Every `AuditEvent` variant of the NodeDB 0.6.2 server.
-    const SERVER_KINDS: [&str; 47] = [
-        "AuthSuccess",
-        "AuthFailure",
-        "AuthzDenied",
-        "PrivilegeChange",
-        "TenantCreated",
-        "TenantDeleted",
-        "SnapshotBegin",
-        "SnapshotEnd",
-        "RestoreBegin",
-        "RestoreEnd",
-        "CertRotation",
-        "CertRotationFailed",
-        "KeyRotation",
-        "ConfigChange",
-        "NodeJoined",
-        "NodeLeft",
-        "AdminAction",
-        "SessionConnect",
-        "SessionDisconnect",
-        "QueryExec",
-        "RlsDenied",
-        "RowChange",
-        "DdlChange",
-        "SessionHandleFingerprintMismatch",
-        "SessionHandleResolveMissSpike",
-        "AuditCheckpoint",
-        "SessionRevoked",
-        "AuditBusLagged",
-        "PermissionDenied",
-        "RlsRejected",
-        "LockoutTriggered",
-        "LoginRateLimited",
-        "DatabaseCreated",
-        "DatabaseDropped",
-        "DatabaseRenamed",
-        "DatabaseQuotaChanged",
-        "DatabaseCloned",
-        "DatabaseMirrored",
-        "DatabasePromoted",
-        "DatabaseMaterialized",
-        "TenantMoved",
-        "DatabaseBackedUp",
-        "DatabaseRestored",
-        "DmlAudit",
-        "DatabaseAuditDmlChanged",
-        "DatabaseIdleTimeoutChanged",
-        "OidcProviderChanged",
+    /// Every `AuditEvent` variant of the NodeDB 0.7.0 server.
+    const SERVER_KINDS: [&str; 48] = [
+        "auth_success",
+        "auth_failure",
+        "authz_denied",
+        "privilege_change",
+        "tenant_created",
+        "tenant_deleted",
+        "snapshot_begin",
+        "snapshot_end",
+        "restore_begin",
+        "restore_end",
+        "cert_rotation",
+        "cert_rotation_failed",
+        "key_rotation",
+        "config_change",
+        "node_joined",
+        "node_left",
+        "admin_action",
+        "session_connect",
+        "session_disconnect",
+        "query_exec",
+        "rls_denied",
+        "row_change",
+        "ddl_change",
+        "session_handle_fingerprint_mismatch",
+        "session_handle_resolve_miss_spike",
+        "audit_checkpoint",
+        "session_revoked",
+        "audit_bus_lagged",
+        "permission_denied",
+        "rls_rejected",
+        "lockout_triggered",
+        "login_rate_limited",
+        "database_created",
+        "database_dropped",
+        "database_renamed",
+        "database_quota_changed",
+        "database_cloned",
+        "database_mirrored",
+        "database_promoted",
+        "database_materialized",
+        "tenant_moved",
+        "database_backed_up",
+        "database_restored",
+        "dml_audit",
+        "database_audit_dml_changed",
+        "database_idle_timeout_changed",
+        "oidc_provider_changed",
+        "action_intent",
     ];
 
     #[test]
@@ -615,16 +614,31 @@ mod tests {
     }
 
     #[test]
+    fn an_intent_names_its_user_and_never_reads_as_done() {
+        let e = one([
+            "1",
+            "1000000",
+            "action_intent",
+            "0",
+            "ann",
+            "DDL intent: put_collection CREATE COLLECTION orders",
+        ]);
+        assert_eq!(e.result, AuditResult::Unknown);
+        assert_eq!(e.actor, "ann");
+        assert_eq!(e.target_type, TargetType::Collection);
+    }
+
+    #[test]
     fn denials_and_failures_read_as_such() {
         for (kind, result) in [
-            ("AuthFailure", AuditResult::Denied),
-            ("RlsDenied", AuditResult::Denied),
-            ("RlsRejected", AuditResult::Denied),
-            ("SessionHandleFingerprintMismatch", AuditResult::Denied),
-            ("SessionHandleResolveMissSpike", AuditResult::Denied),
-            ("CertRotationFailed", AuditResult::Failed),
-            ("AuditBusLagged", AuditResult::Failed),
-            ("DdlChange", AuditResult::Success),
+            ("auth_failure", AuditResult::Denied),
+            ("rls_denied", AuditResult::Denied),
+            ("rls_rejected", AuditResult::Denied),
+            ("session_handle_fingerprint_mismatch", AuditResult::Denied),
+            ("session_handle_resolve_miss_spike", AuditResult::Denied),
+            ("cert_rotation_failed", AuditResult::Failed),
+            ("audit_bus_lagged", AuditResult::Failed),
+            ("ddl_change", AuditResult::Success),
         ] {
             assert_eq!(
                 one(["1", "1000000", kind, "0", "s", "d"]).result,
@@ -635,7 +649,7 @@ mod tests {
         let failed = one([
             "1",
             "1000000",
-            "AdminAction",
+            "admin_action",
             "0",
             "event_trigger_failed",
             "t",
@@ -646,16 +660,16 @@ mod tests {
     #[test]
     fn a_query_or_row_event_is_data_not_config() {
         for (kind, target) in [
-            ("QueryExec", TargetType::Data),
-            ("RowChange", TargetType::Data),
-            ("DmlAudit", TargetType::Data),
-            ("NodeJoined", TargetType::Node),
-            ("KeyRotation", TargetType::Credential),
-            ("CertRotation", TargetType::Credential),
-            ("TenantMoved", TargetType::Tenant),
-            ("DatabaseRenamed", TargetType::Database),
-            ("AuditCheckpoint", TargetType::Other),
-            ("AdminAction", TargetType::Other),
+            ("query_exec", TargetType::Data),
+            ("row_change", TargetType::Data),
+            ("dml_audit", TargetType::Data),
+            ("node_joined", TargetType::Node),
+            ("key_rotation", TargetType::Credential),
+            ("cert_rotation", TargetType::Credential),
+            ("tenant_moved", TargetType::Tenant),
+            ("database_renamed", TargetType::Database),
+            ("audit_checkpoint", TargetType::Other),
+            ("admin_action", TargetType::Other),
         ] {
             assert_eq!(
                 one(["1", "1000000", kind, "0", "nodedb", "CREATE FUNCTION f"]).target_type,
@@ -670,7 +684,7 @@ mod tests {
         let e = one([
             "5",
             "1000000",
-            "PermissionDenied",
+            "permission_denied",
             "0",
             "ann",
             "permission Drop denied on 'orders' for user 'ann'",
@@ -696,7 +710,7 @@ mod tests {
         assert_eq!(p.total, 1, "the actor filter keeps the denial");
     }
 
-    /// Every `PermissionDenied` detail NodeDB 0.6.2 writes, as it writes it.
+    /// Every `permission_denied` detail NodeDB 0.7.0 writes, as it writes it.
     #[test]
     fn a_denial_names_what_was_denied() {
         use TargetType::{Collection, Config, Database, Other, Principal, Tenant};
@@ -781,7 +795,7 @@ mod tests {
             ("create OIDC providers", Config, ""),
             ("something new", Other, ""),
         ] {
-            let e = one(["1", "1000000", "PermissionDenied", "0", "ann", detail]);
+            let e = one(["1", "1000000", "permission_denied", "0", "ann", detail]);
             assert_eq!(
                 (e.target_type, e.target.as_str()),
                 (kind, target),
@@ -801,7 +815,7 @@ mod tests {
                     [
                         *seq,
                         "1000000",
-                        "PrivilegeChange",
+                        "privilege_change",
                         tenant,
                         "0",
                         "alice",
@@ -846,7 +860,7 @@ mod tests {
         let e = one([
             "7",
             "1795255176946394",
-            "AuthSuccess",
+            "auth_success",
             "0",
             "127.0.0.1:57299",
             "SCRAM-SHA-256 auth: nodedb",
@@ -862,7 +876,7 @@ mod tests {
         let e = one([
             "8",
             "1000000",
-            "PrivilegeChange",
+            "privilege_change",
             "1024",
             "nodedb",
             "revoked SELECT on collection 'c' from 'r'",
@@ -876,7 +890,7 @@ mod tests {
     #[test]
     fn a_ddl_event_reads_its_json_and_a_relay_is_no_actor() {
         let d = r#"{"descriptor_kind":"put_rls_policy","descriptor_name":"p1","sql_statement":"CREATE RLS POLICY p1"}"#;
-        let e = one(["9", "1000000", "DdlChange", "0", "metadata_group", d]);
+        let e = one(["9", "1000000", "ddl_change", "0", "metadata_group", d]);
         assert_eq!(e.target_type, TargetType::Policy);
         assert_eq!(e.target, "p1");
         assert_eq!(e.actor, "");
@@ -884,7 +898,7 @@ mod tests {
 
     #[test]
     fn a_bad_number_is_an_error() {
-        let t = table(&[["x", "1", "AuthSuccess", "0", "s", "d"]]);
+        let t = table(&[["x", "1", "auth_success", "0", "s", "d"]]);
         assert!(events(&t, ROOT).is_err());
         assert!(
             events(
@@ -907,9 +921,9 @@ mod tests {
                     &(t * 1_000_000).to_string(),
                     i,
                     if i % 2 == 0 {
-                        "AuthFailure"
+                        "auth_failure"
                     } else {
-                        "AuthSuccess"
+                        "auth_success"
                     },
                     with_db.then_some("0"),
                     "127.0.0.1:1",

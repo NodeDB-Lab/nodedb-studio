@@ -24,8 +24,7 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
-use crate::services::nodedb::workbench::sql::{is_plain_read, masked};
-use crate::services::nodedb::workbench::tx::read_only_unsupported;
+use crate::services::nodedb::workbench::sql::{is_plain_read, masked, statements};
 use crate::services::workbench_data::WorkbenchData;
 
 impl NodeDbConnectionService {
@@ -68,11 +67,11 @@ fn run_again_first() -> StudioError {
     }
 }
 
-/// 0.6.2 has no EXPLAIN ANALYZE: it reports a parse error. Studio does not
+/// 0.7.0 has no EXPLAIN ANALYZE: it reports a parse error. Studio does not
 /// run the statement itself to time it.
 fn analyze_unsupported() -> StudioError {
     StudioError::Unsupported {
-        what: "EXPLAIN ANALYZE: NodeDB 0.6.2 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
+        what: "EXPLAIN ANALYZE: NodeDB 0.7.0 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
     }
 }
 
@@ -292,6 +291,12 @@ impl WorkbenchData for NodeDbConnectionService {
             ExplainMode::Explain => {}
             ExplainMode::Analyze => return Err(analyze_unsupported()),
         }
+        // `EXPLAIN a; b` plans `a` and runs `b`.
+        if statements(sql).len() > 1 {
+            return Err(StudioError::Refused {
+                reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
+            });
+        }
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
@@ -369,7 +374,7 @@ impl WorkbenchData for NodeDbConnectionService {
 
     async fn begin_transaction(&self, access: TxAccess) -> Result<TxState, StudioError> {
         match access {
-            TxAccess::ReadOnly => Err(read_only_unsupported()),
+            TxAccess::ReadOnly => self.begin_tx("", "BEGIN READ ONLY").await.map(|ran| ran.tx),
             TxAccess::ReadWrite => self.begin_tx("", "BEGIN").await.map(|ran| ran.tx),
         }
     }
@@ -551,7 +556,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_selects_columns_and_rows() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_sel").await;
@@ -569,7 +574,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_pages_without_running_again() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_page").await;
@@ -621,7 +626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_write_reports_affected_rows() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_wr").await;
@@ -637,7 +642,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_binds_parameters_and_reports_errors() {
         let svc = live().await;
         let mut request = q("SELECT :n, :s", 0, 50);
@@ -661,13 +666,13 @@ mod tests {
     /// hands out its oldest idle connection, so a pooled statement after
     /// two concurrent reads lands on another connection than the SET.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_session_settings_stick() {
         use crate::services::connection_service::ConnectionService;
         let svc = live().await;
         let c = svc.client(None).expect("a client");
-        // 0.6.2 plans `CREATE SEQUENCE IF NOT EXISTS` for a new sequence and
-        // refuses it. The plain form fails when an earlier run made it.
+        // 0.7.0 does not support `CREATE SEQUENCE IF NOT EXISTS`. The plain
+        // form fails when an earlier run made it.
         let _ = c.query("CREATE SEQUENCE studio_probe_w_seq").await;
         let busy = || async {
             let (a, b) = tokio::join!(svc.databases(), svc.databases());
@@ -756,7 +761,7 @@ mod tests {
         let mut session = crate::services::nodedb::service::Session::new(
             config,
             "default".into(),
-            "0.6.2".into(),
+            "0.7.0".into(),
             user,
         );
         session.connection = "probe".into();
@@ -946,10 +951,6 @@ mod tests {
             Err(StudioError::NoTransaction)
         ));
         assert!(matches!(
-            svc.begin_transaction(TxAccess::ReadOnly).await,
-            Err(StudioError::Unsupported { .. })
-        ));
-        assert!(matches!(
             svc.explain(&q("SELECT 1", 0, 50), ExplainMode::Analyze)
                 .await,
             Err(StudioError::Unsupported { .. })
@@ -1006,7 +1007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_console_refuses_a_statement_recalled_with_a_masked_password() {
         use crate::services::nodedb::service::live_as;
         use crate::services::nodedb::workbench::sql::masked;
@@ -1048,7 +1049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_console_runs_sql_admin_and_cypher_and_keeps_history() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");
@@ -1116,7 +1117,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_explain_returns_the_server_plan_and_never_runs() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");
@@ -1132,7 +1133,7 @@ mod tests {
         let plan = svc
             .explain(&request, ExplainMode::Explain)
             .await
-            .expect("0.6.2 plans as text");
+            .expect("plans as text");
         let text = plan.text.expect("a text plan");
         assert!(text.contains("Scan") && text.contains(t), "{text}");
         assert!(plan.operators.is_empty() && plan.elapsed_ms.is_none());
@@ -1159,7 +1160,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_query_schema_tree_lists_tables_fields_and_views() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");
@@ -1173,12 +1174,14 @@ mod tests {
                 "CREATE COLLECTION IF NOT EXISTS {strict} (id TEXT PRIMARY KEY, qty BIGINT NOT NULL) WITH (engine='document_strict')"
             ),
             format!("CREATE COLLECTION IF NOT EXISTS {src}"),
+            // The server keeps the case of a quoted name.
+            "CREATE COLLECTION IF NOT EXISTS \"Studio_Probe_W_Mixed\"".to_string(),
         ] {
             c.query(&sql).await.expect("seed runs");
         }
-        // 0.6.2 answers `DROP MATERIALIZED VIEW IF EXISTS` and keeps the view,
-        // so the plain DROP runs, and fails when there is no view yet.
-        let _ = c.query(&format!("DROP MATERIALIZED VIEW {mv}")).await;
+        c.query(&format!("DROP MATERIALIZED VIEW IF EXISTS {mv}"))
+            .await
+            .expect("drops the view of an earlier run");
         c.query(&format!(
             "CREATE MATERIALIZED VIEW {mv} ON {src} AS SELECT id FROM {src}"
         ))
@@ -1228,5 +1231,18 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), n, "every name once");
+        // Listed and read as written. A record write by a bare name would
+        // reach `studio_probe_w_mixed`, so Studio refuses it.
+        assert!(names.contains(&"Studio_Probe_W_Mixed"));
+        let records = svc
+            .records(
+                "Studio_Probe_W_Mixed",
+                &crate::models::records::RecordQuery::new(10),
+            )
+            .await;
+        assert!(
+            matches!(records, Err(StudioError::Refused { .. })),
+            "{records:?}"
+        );
     }
 }

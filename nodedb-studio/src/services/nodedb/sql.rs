@@ -2,34 +2,39 @@
 //!
 //! A value always travels as a `$n` parameter when the statement takes one:
 //! `execute_sql(sql, &params)`. These functions are for the parts NodeDB
-//! 0.6.2 does not bind: identifiers (collection, field, role and user names)
+//! 0.7.0 does not bind: identifiers (collection, field, role and user names)
 //! and the literals of statements that take no parameters at all, such as
 //! `CREATE USER ... WITH PASSWORD '...'`. No function here touches the
 //! network.
 
 use crate::services::error::StudioError;
 
-/// `name` as a bare identifier: one or more ASCII letters, digits or
-/// underscores. `what` names what the name is for (`collection`, `role`) in
-/// the error.
+/// `name` as a bare identifier: one or more lowercase ASCII letters, digits
+/// or underscores. `what` names what the name is for (`collection`, `role`)
+/// in the error.
 ///
 /// Use it for a name written unquoted into DDL or a `SHOW`, `DESCRIBE` or
 /// `FROM` clause. A name in a slot that takes `$n` (`MATCH ... IN $1`) is
-/// bound instead. The server lowercases a bare identifier and refuses a
-/// reserved word or a leading digit (`nodedb-sql`, `reserved.rs`): the check
-/// keeps the text safe, and the server's own answer covers the rest. The
-/// server sets no length limit, so neither does this.
+/// bound instead. The server lowercases a bare identifier, so a bare
+/// `Orders` names the collection `orders`: the check refuses an uppercase
+/// letter. The server refuses a reserved word or a leading digit
+/// (`nodedb-sql`, `reserved.rs`): the check keeps the text safe, and the
+/// server's own answer covers the rest. The server sets no length limit, so
+/// neither does this.
 pub(in crate::services::nodedb) fn ident<'a>(
     name: &'a str,
     what: &str,
 ) -> Result<&'a str, StudioError> {
-    let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     if ok {
         Ok(name)
     } else {
         Err(StudioError::Refused {
             reason: format!(
-                "Studio cannot put the {what} name `{name}` in a statement. It writes only names made of letters, digits and underscores."
+                "Studio cannot put the {what} name `{name}` in a statement. It writes only names made of lowercase letters, digits and underscores: the server reads any other name as a different one."
             ),
         })
     }
@@ -49,7 +54,7 @@ pub(in crate::services::nodedb) fn quoted(name: &str, what: &str) -> Result<Stri
         format!("Studio cannot put an empty {what} name in a statement. Give the {what} a name.")
     } else if name.contains('"') {
         format!(
-            "The {what} name `{name}` holds a double quote, and NodeDB 0.6.2 refuses such a name in a statement. Studio cannot write or filter by it."
+            "The {what} name `{name}` holds a double quote, and NodeDB 0.7.0 refuses such a name in a statement. Studio cannot write or filter by it."
         )
     } else if name.chars().any(char::is_control) {
         format!(
@@ -78,10 +83,13 @@ mod tests {
 
     #[test]
     fn an_identifier_takes_letters_digits_and_underscores_only() {
-        for ok in ["orders_2", "studio_probe_a_r1", "X", &"x".repeat(64)] {
+        for ok in ["orders_2", "studio_probe_a_r1", "x", &"x".repeat(64)] {
             assert_eq!(ident(ok, "role").ok(), Some(ok), "{ok}");
         }
-        for bad in ["", "a b", "a;b", "a-b", "a'b", "é", "a; DROP", "a\"b"] {
+        // The server lowercases a bare name: `Orders` would name `orders`.
+        for bad in [
+            "", "a b", "a;b", "a-b", "a'b", "é", "a; DROP", "a\"b", "X", "Orders",
+        ] {
             assert!(
                 matches!(ident(bad, "role"), Err(StudioError::Refused { .. })),
                 "{bad}"
