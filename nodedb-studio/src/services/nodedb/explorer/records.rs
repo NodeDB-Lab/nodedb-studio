@@ -25,6 +25,7 @@ use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
 use crate::models::records::{Record, RecordPage, RecordQuery};
+use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::sql::{
@@ -117,6 +118,28 @@ impl Drop for WriteGuard<'_> {
 }
 
 impl NodeDbConnectionService {
+    /// Refused when `collection` is a materialized view. 0.7.0 stores a view
+    /// that is not streaming as a collection and takes record writes to it,
+    /// and the next REFRESH MATERIALIZED VIEW replaces its records (checked
+    /// live): a record written there is lost.
+    pub(in crate::services::nodedb) async fn not_a_view(
+        &self,
+        collection: &str,
+    ) -> Result<(), StudioError> {
+        let listed = self.table("SHOW MATERIALIZED VIEWS").await?;
+        let views = decode_rows(&listed, &["name"], |r| Ok(r.field("name")?.to_string()))?;
+        if views.iter().any(|v| v == collection) {
+            return Err(StudioError::Refused {
+                reason: format!(
+                    "{collection} is a materialized view: REFRESH MATERIALIZED VIEW replaces its \
+                     records, and a record written here is lost then. Write to its source \
+                     collection instead."
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// The profile and declared shape of `collection`. An unknown collection
     /// is the server's not-found error.
     pub(in crate::services::nodedb) async fn meta(
@@ -220,6 +243,7 @@ impl NodeDbConnectionService {
         value: Value,
     ) -> Result<Record, StudioError> {
         let _write = self.outside_tx()?;
+        self.not_a_view(collection).await?;
         let meta = self.meta(collection).await?;
         let statement = insert_statement(&meta, id, &value)?;
         let result = self
@@ -262,6 +286,7 @@ impl NodeDbConnectionService {
         value: Value,
     ) -> Result<Record, StudioError> {
         let _write = self.outside_tx()?;
+        self.not_a_view(collection).await?;
         let meta = self.meta(collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {
@@ -320,6 +345,7 @@ impl NodeDbConnectionService {
         expected_revision: u64,
     ) -> Result<(), StudioError> {
         let _write = self.outside_tx()?;
+        self.not_a_view(collection).await?;
         let meta = self.meta(collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {
@@ -349,7 +375,7 @@ impl NodeDbConnectionService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::records::{Bbox, Filter};
+    use crate::models::records::{Bbox, Denial, Filter, Grant};
     use crate::services::explorer_data::ExplorerData;
     use crate::services::nodedb::service::live;
 
@@ -1235,6 +1261,54 @@ mod tests {
         svc.delete_record(name, "x1", made.revision)
             .await
             .expect("deletes");
+    }
+
+    /// 0.7.0 takes record writes to a materialized view, and the next
+    /// REFRESH replaces them (checked live). The Explorer writes none.
+    #[tokio::test]
+    #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
+    async fn live_explorer_a_materialized_view_is_read_only() {
+        let svc = live().await;
+        let c = svc.client(None).expect("a client");
+        let (src, mv) = ("hd7_mvsrc", "hd7_mv");
+        c.query(&format!("DROP MATERIALIZED VIEW IF EXISTS {mv}"))
+            .await
+            .expect("drops");
+        fresh(&svc, src, &format!("CREATE COLLECTION {src}")).await;
+        for sql in [
+            format!("INSERT INTO {src} (id, n) VALUES ('a', 1)"),
+            format!("CREATE MATERIALIZED VIEW {mv} ON {src} AS SELECT id, n FROM {src}"),
+            format!("REFRESH MATERIALIZED VIEW {mv}"),
+        ] {
+            c.query(&sql).await.expect("seeds");
+        }
+        let access = svc.collection_access(mv).await.expect("access");
+        assert!(access.read.allowed());
+        for g in [&access.create, &access.update, &access.delete] {
+            assert!(
+                matches!(g, Grant::Denied(Denial::Policy(why)) if why.contains("REFRESH")),
+                "{g:?}"
+            );
+        }
+        let read = svc.record(mv, "a").await.expect("reads");
+        let refused = |r: Result<(), StudioError>| {
+            assert!(
+                matches!(&r, Err(StudioError::Refused { reason }) if reason.contains("materialized view")),
+                "{r:?}"
+            );
+        };
+        let row = obj(&[("id", s("b")), ("n", Value::Integer(2))]);
+        refused(svc.insert_record(mv, None, row).await.map(|_| ()));
+        let edit = obj(&[("id", s("a")), ("n", Value::Integer(5))]);
+        refused(
+            svc.update_record(mv, "a", read.revision, edit)
+                .await
+                .map(|_| ()),
+        );
+        refused(svc.delete_record(mv, "a", read.revision).await);
+        assert_eq!(svc.record(mv, "a").await.expect("reads"), read);
+        let source = svc.collection_access(src).await.expect("access");
+        assert!(source.create.allowed() && source.update.allowed());
     }
 
     #[test]

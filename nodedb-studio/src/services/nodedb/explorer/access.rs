@@ -156,7 +156,18 @@ impl NodeDbConnectionService {
         } else {
             false
         };
-        rights(&roles, superuser, granted_write, meta.profile)
+        let mut access = rights(&roles, superuser, granted_write, meta.profile)?;
+        match self.not_a_view(&meta.collection).await {
+            Ok(()) => {}
+            Err(StudioError::Refused { reason }) => {
+                let denied = Grant::Denied(Denial::Policy(reason));
+                access.create = denied.clone();
+                access.update = denied.clone();
+                access.delete = denied;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(access)
     }
 }
 
