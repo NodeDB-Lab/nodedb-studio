@@ -90,11 +90,9 @@ impl NodeDbConnectionService {
         let (mut noted, mut errors) = (Vec::new(), Vec::new());
         let mut kept: Vec<PendingChange> = Vec::new();
         for change in &pending {
+            noted.extend(warnings(&change.kind));
             match check(&schema.with_pending(&kept), change.kind.clone()) {
-                Ok(kind) if kind == change.kind => {
-                    noted.extend(warnings(&kind));
-                    kept.push(change.clone());
-                }
+                Ok(kind) if kind == change.kind => kept.push(change.clone()),
                 Ok(_) => errors.push(format!(
                     "{}: the field it covers changed after this was staged. Discard it and stage it again.",
                     change.title()
@@ -116,7 +114,10 @@ impl NodeDbConnectionService {
             dry_run: if errors.is_empty() {
                 DryRun::Completed { warnings: noted }
             } else {
-                DryRun::Failed { errors }
+                DryRun::Failed {
+                    errors,
+                    warnings: noted,
+                }
             },
             permission,
             target: s.database().to_string(),

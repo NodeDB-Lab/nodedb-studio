@@ -27,6 +27,10 @@ use crate::services::nodedb::workbench::conn::open;
 
 const TEXT: FieldType = FieldType::String { max: None };
 
+/// What the review says of a change whose parts are all in the catalog. It
+/// cannot know more, so it never says to discard it.
+const LISTED: &str = "The catalog lists every part of this change.";
+
 async fn run(svc: &NodeDbConnectionService, sql: &str) {
     svc.client(None)
         .expect("a session")
@@ -162,6 +166,7 @@ async fn live_designer_each_engine_is_created_and_read_back() {
         "studio_probe_ds_strict",
         "studio_probe_ds_kv",
         "studio_probe_ds_col",
+        "studio_probe_ds_nokey",
     ];
     let svc = live().await;
     purge(&svc, &names).await;
@@ -191,6 +196,10 @@ async fn live_designer_each_engine_is_created_and_read_back() {
         stage(&svc, ChangeKind::CreateCollection(f.clone())).await;
         made.push(f);
     }
+    // A typeguard names no key: this `id` is required and not primary.
+    let mut keyless = form(names[4], Storage::Document, SchemaMode::Flexible);
+    (keyless.fields[0].primary, keyless.fields[0].required) = (false, true);
+    stage(&svc, ChangeKind::CreateCollection(keyless)).await;
     let r = review(&svc).await;
     assert_eq!((r.scan, r.locks, r.blocked), (None, None, None));
     assert_eq!(r.permission, "superuser");
@@ -467,6 +476,7 @@ async fn live_designer_a_change_the_server_refuses_leaves_nothing() {
         .expect_err("refused");
     println!("{}\n-> {why}", request(&change).expect("a request"));
     assert!(why.contains("already exists on"), "{why}");
+    assert!(why.ends_with("use another one."), "{why}");
     assert!(why.contains("shows nothing of this change"), "{why}");
     assert!(drawn(&svc, name).await.is_none());
     let listed = rows(&svc, "SHOW INDEXES").await;
@@ -511,10 +521,16 @@ async fn live_designer_an_error_at_commit_reports_the_catalog() {
     let parts = index_names(&change);
     assert!(why.contains("duplicate value"), "{why}");
     let all = format!(
-        "The catalog shows collection {name}, check chk_{name}_1, index {}, index {}. Studio does not know what else ran: look at {name} in the catalog.",
+        "The catalog shows collection {name}, check chk_{name}_1, index {}, index {}.",
         parts[0], parts[1]
     );
-    assert!(why.ends_with(&all), "{why}");
+    assert!(why.contains(&all), "{why}");
+    let weak = format!("{} can accept duplicates", parts[0]);
+    assert!(why.contains(&weak), "{why}");
+    // The unique index is listed, and it enforces nothing.
+    for id in [3, 4] {
+        run(&svc, &format!("INSERT INTO {name} (id, body, code) VALUES ('00000000-0000-0000-0000-00000000000{id}', 'b', 'y')")).await;
+    }
     // A part that is not there is named.
     run(&svc, &format!("DROP INDEX {}", parts[1])).await;
     let why = outcome(&s.client, &change, Ok(())).await.expect_err("told");
@@ -698,17 +714,51 @@ async fn live_designer_a_lost_answer_is_unknown_and_nothing_is_sent_twice() {
             assert!(why.contains("is unknown"), "{why}");
             assert_eq!(creates.load(SeqCst), 1, "sent once");
             assert_eq!(staged_ids(&svc).await, [id.as_str()]);
-            let DryRun::Failed { errors } = review(&svc).await.dry_run else {
+            let DryRun::Failed { errors, .. } = review(&svc).await.dry_run else {
                 panic!("the change is in the database");
             };
-            assert!(
-                errors[0].ends_with("The database holds all of this change: discard it."),
-                "{errors:?}"
-            );
+            assert!(errors[0].contains(LISTED), "{errors:?}");
+            assert_eq!(errors[0].contains("whether an index is unique"), n == 0);
             svc.discard_change(&id).await.expect("discarded");
         }
     }
     purge(&live().await, &[held, made]).await;
+}
+
+/// Another session's plain index under the name of a staged unique one: the
+/// catalog lists both the same way, and Studio does not say they are.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_a_plain_index_is_not_called_the_unique_one() {
+    let name = "studio_probe_ds_plain";
+    let svc = live().await;
+    purge(&svc, &[name]).await;
+    run(
+        &svc,
+        &format!("CREATE COLLECTION {name} (id TEXT PRIMARY KEY, body TEXT)"),
+    )
+    .await;
+    let ix = format!("idx_{name}_body");
+    stage(&svc, index(&ix, name, IndexChoice::Unique, "body")).await;
+    run(&svc, &format!("CREATE INDEX {ix} ON {name}(body)")).await;
+    for id in ["1", "2"] {
+        run(
+            &svc,
+            &format!("INSERT INTO {name} (id, body) VALUES ('{id}', 'x')"),
+        )
+        .await;
+    }
+    let DryRun::Failed { errors, warnings } = review(&svc).await.dry_run else {
+        panic!("the name is taken");
+    };
+    println!("{errors:?} {warnings:?}");
+    assert!(errors[0].contains(LISTED), "{errors:?}");
+    assert!(
+        errors[0].contains("whether an index is unique"),
+        "{errors:?}"
+    );
+    assert!(warnings[0].contains("does not report whether an index is unique"));
+    purge(&svc, &[name]).await;
 }
 
 /// A name another person took since the staging: Studio does not say their
@@ -730,7 +780,7 @@ async fn live_designer_another_persons_collection_is_not_this_change() {
         if let Some(sql) = theirs {
             run(&svc, &sql).await;
         }
-        let DryRun::Failed { errors } = review(&svc).await.dry_run else {
+        let DryRun::Failed { errors, .. } = review(&svc).await.dry_run else {
             panic!("the name is taken");
         };
         assert!(

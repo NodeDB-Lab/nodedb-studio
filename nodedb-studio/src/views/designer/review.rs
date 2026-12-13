@@ -285,7 +285,7 @@ pub fn ReviewPanel(
                                     }
                                 }
                             },
-                            DryRun::Failed { errors } => rsx! {
+                            DryRun::Failed { errors, warnings } => rsx! {
                                 div { class: "review-check err",
                                     Ico { icon: Icon::CircleAlert, size: 16 }
                                     "The checks found an error."
@@ -293,6 +293,17 @@ pub fn ReviewPanel(
                                 ul { class: "review-bullets",
                                     for e in errors.iter() {
                                         li { key: "{e}", "{e}" }
+                                    }
+                                }
+                                if !warnings.is_empty() {
+                                    div { class: "review-check warn",
+                                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                                        "{warnings.len()} warning(s)"
+                                    }
+                                    ul { class: "review-bullets",
+                                        for w in warnings.iter() {
+                                            li { key: "{w}", "{w}" }
+                                        }
                                     }
                                 }
                             },
@@ -442,8 +453,13 @@ mod tests {
     #[test]
     fn an_error_of_the_checks_says_nothing_about_the_database() {
         let errors = vec!["Create collection a: the name is taken.".to_string()];
-        let html = render(DesignerCaps::nodedb_0_7(), DryRun::Failed { errors });
+        let warnings = vec!["NodeDB says not whether it is unique.".to_string()];
+        let html = render(
+            DesignerCaps::nodedb_0_7(),
+            DryRun::Failed { errors, warnings },
+        );
         assert!(html.contains("The checks found an error."), "{html}");
+        assert!(html.contains("not whether it is unique"), "{html}");
         assert!(html.contains("the name is taken"));
         assert!(!html.contains("Nothing was applied"), "{html}");
     }

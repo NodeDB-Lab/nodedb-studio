@@ -29,8 +29,8 @@ use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
 use crate::models::designer::change::{ApplyReport, ChangeKind, DryRun, PendingChange};
-use crate::models::designer::ddl::{Makes, Statement, statements};
-use crate::models::designer::{DesignSchema, FieldsHeading};
+use crate::models::designer::ddl::{Makes, statements};
+use crate::models::designer::{DesignField, DesignSchema, FieldsHeading};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -97,7 +97,7 @@ pub(super) fn request(kind: &ChangeKind) -> Result<String, StudioError> {
 async fn read_back(
     c: &NativeClient,
     kind: &ChangeKind,
-) -> Result<(Vec<String>, Vec<String>), StudioError> {
+) -> Result<(Vec<Makes>, Vec<Makes>), StudioError> {
     let name = ident(collection_of(kind), "collection")?;
     let indexes = decode_indexes(&table(c, "SHOW INDEXES").await?)?;
     let found = match read_one(c, name, &indexes).await {
@@ -126,8 +126,11 @@ async fn read_back(
                 found.profile() == want.profile()
                     && (found.profile() == Profile::Document || found.fields == want.fields)
             }
+            // A typeguard names no key.
             (Makes::Typeguard, Some(want)) => {
-                found.heading == Some(FieldsHeading::Declared) && found.fields == want.fields
+                let rules = |f: &DesignField| (f.schema.clone(), f.declared.clone());
+                found.heading == Some(FieldsHeading::Declared)
+                    && (found.fields.iter().map(rules)).eq(want.fields.iter().map(rules))
             }
             (Makes::Collection | Makes::Typeguard, None) => false,
             (Makes::Check { name, expression }, _) => {
@@ -139,13 +142,11 @@ async fn read_back(
         }
     };
     let made = statements(kind).map_err(refused)?;
-    let (shown, absent): (Vec<_>, Vec<_>) = made.iter().partition(|s| shows(&s.makes));
-    let labels = |part: Vec<&Statement>| part.iter().map(|s| label(name, &s.makes)).collect();
-    Ok((labels(shown), labels(absent)))
+    Ok(made.into_iter().map(|s| s.makes).partition(shows))
 }
 
 /// What a change finds when its name is taken, as the end of the review's
-/// error: itself, from an apply whose answer was lost, or something else.
+/// error. The catalog does not list enough to call what exists this change.
 pub(super) async fn held(
     c: &NativeClient,
     schema: &DesignSchema,
@@ -157,12 +158,16 @@ pub(super) async fn held(
         ChangeKind::CreateIndex(i) => schema.index(&i.name).is_some_and(|x| x.collection == name),
         ChangeKind::AddReference(_) => false,
     };
-    Ok(if !taken {
-        ""
-    } else if read_back(c, kind).await?.1.is_empty() {
-        " The database holds all of this change: discard it."
-    } else {
+    if !taken {
+        return Ok("");
+    }
+    let (shown, absent) = read_back(c, kind).await?;
+    Ok(if !absent.is_empty() {
         " What exists is not what this change creates."
+    } else if shown.iter().any(|m| matches!(m, Makes::Index(_))) {
+        " The catalog lists every part of this change. NodeDB does not list whether an index is unique, its WHERE or COLLATE, or a vector metric. Check it before you discard this."
+    } else {
+        " The catalog lists every part of this change. Check it before you discard this."
     })
 }
 
@@ -188,7 +193,7 @@ fn explained(kind: &ChangeKind, e: &NodeDbError) -> Option<String> {
             ))
         }
         (ChangeKind::CreateIndex(i), ErrorDetails::ConstraintViolation { .. }) => Some(format!(
-            "NodeDB did not build the index: {e}. It keeps the name of an index whose build failed, so stage it again under a name other than {}.",
+            "NodeDB did not build the index: {e}. Remove the duplicates first. Then stage the index under a name other than {}: NodeDB keeps the name of an index whose build failed.",
             i.name
         )),
         _ => None,
@@ -203,35 +208,52 @@ pub(super) async fn outcome(
     kind: &ChangeKind,
     sent: Result<(), NodeDbError>,
 ) -> Result<(), String> {
-    let (accepted, said) = match sent {
-        Ok(()) => (true, "NodeDB accepted the change.".to_string()),
+    let (mut accepted, mut name_taken) = (true, false);
+    let said = match sent {
+        Ok(()) => "NodeDB accepted the change.".to_string(),
         Err(e) => {
             if let Some(why) = explained(kind, &e) {
                 return Err(why);
             }
+            accepted = false;
+            name_taken = matches!(e.details(), ErrorDetails::AlreadyExists { .. });
             let e = StudioError::from(e);
             if unanswered(&e) {
                 return Err(outcome_unknown(kind, &e));
             }
-            (false, format!("NodeDB answered with an error: {e}."))
+            format!("NodeDB answered with an error: {e}.")
         }
     };
     let name = collection_of(kind);
     Err(match read_back(c, kind).await {
         Ok((_, absent)) if accepted && absent.is_empty() => return Ok(()),
         Ok((shown, _)) if shown.is_empty() => {
-            format!("{said} The catalog shows nothing of this change.")
+            let next = if name_taken {
+                " Another object has that name: use another one."
+            } else {
+                ""
+            };
+            format!("{said} The catalog shows nothing of this change.{next}")
         }
         Ok((shown, absent)) => {
-            let absent = if absent.is_empty() {
-                String::new()
-            } else {
-                format!(" It does not show {} as staged.", absent.join(", "))
+            let labels = |part: &[Makes]| {
+                let part: Vec<_> = part.iter().map(|m| label(name, m)).collect();
+                part.join(", ")
             };
-            format!(
-                "{said} The catalog shows {}.{absent} Studio does not know what else ran: look at {name} in the catalog.",
-                shown.join(", ")
-            )
+            let mut text = format!("{said} The catalog shows {}.", labels(&shown));
+            if !absent.is_empty() {
+                text += &format!(" It does not show {} as staged.", labels(&absent));
+            }
+            // An index whose build ended in an error is listed all the same.
+            for m in &shown {
+                if let Makes::Index(i) = m
+                    && i.unique == Some(true)
+                    && !accepted
+                {
+                    text += &format!(" Index {} can accept duplicates.", i.name);
+                }
+            }
+            format!("{text} Studio does not know what else ran: look at {name} in the catalog.")
         }
         Err(e) => format!(
             "{said} Studio could not read the catalog after it: {e}. Look at {name} in the catalog before you apply again."
@@ -304,7 +326,7 @@ impl NodeDbConnectionService {
                 stored: r.revision,
             });
         }
-        if let DryRun::Failed { errors } = &r.dry_run {
+        if let DryRun::Failed { errors, .. } = &r.dry_run {
             return Err(refused(errors.join(" ")));
         }
         if !r.can_apply() {

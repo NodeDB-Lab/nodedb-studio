@@ -85,8 +85,11 @@ pub struct Unsupported {
 pub enum DryRun {
     /// Every statement passed. Warnings are listed, and can be none.
     Completed { warnings: Vec<String> },
-    /// A statement did not pass.
-    Failed { errors: Vec<String> },
+    /// A statement did not pass. What the checks noted is still listed.
+    Failed {
+        errors: Vec<String>,
+        warnings: Vec<String>,
+    },
 }
 
 /// What a review reports about staged changes.
@@ -190,7 +193,8 @@ mod tests {
         assert!(
             !review(
                 DryRun::Failed {
-                    errors: vec!["x".into()]
+                    errors: vec!["x".into()],
+                    warnings: vec![],
                 },
                 None
             )

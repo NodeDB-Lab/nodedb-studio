@@ -140,7 +140,7 @@ impl DesignerStore {
         if errors.is_empty() {
             DryRun::Completed { warnings }
         } else {
-            DryRun::Failed { errors }
+            DryRun::Failed { errors, warnings }
         }
     }
 
