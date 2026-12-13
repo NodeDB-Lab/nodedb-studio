@@ -123,7 +123,7 @@ impl Ran {
 /// it would never be part of the transaction the user sees open.
 fn explorer_writing() -> StudioError {
     StudioError::Refused {
-        reason: "An Explorer save is still running, and it would not be part of this transaction. \
+        reason: "A save is still running, and it would not be part of this transaction. \
                  Studio did not open the transaction. Begin again when the save finishes."
             .to_string(),
     }
@@ -524,7 +524,7 @@ mod tests {
         let write = svc.outside_tx().expect("no transaction is open");
         let refused = svc.begin_transaction(TxAccess::ReadWrite).await;
         assert!(
-            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("Explorer save")),
+            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("save is still running")),
             "{refused:?}"
         );
         drop(write);
@@ -534,6 +534,33 @@ mod tests {
             svc.outside_tx(),
             Err(StudioError::TransactionOpen)
         ));
+    }
+
+    /// While a save runs, a connect and a database switch are refused
+    /// before anything is looked up. Once it ends, both go ahead.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_running_save() {
+        let svc = holding(None, Instant::now());
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        let saving = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("save is still running"));
+        let write = svc.writing();
+        let connect = svc.connect("anything", &creds).await.map(|_| ());
+        let select = svc.select_database("other").await;
+        assert!(
+            saving(&connect) && saving(&select),
+            "{connect:?} {select:?}"
+        );
+        drop(write);
+        let connect = svc.connect("anything", &creds).await.map(|_| ());
+        assert!(
+            matches!(connect, Err(StudioError::NotConnected)),
+            "{connect:?}"
+        );
+        let select = svc.select_database("other").await;
+        assert!(select.is_err() && !saving(&select), "{select:?}");
     }
 
     /// A closed connection takes its transaction with it, and the next

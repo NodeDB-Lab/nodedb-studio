@@ -249,8 +249,15 @@ impl NodeDbConnectionService {
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
         }
+        Ok(self.writing())
+    }
+
+    /// Counts a write in flight until the guard drops. While one runs, a
+    /// connect and a database switch are refused: the write resolves the
+    /// session's client more than once, and could land on the new one.
+    pub(in crate::services::nodedb) fn writing(&self) -> WriteGuard<'_> {
         self.writes.set(self.writes.get() + 1);
-        Ok(WriteGuard(&self.writes))
+        WriteGuard(&self.writes)
     }
 
     pub(in crate::services::nodedb) async fn write_record(

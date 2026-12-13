@@ -23,8 +23,10 @@ use crate::services::nodedb::admin::grants;
 use crate::services::nodedb::admin::plan::plan;
 use crate::services::nodedb::admin::policy;
 use crate::services::nodedb::admin::user::Statement;
+use crate::services::nodedb::explorer::records::limited;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 
 /// A typed error for something NodeDB 0.7.0 cannot supply.
 fn unavailable(what: &str) -> StudioError {
@@ -424,56 +426,63 @@ impl AdminData for NodeDbConnectionService {
         change: &AdminChange,
         revision_seen: u64,
     ) -> Result<OpResult, StudioError> {
-        let Some(changes) = access::access_changes(change) else {
-            return Err(unavailable(
-                "cannot apply this change: the review lists why",
-            ));
-        };
-        let rows = self.tenant_rows().await?;
-        if rows.revision != revision_seen {
-            return Err(StudioError::StaleRevision {
-                object: "access".to_string(),
-                expected: revision_seen,
-                stored: rows.revision,
-            });
-        }
-        let planned = plan(changes, &rows.users, &rows.roles);
-        let errors: Vec<String> = planned.iter().flat_map(|p| p.errors.clone()).collect();
-        if !errors.is_empty() {
-            return Err(StudioError::Refused {
-                reason: errors.join(" "),
-            });
-        }
-        let check = self.permission_check(ADMIN_PRIVILEGE).await?;
-        if !check.granted {
-            return Err(StudioError::PermissionDenied {
-                privilege: "superuser or tenant_admin",
-                collection: "access".to_string(),
-            });
-        }
-        let statements: Vec<Statement> = planned.into_iter().filter_map(|p| p.statement).collect();
-        let client = self.client(None)?;
-        for (done, statement) in statements.iter().enumerate() {
-            if let Err(e) = client.query(statement.sql()).await {
-                // A statement with a password never puts it in the error.
-                let e = statement.scrubbed(StudioError::from(e));
-                return Err(if done == 0 {
-                    e
-                } else {
-                    StudioError::Rejected {
-                        reason: format!(
-                            "applied {done} of {} statements, then `{}` failed: {e}",
-                            statements.len(),
-                            statement.label
-                        ),
-                    }
+        // The checks and the statements read the session's client in turn:
+        // a connect or a database switch waits until they are done.
+        let _write = self.writing();
+        limited(STATEMENT_LIMIT, async {
+            let Some(changes) = access::access_changes(change) else {
+                return Err(unavailable(
+                    "cannot apply this change: the review lists why",
+                ));
+            };
+            let rows = self.tenant_rows().await?;
+            if rows.revision != revision_seen {
+                return Err(StudioError::StaleRevision {
+                    object: "access".to_string(),
+                    expected: revision_seen,
+                    stored: rows.revision,
                 });
             }
-        }
-        Ok(OpResult {
-            operation: format!("op_{}", next_id()),
-            summary: format!("{} statement(s) applied", statements.len()),
+            let planned = plan(changes, &rows.users, &rows.roles);
+            let errors: Vec<String> = planned.iter().flat_map(|p| p.errors.clone()).collect();
+            if !errors.is_empty() {
+                return Err(StudioError::Refused {
+                    reason: errors.join(" "),
+                });
+            }
+            let check = self.permission_check(ADMIN_PRIVILEGE).await?;
+            if !check.granted {
+                return Err(StudioError::PermissionDenied {
+                    privilege: "superuser or tenant_admin",
+                    collection: "access".to_string(),
+                });
+            }
+            let statements: Vec<Statement> =
+                planned.into_iter().filter_map(|p| p.statement).collect();
+            let client = self.client(None)?;
+            for (done, statement) in statements.iter().enumerate() {
+                if let Err(e) = client.query(statement.sql()).await {
+                    // A statement with a password never puts it in the error.
+                    let e = statement.scrubbed(StudioError::from(e));
+                    return Err(if done == 0 {
+                        e
+                    } else {
+                        StudioError::Rejected {
+                            reason: format!(
+                                "applied {done} of {} statements, then `{}` failed: {e}",
+                                statements.len(),
+                                statement.label
+                            ),
+                        }
+                    });
+                }
+            }
+            Ok(OpResult {
+                operation: format!("op_{}", next_id()),
+                summary: format!("{} statement(s) applied", statements.len()),
+            })
         })
+        .await
     }
 }
 

@@ -166,6 +166,9 @@ impl ConnectionService for NodeDbConnectionService {
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
         }
+        if self.writes.get() > 0 {
+            return Err(saving());
+        }
         let entry = self
             .saved
             .borrow()
@@ -384,6 +387,9 @@ impl ConnectionService for NodeDbConnectionService {
     }
 
     async fn select_database(&self, name: &str) -> Result<(), StudioError> {
+        if self.writes.get() > 0 {
+            return Err(saving());
+        }
         if !self.databases().await?.iter().any(|d| d == name) {
             return Err(StudioError::UnknownDatabase(name.to_string()));
         }
@@ -391,6 +397,16 @@ impl ConnectionService for NodeDbConnectionService {
         let session = session.as_mut().ok_or(StudioError::NotConnected)?;
         session.database = name.to_string();
         Ok(())
+    }
+}
+
+/// A switch while a save runs: the save could land on the new connection
+/// or database.
+fn saving() -> StudioError {
+    StudioError::Refused {
+        reason: "A save is still running. Studio did not switch, so the save reaches the \
+                 database it started on. Switch again when it finishes."
+            .to_string(),
     }
 }
 
