@@ -96,7 +96,10 @@ pub fn ComposerBody(
         div { class: "sp-form",
             div { class: "sp-row",
                 div { class: "field sp-op",
-                    label { r#for: "sp-op", "Operation" }
+                    label { r#for: "sp-op",
+                        "Operation "
+                        span { class: "sp-fn mono", title: "{form.op.operands()}", "{form.op.function()}" }
+                    }
                     select {
                         id: "sp-op",
                         class: "select native",
@@ -121,7 +124,6 @@ pub fn ComposerBody(
                             }
                         }
                     }
-                    span { class: "sp-fn mono", title: "{form.op.operands()}", "{form.op.function()}" }
                 }
                 if nearby {
                     div { class: "field sp-radius",
