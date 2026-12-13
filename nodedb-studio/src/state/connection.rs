@@ -85,6 +85,9 @@ pub struct Capabilities {
     /// The parts of the Cluster page the server can serve.
     #[serde(default = "crate::state::caps::cluster::ClusterCaps::all")]
     pub cluster_caps: crate::state::caps::cluster::ClusterCaps,
+    /// The parts of the Spatial page the server can serve.
+    #[serde(default = "crate::state::caps::spatial::SpatialCaps::all")]
+    pub spatial_caps: crate::state::caps::spatial::SpatialCaps,
     /// The parts of the Designer the server can serve.
     #[serde(default = "crate::state::caps::designer::DesignerCaps::all")]
     pub designer_caps: crate::state::caps::designer::DesignerCaps,
@@ -309,6 +312,7 @@ mod tests {
             streams: crate::state::caps::streams::StreamsCaps::all(),
             search_caps: crate::state::caps::search::SearchCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
+            spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
             designer_caps: crate::state::caps::designer::DesignerCaps::all(),
         }
     }
