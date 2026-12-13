@@ -85,25 +85,14 @@ pub(super) fn match_statement(
         };
         text.push_str(&format!("({}{label})", name(i)));
         for (field, value) in &node.props {
-            conditions.push(format!(
-                "{}.{} = {}",
-                name(i),
-                word(field, "field")?,
-                operand(Cmp::Eq, value, &mut params)?
-            ));
+            conditions.push(condition(&name(i), field, Cmp::Eq, value, &mut params)?);
         }
     }
     for c in &pattern.conditions {
         let i = index(&c.var).ok_or_else(|| StudioError::Syntax {
             reason: format!("`{}` is not a node in the pattern", c.var),
         })?;
-        conditions.push(format!(
-            "{}.{} {} {}",
-            name(i),
-            word(&c.field, "field")?,
-            c.op.symbol(),
-            operand(c.op, &c.value, &mut params)?
-        ));
+        conditions.push(condition(&name(i), &c.field, c.op, &c.value, &mut params)?);
     }
 
     let mut columns: Vec<String> = (0..pattern.nodes.len()).map(name).collect();
@@ -138,13 +127,35 @@ pub(super) fn match_statement(
     })
 }
 
+/// `node.field op value`. `_id` is the node's identity, as the inspector
+/// shows it. An edge's end may have no record to read a field from, so it is
+/// written `id(node)`, which the server compares as text.
+fn condition(
+    node: &str,
+    field: &str,
+    op: Cmp,
+    value: &Literal,
+    params: &mut Vec<Value>,
+) -> Result<String, StudioError> {
+    let left = if field == "_id" {
+        format!("id({node})")
+    } else {
+        if let Literal::Str(text) = value {
+            keeps_its_type(op, text)?;
+        }
+        format!("{node}.{}", word(field, "field")?)
+    };
+    Ok(format!(
+        "{left} {} {}",
+        op.symbol(),
+        operand(value, params)?
+    ))
+}
+
 /// `value` as the right side of a comparison. Text and numbers are bound.
 /// Studio writes `true` and `false` itself: 0.7.0 splices a bound boolean in
 /// as `TRUE`, which `MATCH` reads as text and never matches (checked live).
-fn operand(op: Cmp, value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioError> {
-    if let Literal::Str(text) = value {
-        keeps_its_type(op, text)?;
-    }
+fn operand(value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioError> {
     let bound = match value {
         Literal::Bool(b) => return Ok(b.to_string()),
         Literal::Str(s) => Value::String(s.clone()),
@@ -320,6 +331,20 @@ mod tests {
         ] {
             assert!(filtered(c).is_ok(), "{c}");
         }
+    }
+
+    #[test]
+    fn the_id_field_is_the_nodes_identity() {
+        let m = written(
+            "MATCH (a {_id: '007'})-->(b) WHERE b._id <> 'true' RETURN a",
+            5,
+        )
+        .expect("an identity is text: nothing is read as another type");
+        assert!(
+            m.sql.contains("WHERE id(n0) = $2 AND id(n1) <> $3 RETURN"),
+            "{}",
+            m.sql
+        );
     }
 
     #[test]

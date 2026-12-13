@@ -279,6 +279,12 @@ async fn live_graph_a_filter_finds_what_was_typed() {
         ("a.v = 42", &["text|R|end"]),
         ("a.v = '1234567890123456789'", &["big|R|end"]),
         ("a.v = true", &["007|R|end"]),
+        // `end` is only an edge's end: it has no record.
+        ("a._id = 'text'", &["text|R|end"]),
+        ("a._id = 'end'", &["end|R|7"]),
+        ("a._id = '007'", &["007|R|end"]),
+        ("b._id = '7'", &["end|R|7"]),
+        ("a._id = '7'", &[]),
     ] {
         let query = format!("MATCH (a)-->(b) WHERE {filter} RETURN a");
         let found = svc.run_cypher(name, &query, 50).await;
