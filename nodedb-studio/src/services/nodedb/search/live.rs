@@ -174,6 +174,12 @@ async fn live_search_keyword_ranks_by_bm25() {
         .await
         .expect("exclude");
     assert_eq!(ids(&r), ["a2"]);
+    // Words in double quotes match as a phrase.
+    let r = svc
+        .search_run(&request(ART, "\"distributed database\""))
+        .await
+        .expect("phrase");
+    assert_eq!(ids(&r), ["a4"]);
     let mut limited = request(ART, "distributed database");
     limited.limit = 1;
     assert_eq!(ids(&svc.search_run(&limited).await.expect("limit")), ["a4"]);

@@ -5,9 +5,9 @@
 //!   string literal, so a quote, a semicolon, a backslash or `--` in the
 //!   query is text to match (`live_search_text_cannot_change_the_statement`).
 //! - The server reads the query: `NOT word` and `-word` exclude, and a
-//!   query with only those is an error. It has no phrase operator and no
-//!   highlight (`search_highlight` does not exist), so an excerpt marks no
-//!   span.
+//!   query with only those is an error. Words in `"..."` match as a
+//!   phrase. It has no highlight (`search_highlight` does not exist), so
+//!   an excerpt marks no span.
 //! - `SELECT *` with `text_match` returns a `fuzzy` and a `score` column
 //!   the collection does not have, so the statement names its columns.
 //! - With no full-text index on the field the server answers
