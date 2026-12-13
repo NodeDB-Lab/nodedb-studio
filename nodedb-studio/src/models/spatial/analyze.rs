@@ -282,7 +282,7 @@ impl AnalysisForm {
             return Err(vec![Issue {
                 field: "source",
                 message: format!(
-                    "The SRID of {} is unknown. Set it in the Designer before analysing.",
+                    "The SRID of {} is unknown, so Studio cannot check the analysis against it.",
                     source.source.key()
                 ),
             }]);
@@ -304,14 +304,21 @@ impl AnalysisForm {
             let lat = in_range("Latitude", "lat", lat, (-90.0, 90.0), &mut issues);
             let radius = number("Radius", "radius", &self.radius, &mut issues);
             let radius = radius.and_then(|r| {
+                let metres = self.unit.to_metres(r);
                 if r <= 0.0 {
                     issues.push(Issue {
                         field: "radius",
                         message: "Radius must be greater than 0.".to_string(),
                     });
                     None
+                } else if !metres.is_finite() {
+                    issues.push(Issue {
+                        field: "radius",
+                        message: "Radius is too large to measure in metres.".to_string(),
+                    });
+                    None
                 } else {
-                    Some(self.unit.to_metres(r))
+                    Some(metres)
                 }
             });
             match (lon, lat, radius) {
@@ -382,6 +389,16 @@ impl AnalysisForm {
                     });
                     return None;
                 };
+                if ring
+                    .iter()
+                    .any(|(x, y)| !(-180.0..=180.0).contains(x) || !(-90.0..=90.0).contains(y))
+                {
+                    issues.push(Issue {
+                        field: "area",
+                        message: "Every point of the polygon must have a longitude from -180 to 180 and a latitude from -90 to 90.".to_string(),
+                    });
+                    return None;
+                }
                 let shape = Shape::Polygon(vec![ring.clone()]);
                 if let Validity::Invalid(why) = validity(&shape) {
                     issues.push(Issue {
@@ -480,6 +497,31 @@ mod tests {
             ..AnalysisForm::default()
         };
         assert!(huge.check(&source(), &ok()).is_err());
+    }
+
+    #[test]
+    fn a_radius_or_a_drawn_vertex_that_cannot_be_sent_is_refused() {
+        // 1e306 miles is past the largest finite number of metres.
+        let huge = AnalysisForm {
+            radius: "1e306".into(),
+            unit: DistanceUnit::Miles,
+            ..AnalysisForm::default()
+        };
+        let issues = huge.check(&source(), &ok()).expect_err("infinite");
+        assert_eq!(issues[0].field, "radius");
+        let open: Ring = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let wide: Ring = vec![(170.0, 0.0), (190.0, 0.0), (180.0, 10.0), (170.0, 0.0)];
+        let tall: Ring = vec![(0.0, 80.0), (1.0, 80.0), (0.5, 95.0), (0.0, 80.0)];
+        for ring in [open, wide, tall] {
+            let form = AnalysisForm {
+                op: Operation::Within,
+                area: AreaKind::Polygon,
+                polygon: Some(ring.clone()),
+                ..AnalysisForm::default()
+            };
+            let issues = form.check(&source(), &ok()).expect_err("refused");
+            assert_eq!(issues[0].field, "area", "{ring:?}");
+        }
     }
 
     #[test]
