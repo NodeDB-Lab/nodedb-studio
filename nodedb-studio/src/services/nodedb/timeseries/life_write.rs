@@ -296,23 +296,27 @@ mod tests {
         use std::time::Duration;
         let (_server, svc) = crate::services::nodedb::service::silent();
         let drop = [LifecycleChange::DropRollup("r".into())];
-        let held = async {
+        let held = || async {
             tokio::time::sleep(Duration::from_millis(10)).await;
             svc.writes.get()
         };
-        let (answer, held) = tokio::join!(
+        let (answer, held_apply) = tokio::join!(
             tokio::time::timeout(Duration::from_secs(5), svc.apply_lifecycle("c", &drop, 1)),
-            held
+            held()
         );
-        assert_eq!(held, 1, "the guard is held while the change runs");
+        assert_eq!(held_apply, 1, "the guard is held while the change runs");
         let answer = answer.expect("ends at its limit");
         assert!(
             matches!(&answer, Err(e) if e.to_string().contains("can have run")),
             "{answer:?}"
         );
-        let refresh = tokio::time::timeout(Duration::from_secs(5), svc.refresh_rollup("c", "r"))
-            .await
-            .expect("ends at its limit");
+        assert_eq!(svc.writes.get(), 0, "the guard drops at the limit");
+        let (refresh, held_refresh) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), svc.refresh_rollup("c", "r")),
+            held()
+        );
+        assert_eq!(held_refresh, 1, "the guard is held while the refresh runs");
+        let refresh = refresh.expect("ends at its limit");
         assert!(
             matches!(&refresh, Err(e) if e.to_string().contains("can have run")),
             "{refresh:?}"
