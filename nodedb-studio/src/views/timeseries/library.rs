@@ -131,11 +131,11 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                                 class: "menu-item",
                                 role: "menuitem",
                                 onclick: {
-                                    let name = selected.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+                                    let (id, name) = selected.as_ref().map(|d| (d.id.clone(), d.name.clone())).unwrap_or_default();
                                     move |_| {
                                         let mut w = dash.write();
                                         w.menu = None;
-                                        w.dialog = Some(DashDialog::Rename { name: name.clone(), error: None });
+                                        w.dialog = Some(DashDialog::Rename { id: id.clone(), name: name.clone(), error: None });
                                     }
                                 },
                                 Ico { icon: Icon::Pencil, size: 16 }
@@ -175,10 +175,13 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                             button {
                                 class: "menu-item danger",
                                 role: "menuitem",
-                                onclick: move |_| {
-                                    let mut w = dash.write();
-                                    w.menu = None;
-                                    w.dialog = Some(DashDialog::Delete);
+                                onclick: {
+                                    let id = selected.as_ref().map(|d| d.id.clone()).unwrap_or_default();
+                                    move |_| {
+                                        let mut w = dash.write();
+                                        w.menu = None;
+                                        w.dialog = Some(DashDialog::Delete(id.clone()));
+                                    }
                                 },
                                 Ico { icon: Icon::Trash, size: 16 }
                                 span { "Delete…" }

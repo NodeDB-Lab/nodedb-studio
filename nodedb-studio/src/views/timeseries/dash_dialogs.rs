@@ -31,11 +31,7 @@ pub fn DashDialogs(
     let close = use_callback(move |()| {
         dash.write().dialog = None;
     });
-    let selected = ui
-        .selected
-        .as_ref()
-        .and_then(|id| summaries.iter().find(|d| d.id == *id))
-        .cloned();
+    let find = |id: &str| summaries.iter().find(|d| d.id == id).cloned();
 
     match dialog {
         DashDialog::SaveAs { name, error, then } => {
@@ -90,9 +86,9 @@ pub fn DashDialogs(
                 }
             }
         }
-        DashDialog::Rename { name, error } => {
+        DashDialog::Rename { id, name, error } => {
             let issue = Dashboard::name_issue(&name);
-            let target = selected.clone();
+            let target = find(&id);
             rsx! {
                 Sheet {
                     title: "Rename dashboard".to_string(),
@@ -125,15 +121,15 @@ pub fn DashDialogs(
                                 class: "input",
                                 value: "{name}",
                                 autofocus: true,
-                                oninput: move |e| dash.write().dialog = Some(DashDialog::Rename { name: e.value(), error: None }),
+                                oninput: move |e| dash.write().dialog = Some(DashDialog::Rename { id: id.clone(), name: e.value(), error: None }),
                             }
                         }
                     }
                 }
             }
         }
-        DashDialog::Delete => {
-            let target = selected.clone();
+        DashDialog::Delete(id) => {
+            let target = find(&id);
             let title = target.as_ref().map_or_else(
                 || "Delete dashboard".to_string(),
                 |t| format!("Delete {}", t.name),
@@ -167,7 +163,7 @@ pub fn DashDialogs(
                             p { "Delete {t.name}? This removes the document and its {t.panels} panel definitions from the workspace." }
                             p { class: "hint", "The collections its panels read are not touched. Deleting cannot be undone." }
                         } else {
-                            p { "No dashboard is selected." }
+                            p { "The dashboard is no longer in the library." }
                         }
                     }
                 }
