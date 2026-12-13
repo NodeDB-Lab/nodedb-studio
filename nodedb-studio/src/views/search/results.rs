@@ -137,7 +137,7 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
         if let Some((_, e)) = state.index_error.iter().find(|(c, _)| *c == collection_name) {
             div { class: "callout err srch-note", role: "alert",
                 Ico { icon: Icon::CircleAlert, size: 16 }
-                span { "Creating the full-text index failed: {e}" }
+                span { "Full-text index: {e}" }
             }
         }
         if collection.text.is_none() && collection.vector.is_none() {
