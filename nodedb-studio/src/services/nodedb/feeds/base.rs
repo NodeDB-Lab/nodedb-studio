@@ -94,3 +94,59 @@ impl FeedData for NodeDbConnectionService {
         self.close_tail(session).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::models::feeds::TailStart;
+    use crate::models::feeds::draft::FeedDraft;
+    use crate::models::topics::{NewTopic, PublishDraft};
+    use crate::services::connection_service::ConnectionService;
+    use crate::services::error::StudioError;
+    use crate::services::feed_data::FeedData;
+    use crate::services::nodedb::service::silent;
+    use crate::services::topic_data::TopicData;
+
+    /// Every feed, topic and tail write holds the write guard while it runs,
+    /// so a database switch waits, and ends at its limit with its outcome
+    /// unknown.
+    #[tokio::test]
+    async fn every_stream_write_holds_the_guard_and_ends_at_its_limit() {
+        let (_server, svc) = silent();
+        let mut draft = FeedDraft::plain("default.orders");
+        draft.name = "orders_cdc".into();
+        let topic = NewTopic {
+            name: "t1".into(),
+            partitions: "1".into(),
+            retention_days: "3".into(),
+        };
+        let message = PublishDraft {
+            partition: None,
+            key: String::new(),
+            value: "{}".into(),
+        };
+        let (publish, switch) = tokio::join!(svc.publish_message("default.t1", &message), async {
+            tokio::task::yield_now().await;
+            svc.select_database("default").await
+        });
+        assert!(
+            matches!(switch, Err(StudioError::Refused { .. })),
+            "{switch:?}"
+        );
+        let answers = [
+            publish.map(drop),
+            svc.create_feed(&draft).await.map(drop),
+            svc.delete_feed("default.orders_cdc").await,
+            svc.create_topic(&topic).await.map(drop),
+            svc.open_feed_session("default.orders_cdc", TailStart::Now)
+                .await
+                .map(drop),
+        ];
+        for answer in answers {
+            assert!(
+                matches!(&answer, Err(e) if e.to_string().contains("can have run")),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(svc.writes.get(), 0);
+    }
+}

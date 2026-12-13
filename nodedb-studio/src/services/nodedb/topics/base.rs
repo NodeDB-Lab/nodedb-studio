@@ -6,10 +6,11 @@ use crate::models::topics::{
     ConsumerGroup, MessageRange, NewTopic, PublishDraft, ResetPreview, ResetScope, ResetTarget,
     Topic, TopicMessage,
 };
-use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::feeds::tail::not_applied;
+use crate::services::nodedb::explorer::records::table;
+use crate::services::nodedb::feeds::tail::{not_applied, scoped};
+use crate::services::nodedb::feeds::write::names;
 use crate::services::nodedb::sql::{ident, literal};
 use crate::services::nodedb::topics::decode;
 use crate::services::topic_data::TopicData;
@@ -65,17 +66,6 @@ fn publish_statement(topic: &str, draft: &PublishDraft) -> Result<String, Studio
     Ok(format!("PUBLISH TO {topic} {}", literal(&draft.value)))
 }
 
-impl NodeDbConnectionService {
-    /// The names of the session database's topics.
-    pub(in crate::services::nodedb) async fn topic_names(
-        &self,
-    ) -> Result<Vec<String>, StudioError> {
-        decode_rows(&self.table("SHOW TOPICS").await?, &["name"], |r| {
-            Ok(r.field("name")?.to_string())
-        })
-    }
-}
-
 #[async_trait(?Send)]
 impl TopicData for NodeDbConnectionService {
     async fn topics(&self) -> Result<Vec<Topic>, StudioError> {
@@ -108,28 +98,34 @@ impl TopicData for NodeDbConnectionService {
 
     /// Create the topic, then read it back and return what the server holds.
     async fn create_topic(&self, form: &NewTopic) -> Result<Topic, StudioError> {
-        self.outside_tx()?;
-        let statement = create_statement(form)?;
-        let name = form.name.trim();
-        if self.stream_names().await?.iter().any(|n| n == name) {
-            return Err(refused(&format!(
-                "A change feed is named `{name}`. NodeDB would send its consumer-group statements to the topic, so Studio does not give a topic the same name."
-            )));
-        }
-        self.table(&statement).await?;
-        let stored = self
-            .topics()
-            .await?
-            .into_iter()
-            .find(|t| t.name == name)
-            .ok_or_else(|| not_applied(&format!("CREATE TOPIC {name}")))?;
-        if Some(stored.retention_secs) != form.retention_secs() {
-            return Err(not_applied(&format!(
-                "the retention of topic {name} (it keeps messages for {})",
-                stored.retention_label()
-            )));
-        }
-        Ok(stored)
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (database, client) = self.here()?;
+            let statement = create_statement(form)?;
+            let name = form.name.trim();
+            if names(&client, "SHOW CHANGE STREAMS")
+                .await?
+                .iter()
+                .any(|n| n == name)
+            {
+                return Err(refused(&format!(
+                    "A change feed is named `{name}`. NodeDB would send its consumer-group statements to the topic, so Studio does not give a topic the same name."
+                )));
+            }
+            client.query(&statement).await?;
+            let stored = decode::topics(&table(&client, "SHOW TOPICS").await?, &database)?
+                .into_iter()
+                .find(|t| t.name == name)
+                .ok_or_else(|| not_applied(&format!("CREATE TOPIC {name}")))?;
+            if Some(stored.retention_secs) != form.retention_secs() {
+                return Err(not_applied(&format!(
+                    "the retention of topic {name} (it keeps messages for {})",
+                    stored.retention_label()
+                )));
+            }
+            Ok(stored)
+        })
+        .await
     }
 
     /// Publish the message. The server answers with no offset, partition
@@ -139,16 +135,20 @@ impl TopicData for NodeDbConnectionService {
         topic: &str,
         draft: &PublishDraft,
     ) -> Result<TopicMessage, StudioError> {
-        self.outside_tx()?;
-        let name = self.listed(topic, "topic")?;
-        self.table(&publish_statement(name, draft)?).await?;
-        Ok(TopicMessage {
-            partition: None,
-            offset: None,
-            timestamp: None,
-            key: String::new(),
-            value: draft.value.clone(),
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (database, client) = self.here()?;
+            let name = scoped(topic, &database, "topic")?;
+            client.query(&publish_statement(name, draft)?).await?;
+            Ok(TopicMessage {
+                partition: None,
+                offset: None,
+                timestamp: None,
+                key: String::new(),
+                value: draft.value.clone(),
+            })
         })
+        .await
     }
 
     async fn preview_offset_reset(

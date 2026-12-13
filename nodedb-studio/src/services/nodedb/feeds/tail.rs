@@ -28,6 +28,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::feeds::cursor::Cursor;
 use crate::services::nodedb::feeds::decode;
+use crate::services::nodedb::feeds::write::names;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
 
@@ -218,22 +219,23 @@ impl NodeDbConnectionService {
         // A connect or a database switch waits until the open is done.
         let _write = self.writing();
         self.limited(async {
-            let (user, database) = {
-                let s = self.session.borrow();
-                let s = s.as_ref().ok_or(StudioError::NotConnected)?;
-                (s.user.clone(), s.database.clone())
-            };
+            let user = self
+                .session
+                .borrow()
+                .as_ref()
+                .map(|s| s.user.clone())
+                .ok_or(StudioError::NotConnected)?;
+            // Every step, and the tail later, runs on this client.
+            let (database, client) = self.here()?;
             let feed = scoped(id, &database, "change feed")?.to_string();
             let group = group_name(&user, run_id());
-            if self.topic_names().await?.contains(&feed) {
+            if names(&client, "SHOW TOPICS").await?.contains(&feed) {
                 return Err(StudioError::Refused {
                     reason: format!(
                         "A topic is also named `{feed}`, and NodeDB sends consumer-group statements on that name to the topic. Studio does not tail this feed."
                     ),
                 });
             }
-            // Every step, and the tail later, runs on this client.
-            let client = self.client(Some(&database))?;
             let others = others_of(&groups_on(&client, &feed).await?, &user, run_id());
             if others.len() >= MAX_OTHER_RUNS {
                 return Err(StudioError::Refused {

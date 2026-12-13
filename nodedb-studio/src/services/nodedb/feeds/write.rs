@@ -5,13 +5,18 @@
 //! (consumer-group statements on that name then reach the topic). Studio
 //! checks each of these itself, and reads the stream back after a write.
 
+use std::rc::Rc;
+
+use nodedb_client::NativeClient;
+
 use crate::models::feeds::draft::{CheckStatus, FeedDraft, FeedPreview, PreviewCheck};
 use crate::models::feeds::{ChangeFeed, ChangeOp, DeliveryKind};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::feeds::decode;
-use crate::services::nodedb::feeds::tail::not_applied;
+use crate::services::nodedb::feeds::tail::{not_applied, scoped};
 use crate::services::nodedb::sql::{ident, literal};
 
 fn check(label: &str, status: CheckStatus, detail: String) -> PreviewCheck {
@@ -84,102 +89,113 @@ pub(in crate::services::nodedb) fn create_statement(
     ))
 }
 
-/// The names `SHOW` lists under `name`, from `sql`.
-fn names(table: &crate::services::decode::Table) -> Result<Vec<String>, StudioError> {
-    decode_rows(table, &["name"], |r| Ok(r.field("name")?.to_string()))
+/// The names a `SHOW` lists in its `name` column.
+pub(in crate::services::nodedb) async fn names(
+    client: &NativeClient,
+    sql: &str,
+) -> Result<Vec<String>, StudioError> {
+    decode_rows(&table(client, sql).await?, &["name"], |r| {
+        Ok(r.field("name")?.to_string())
+    })
+}
+
+/// What Studio checks before it creates `draft` in `database`: a free name,
+/// and a source collection there. The server checks neither.
+async fn stream_checks(
+    client: &NativeClient,
+    database: &str,
+    draft: &FeedDraft,
+) -> Result<Vec<PreviewCheck>, StudioError> {
+    let name = draft.name.trim();
+    let name_check = if names(client, "SHOW CHANGE STREAMS")
+        .await?
+        .iter()
+        .any(|n| n == name)
+    {
+        check(
+            "Name",
+            CheckStatus::Fail,
+            format!("A change feed named `{name}` exists."),
+        )
+    } else if names(client, "SHOW TOPICS")
+        .await?
+        .iter()
+        .any(|n| n == name)
+    {
+        check(
+            "Name",
+            CheckStatus::Fail,
+            format!(
+                "A topic is named `{name}`. NodeDB sends consumer-group statements on that name to the topic, so Studio does not give a feed the same name."
+            ),
+        )
+    } else {
+        check(
+            "Name",
+            CheckStatus::Pass,
+            format!("Studio checked: no change feed or topic is named `{name}`."),
+        )
+    };
+    let collection = draft.collection();
+    let source_check = if draft.database() != database {
+        check(
+            "Source collection",
+            CheckStatus::Fail,
+            format!(
+                "Studio creates the feed in the connection's database, `{database}`. Switch to `{}` first.",
+                draft.database()
+            ),
+        )
+    } else if names(client, "SHOW COLLECTIONS")
+        .await?
+        .iter()
+        .any(|c| c == collection)
+    {
+        check(
+            "Source collection",
+            CheckStatus::Pass,
+            format!("Studio checked: `{database}` has a collection `{collection}`."),
+        )
+    } else {
+        check(
+            "Source collection",
+            CheckStatus::Fail,
+            format!(
+                "`{database}` has no collection `{collection}`. NodeDB creates a feed on it anyway, and the feed captures nothing."
+            ),
+        )
+    };
+    let mut checks = vec![name_check, source_check];
+    if draft.delivery == DeliveryKind::Webhook
+        && let Some(reason) = endpoint_issue(draft.endpoint.trim())
+    {
+        checks.push(check("Endpoint", CheckStatus::Fail, reason));
+    }
+    Ok(checks)
 }
 
 impl NodeDbConnectionService {
+    /// The session's database and its client, resolved once so that every
+    /// step of one operation runs on the same client.
+    pub(in crate::services::nodedb) fn here(
+        &self,
+    ) -> Result<(String, Rc<NativeClient>), StudioError> {
+        let database = self
+            .session
+            .borrow()
+            .as_ref()
+            .map(|s| s.database.clone())
+            .ok_or(StudioError::NotConnected)?;
+        let client = self.client(Some(&database))?;
+        Ok((database, client))
+    }
+
     /// The change feeds of the session's database, sorted by name.
     pub(in crate::services::nodedb) async fn stream_feeds(
         &self,
     ) -> Result<Vec<ChangeFeed>, StudioError> {
-        let database = self
-            .session
-            .borrow()
-            .as_ref()
-            .map(|s| s.database.clone())
-            .ok_or(StudioError::NotConnected)?;
-        decode::feeds(&self.table("SHOW CHANGE STREAMS").await?, &database)
-    }
-
-    /// The names of the session database's change streams.
-    pub(in crate::services::nodedb) async fn stream_names(
-        &self,
-    ) -> Result<Vec<String>, StudioError> {
-        names(&self.table("SHOW CHANGE STREAMS").await?)
-    }
-
-    /// What Studio checks before it creates `draft`: a free name, and a
-    /// source collection in the session's database. The server checks
-    /// neither.
-    pub(in crate::services::nodedb) async fn stream_checks(
-        &self,
-        draft: &FeedDraft,
-    ) -> Result<Vec<PreviewCheck>, StudioError> {
-        let database = self
-            .session
-            .borrow()
-            .as_ref()
-            .map(|s| s.database.clone())
-            .ok_or(StudioError::NotConnected)?;
-        let name = draft.name.trim();
-        let name_check = if self.stream_names().await?.iter().any(|n| n == name) {
-            check(
-                "Name",
-                CheckStatus::Fail,
-                format!("A change feed named `{name}` exists."),
-            )
-        } else if self.topic_names().await?.iter().any(|n| n == name) {
-            check(
-                "Name",
-                CheckStatus::Fail,
-                format!(
-                    "A topic is named `{name}`. NodeDB sends consumer-group statements on that name to the topic, so Studio does not give a feed the same name."
-                ),
-            )
-        } else {
-            check(
-                "Name",
-                CheckStatus::Pass,
-                format!("Studio checked: no change feed or topic is named `{name}`."),
-            )
-        };
-        let collection = draft.collection();
-        let source_check = if draft.database() != database {
-            check(
-                "Source collection",
-                CheckStatus::Fail,
-                format!(
-                    "Studio creates the feed in the connection's database, `{database}`. Switch to `{}` first.",
-                    draft.database()
-                ),
-            )
-        } else if names(&self.table("SHOW COLLECTIONS").await?)?
-            .iter()
-            .any(|c| c == collection)
-        {
-            check(
-                "Source collection",
-                CheckStatus::Pass,
-                format!("Studio checked: `{database}` has a collection `{collection}`."),
-            )
-        } else {
-            check(
-                "Source collection",
-                CheckStatus::Fail,
-                format!(
-                    "`{database}` has no collection `{collection}`. NodeDB creates a feed on it anyway, and the feed captures nothing."
-                ),
-            )
-        };
-        let mut checks = vec![name_check, source_check];
-        if draft.delivery == DeliveryKind::Webhook
-            && let Some(reason) = endpoint_issue(draft.endpoint.trim())
-        {
-            checks.push(check("Endpoint", CheckStatus::Fail, reason));
-        }
-        Ok(checks)
+        let (database, client) = self.here()?;
+        decode::feeds(&table(&client, "SHOW CHANGE STREAMS").await?, &database)
     }
 
     /// Studio's checks for a draft. NodeDB 0.6.2 has no server preview, so
@@ -188,8 +204,9 @@ impl NodeDbConnectionService {
         &self,
         draft: &FeedDraft,
     ) -> Result<FeedPreview, StudioError> {
+        let (database, client) = self.here()?;
         Ok(FeedPreview {
-            checks: self.stream_checks(draft).await?,
+            checks: stream_checks(&client, &database, draft).await?,
             schema: None,
             sample: None,
             checkpoints: Vec::new(),
@@ -201,39 +218,40 @@ impl NodeDbConnectionService {
         &self,
         draft: &FeedDraft,
     ) -> Result<ChangeFeed, StudioError> {
-        self.outside_tx()?;
-        let statement = create_statement(draft)?;
-        if let Some(issue) = draft.issues(&[], None).into_iter().next() {
-            return Err(StudioError::Rejected {
-                reason: issue.message,
-            });
-        }
-        if let Some(failed) = self
-            .stream_checks(draft)
-            .await?
-            .into_iter()
-            .find(|c| c.status == CheckStatus::Fail)
-        {
-            return Err(StudioError::Refused {
-                reason: failed.detail,
-            });
-        }
-        self.table(&statement).await?;
-        let name = draft.name.trim();
-        let stored = self
-            .stream_feeds()
-            .await?
-            .into_iter()
-            .find(|f| f.name == name)
-            .ok_or_else(|| not_applied(&format!("CREATE CHANGE STREAM {name}")))?;
-        if stored.collection != draft.collection() || stored.operations != draft.operations {
-            return Err(not_applied(&format!(
-                "CREATE CHANGE STREAM {name} as Studio wrote it (it reports collection `{}` and {})",
-                stored.collection,
-                stored.operations_label()
-            )));
-        }
-        Ok(stored)
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (database, client) = self.here()?;
+            let statement = create_statement(draft)?;
+            if let Some(issue) = draft.issues(&[], None).into_iter().next() {
+                return Err(StudioError::Rejected {
+                    reason: issue.message,
+                });
+            }
+            if let Some(failed) = stream_checks(&client, &database, draft)
+                .await?
+                .into_iter()
+                .find(|c| c.status == CheckStatus::Fail)
+            {
+                return Err(StudioError::Refused {
+                    reason: failed.detail,
+                });
+            }
+            client.query(&statement).await?;
+            let name = draft.name.trim();
+            let stored = decode::feeds(&table(&client, "SHOW CHANGE STREAMS").await?, &database)?
+                .into_iter()
+                .find(|f| f.name == name)
+                .ok_or_else(|| not_applied(&format!("CREATE CHANGE STREAM {name}")))?;
+            if stored.collection != draft.collection() || stored.operations != draft.operations {
+                return Err(not_applied(&format!(
+                    "CREATE CHANGE STREAM {name} as Studio wrote it (it reports collection `{}` and {})",
+                    stored.collection,
+                    stored.operations_label()
+                )));
+            }
+            Ok(stored)
+        })
+        .await
     }
 
     /// Drop the stream with its consumer groups and their offsets.
@@ -241,15 +259,22 @@ impl NodeDbConnectionService {
         &self,
         id: &str,
     ) -> Result<(), StudioError> {
-        self.outside_tx()?;
-        let name = self.listed(id, "change feed")?;
-        let client = self.client(None)?;
-        client.query(&format!("DROP CHANGE STREAM {name}")).await?;
-        self.forget_tails(&client, name);
-        if self.stream_names().await?.iter().any(|n| n == name) {
-            return Err(not_applied(&format!("DROP CHANGE STREAM {name}")));
-        }
-        Ok(())
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (database, client) = self.here()?;
+            let name = scoped(id, &database, "change feed")?;
+            client.query(&format!("DROP CHANGE STREAM {name}")).await?;
+            self.forget_tails(&client, name);
+            if names(&client, "SHOW CHANGE STREAMS")
+                .await?
+                .iter()
+                .any(|n| n == name)
+            {
+                return Err(not_applied(&format!("DROP CHANGE STREAM {name}")));
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
