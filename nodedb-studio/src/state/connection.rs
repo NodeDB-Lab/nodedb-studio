@@ -137,6 +137,11 @@ impl ActiveConnection {
 /// this one instead of its own, silently.
 pub struct ConnectError(pub Option<StudioError>);
 
+/// Counts successful connects. A new number is a new backend session, also
+/// under the same connection name. `App` keys the studio on it.
+#[derive(Clone, Copy)]
+pub struct SessionId(pub dioxus::prelude::Signal<u64>);
+
 /// Whether the session may close, given what `transaction()` answered.
 ///
 /// A session with an open transaction stays: closing it rolls the
@@ -153,18 +158,21 @@ pub fn may_disconnect(
 
 /// Reconcile the active-connection slot with the result of a `connect()`.
 ///
-/// On `Ok` the session becomes active. On `Err` the existing session is left
+/// On `Ok` the session becomes active and `session_id` moves on. On `Err` the
+/// existing session is left
 /// exactly as it was: a failed switch must not disconnect the user from the
 /// connection they still have. The error is returned so the caller can surface
 /// it rather than log it, which is the whole point — a Connect button that
 /// fails silently is indistinguishable from one that is broken.
 pub fn apply_connect(
     active: &mut Option<ActiveConnection>,
+    session_id: &mut u64,
     result: Result<ActiveConnection, StudioError>,
 ) -> Option<StudioError> {
     match result {
         Ok(session) => {
             *active = Some(session);
+            *session_id += 1;
             None
         }
         Err(e) => Some(e),
@@ -259,16 +267,17 @@ mod tests {
 
     #[test]
     fn apply_connect_ok_activates_the_session() {
-        let mut active = None;
-        let err = apply_connect(&mut active, Ok(session("local-dev")));
+        let (mut active, mut id) = (None, 0);
+        let err = apply_connect(&mut active, &mut id, Ok(session("local-dev")));
         assert!(err.is_none());
         assert_eq!(active.expect("session must be active").name, "local-dev");
+        assert_eq!(id, 1);
     }
 
     #[test]
     fn apply_connect_err_returns_the_error_for_the_caller_to_render() {
-        let mut active = None;
-        let err = apply_connect(&mut active, Err(StudioError::MissingUsername));
+        let (mut active, mut id) = (None, 0);
+        let err = apply_connect(&mut active, &mut id, Err(StudioError::MissingUsername));
         assert!(
             matches!(err, Some(StudioError::MissingUsername)),
             "the error must reach the caller, not be swallowed"
@@ -281,9 +290,10 @@ mod tests {
     /// test fails.
     #[test]
     fn apply_connect_err_keeps_the_existing_session() {
-        let mut active = Some(session("local-dev"));
-        let err = apply_connect(&mut active, Err(StudioError::NotConnected));
+        let (mut active, mut id) = (Some(session("local-dev")), 1);
+        let err = apply_connect(&mut active, &mut id, Err(StudioError::NotConnected));
         assert!(err.is_some());
+        assert_eq!(id, 1, "a failed connect is not a new session");
         assert_eq!(
             active
                 .expect("previous session must survive a failed switch")

@@ -22,7 +22,7 @@ use crate::services::backend::Backend;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::state::admin::AdminUi;
 use crate::state::cluster::ClusterUi;
-use crate::state::connection::{ActiveConnection, ConnectError};
+use crate::state::connection::{ActiveConnection, ConnectError, SessionId};
 use crate::state::connection_form::ConnectionForm;
 use crate::state::connections_registry::SavedConnection;
 use crate::state::console::ConsoleState;
@@ -160,6 +160,10 @@ pub fn App() -> Element {
     // `active`, and neither changes what the connection's server answers.
     let conn_name = use_memo(move || active.read().as_ref().map(|c| c.name.clone()));
     use_context_provider(|| conn_name);
+    // The backend session, counted by the connector. Readers use the memo, so
+    // a failed connect, which also writes the counter, wakes no one.
+    let session = use_context_provider(|| SessionId(Signal::new(0)));
+    let session_now = use_memo(move || session.0());
     let mut registry = use_context_provider(|| Signal::new(Vec::<SavedConnection>::new()));
     // Single source of truth for notifications: the bell badge AND the popover
     // read this one store; user actions (mark-all-read / click) mutate it.
@@ -249,8 +253,9 @@ pub fn App() -> Element {
             // The feed belongs to the connection. Reading its name here
             // subscribes the resource, so connecting, switching or
             // disconnecting re-reads it instead of leaving the previous
-            // connection's bell up.
-            let _conn = conn_name();
+            // connection's bell up. The session id: a reconnect under the
+            // same name can reach another server.
+            let _conn = (conn_name(), session_now());
             async move {
                 // Reset to Loading at the start of each (re)load so a Retry shows
                 // the spinner. `.set()` holds no guard across the awaits below.
