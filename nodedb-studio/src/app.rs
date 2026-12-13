@@ -110,10 +110,10 @@ const FOCUS: &str = r#"document.addEventListener('click', (e) => {
   if (button) button.focus({ preventScroll: true });
 }, true);
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || e.isComposing) return;
   const menu = [...document.querySelectorAll('.popover')].pop();
   const opener = menu && menu.parentElement.querySelector(
-    ':scope > button[aria-haspopup], :scope > button[aria-expanded]');
+    ':scope > button[aria-haspopup], :scope > button[aria-expanded], :scope > .btn-group > button[aria-haspopup]');
   if (!opener) return;
   e.preventDefault();
   e.stopPropagation();
