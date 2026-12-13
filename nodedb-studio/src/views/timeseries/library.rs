@@ -126,7 +126,7 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                     }
                     if manage_open {
                         div { class: "ts-scrim", onclick: move |_| dash.write().menu = None }
-                        div { class: "popover align-left ts-manage-pop", role: "menu", "aria-label": "Manage dashboard",
+                        div { class: "popover align-right ts-manage-pop", role: "menu", "aria-label": "Manage dashboard",
                             button {
                                 class: "menu-item",
                                 role: "menuitem",
