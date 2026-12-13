@@ -59,7 +59,7 @@ async fn probe(config: &PoolConfig, database: &str) -> Result<Probe, StudioError
     let who = identity_of(&client).await?;
     let databases = databases_of(&client, database, who.admin).await?;
     Ok(Probe {
-        // The handshake reports `NodeDB/0.6.2`. The chrome shows the number.
+        // The handshake reports `NodeDB/0.7.0`. The chrome shows the number.
         version: client
             .server_version()
             .trim_start_matches("NodeDB/")

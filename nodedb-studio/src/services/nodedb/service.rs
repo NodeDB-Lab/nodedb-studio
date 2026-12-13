@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_connect_reads_the_session_and_its_databases() {
         let svc = super::live().await;
         let saved = svc.list_connections().await.expect("the registry reads");
@@ -692,7 +692,7 @@ mod tests {
         println!("databases: {dbs:?}");
         assert!(dbs.iter().any(|d| d == "default"), "got {dbs:?}");
         let info = svc.session_info().await.expect("session info reads");
-        assert!(info.server_version.starts_with("0.6"), "got {info:?}");
+        assert!(info.server_version.starts_with("0.7"), "got {info:?}");
         assert!(matches!(
             svc.select_database("no_such_db").await,
             Err(StudioError::UnknownDatabase(_))
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_connect_works_for_a_user_who_cannot_list_databases() {
         let admin = super::live().await;
         // Fails when the user exists from an earlier run: that is fine.
