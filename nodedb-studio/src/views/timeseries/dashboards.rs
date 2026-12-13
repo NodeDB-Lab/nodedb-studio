@@ -308,3 +308,34 @@ pub fn DashboardsTab() -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dioxus::router::RouterContext;
+
+    use super::*;
+    use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount, settle};
+    use crate::routes::Route;
+
+    /// "Add to dashboard" in Explore opens this page before the catalog,
+    /// which holds the server's clock, has answered.
+    #[tokio::test]
+    async fn a_dashboard_started_elsewhere_takes_the_servers_last_week() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        settle(&mut dom).await;
+        let mut dash = in_studio::<TimeseriesUi>(&dom).expect("a studio").dash;
+        let nav: RouterContext = in_studio(&dom).expect("a router");
+        dom.in_runtime(|| dash.write().pending_new = true);
+        dom.in_scope(ScopeId::APP, || {
+            nav.push(Route::Timeseries {
+                tab: TimeseriesTab::Dashboards,
+            })
+        });
+        settle(&mut dom).await;
+        let start = dom.in_runtime(|| dash.peek().open.as_ref().map(|d| d.range.start));
+        let backend: Rc<dyn Backend> = at_app(&dom);
+        let now = backend.time_sources().await.expect("reads").observed_at;
+        assert!(start.is_some_and(|s| s > now - 8 * 86_400), "{start:?}");
+    }
+}
