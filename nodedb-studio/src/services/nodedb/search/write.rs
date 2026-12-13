@@ -71,6 +71,12 @@ fn held_sql(meta: &Meta, field: &str) -> Result<Option<String>, StudioError> {
     )))
 }
 
+/// The statement that starts a rebuild of the full-text indexes of
+/// `meta`. Its collection name passed `sql::ident` in `meta`.
+fn reindex_sql(meta: &Meta) -> String {
+    format!("REINDEX INDEX fts CONCURRENTLY {}", meta.collection)
+}
+
 /// What a lost answer to `what` means.
 fn outcome_unknown(what: &str, cause: &StudioError) -> StudioError {
     refused(format!(
@@ -139,8 +145,7 @@ impl NodeDbConnectionService {
                 "starting a rebuild of the full-text indexes of {}",
                 meta.collection
             );
-            let sql = format!("REINDEX INDEX fts CONCURRENTLY {}", meta.collection);
-            send(&c, &sql, &what).await
+            send(&c, &reindex_sql(&meta), &what).await
         })
         .await
     }
@@ -178,6 +183,11 @@ mod tests {
             );
         }
         assert!(create_sql(&schemaless(), "a\"b").is_err());
+    }
+
+    #[test]
+    fn a_rebuild_starts_on_the_full_text_indexes_only() {
+        assert_eq!(reindex_sql(&strict()), "REINDEX INDEX fts CONCURRENTLY c");
     }
 
     #[test]
