@@ -99,7 +99,7 @@ pub fn DetailsBody(index: Option<SearchIndex>, tab: IndexTab) -> Element {
                 } else {
                     button {
                         class: "btn",
-                        title: "Rebuild every index of this collection. Nothing runs until you confirm.",
+                        title: "Rebuild every full-text index of this collection. Nothing runs until you confirm.",
                         onclick: {
                             let name = name.clone();
                             move |_| edit(i, |s| { s.plan = Some(name.clone()); s.plan_error = None; })

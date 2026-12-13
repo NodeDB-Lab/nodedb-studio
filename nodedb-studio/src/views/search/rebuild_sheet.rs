@@ -132,8 +132,9 @@ async fn reindex(mut i: Signal<IndexesUi>, backend: Rc<dyn Backend>, collection:
     }
 }
 
-/// Rebuild on a server with no rebuild plan: one statement rebuilds every
-/// index of the collection. Closing the sheet runs nothing.
+/// Rebuild on a server with no rebuild plan: one statement starts a
+/// rebuild of every full-text index of the collection. Closing the sheet
+/// runs nothing.
 #[component]
 pub fn ReindexSheet(collection: String, index: String, error: Option<String>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
@@ -142,7 +143,7 @@ pub fn ReindexSheet(collection: String, index: String, error: Option<String>) ->
     let busy = i.read().plan_busy;
     rsx! {
         Sheet {
-            title: format!("Rebuild the indexes of {collection}"),
+            title: format!("Rebuild the full-text indexes of {collection}"),
             // While the write runs the sheet stays, so its outcome shows.
             on_close: move |_| if !busy { edit(i, |s| { s.plan = None; s.plan_error = None; }) },
             width: SheetWidth::Narrow,
@@ -163,12 +164,12 @@ pub fn ReindexSheet(collection: String, index: String, error: Option<String>) ->
                             let (backend, collection) = (backend.clone(), collection.clone());
                             move |_| { spawn_forever(reindex(i, backend.clone(), collection.clone())); }
                         },
-                        if busy { "Rebuilding…" } else { "Rebuild every index" }
+                        if busy { "Starting…" } else { "Start the rebuild" }
                     }
                 }
             },
             p { class: "srch-note-text",
-                "The server rebuilds every index of {collection} from its records, not only {index}. It answers when the rebuild ends, so a large collection takes a while. It reports no progress."
+                "The server rebuilds every full-text index of {collection} from its records, not only {index}. It answers once the rebuild starts and reports no progress. Searches keep answering from the current index until the rebuild ends. Another rebuild of {collection} is refused until then."
             }
         }
     }

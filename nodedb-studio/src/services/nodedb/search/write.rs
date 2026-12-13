@@ -11,8 +11,13 @@
 //!   and takes only a declared text field. A schemaless collection
 //!   declares none: Studio takes a field only when a record holds a value
 //!   in it (`held_sql`), as Studio has no way to drop an index.
-//! - `REINDEX c` rebuilds every index of `c` before it answers. It takes
-//!   a collection, never an index name.
+//! - `REINDEX c` rebuilds every index of `c`: vector, full-text and
+//!   graph. It answers after the rebuild, or `DeadlineExceeded` at 30 s
+//!   while the rebuild goes on. `REINDEX INDEX fts CONCURRENTLY c`
+//!   rebuilds only the full-text indexes and answers once the rebuild
+//!   starts (68 ms against 17.7 s on 20,000 records). Searches keep
+//!   answering meanwhile, and another REINDEX of `c` is refused until the
+//!   rebuild ends. `fts` names a kind of index, never an index.
 //!
 //! A statement whose answer is lost has an unknown outcome: the screen
 //! reads the collection again and says so.
@@ -128,14 +133,12 @@ impl NodeDbConnectionService {
         let c = self.client(None)?;
         self.limited(async {
             let meta = meta(&c, collection).await?;
-            let what = format!("rebuilding the indexes of {}", meta.collection);
-            send(
-                &c,
-                &format!("REINDEX {}", meta.collection),
-                &meta.collection,
-                &what,
-            )
-            .await
+            let what = format!(
+                "starting a rebuild of the full-text indexes of {}",
+                meta.collection
+            );
+            let sql = format!("REINDEX INDEX fts CONCURRENTLY {}", meta.collection);
+            send(&c, &sql, &meta.collection, &what).await
         })
         .await
     }

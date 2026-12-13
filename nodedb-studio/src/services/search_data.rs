@@ -57,9 +57,9 @@ pub trait SearchData {
         field: &str,
     ) -> Result<IndexOverview, StudioError>;
 
-    /// Rebuild every index of `collection` from its records, then read its
-    /// indexes back. Returns when the server answers, which can take long:
-    /// start it with `spawn_forever`.
+    /// Start a rebuild of every full-text index of `collection`, then read
+    /// its indexes back. Returns once the rebuild starts, not when it ends.
+    /// Start it with `spawn_forever`.
     async fn search_reindex(&self, collection: &str) -> Result<IndexOverview, StudioError>;
 }
 
