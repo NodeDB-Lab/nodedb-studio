@@ -9,8 +9,7 @@
 //! collection's. REFRESH empties that collection and inserts every row
 //! again, so a reader can see it empty or part filled meanwhile. A refresh
 //! is refused while a Query transaction is open. The server runs the view's
-//! query as the caller, so Studio sends a refresh only for a superuser, a
-//! tenant administrator, or the view's owner.
+//! query as the caller, so Studio sends a refresh only for the view's owner.
 
 use async_trait::async_trait;
 use nodedb_client::{NativeClient, NodeDb};
@@ -23,7 +22,6 @@ use crate::models::matviews::{
 use crate::services::error::StudioError;
 use crate::services::matview_data::MatViewData;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::admin::access;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::jobs::write::{listed_in, unanswered};
 use crate::services::nodedb::matviews::decode;
@@ -73,15 +71,16 @@ async fn view_count(c: &NativeClient, name: &str) -> Result<u64, StudioError> {
     decode::count(&c.query(&sql).await?)
 }
 
-/// Refuse a refresh unless the caller is a superuser, a tenant
-/// administrator, or the owner of view `name`.
-fn may_refresh(admin: bool, user: &str, owner: &str, name: &str) -> Result<(), StudioError> {
-    if admin || user == owner {
+/// Refuse a refresh unless `user` owns view `name`. The server runs the
+/// view's query as the caller, and only a superuser skips row-level
+/// security, so any other caller's refresh changes what every reader sees.
+fn may_refresh(user: &str, owner: &str, name: &str) -> Result<(), StudioError> {
+    if user == owner {
         return Ok(());
     }
     Err(StudioError::Refused {
         reason: format!(
-            "Only a superuser, a tenant administrator or the owner of {name} ({owner}) can refresh it from Studio. NodeDB runs the view's query as you, so row-level security on its source can leave the view holding only the rows you can see, for every reader."
+            "Only the owner of {name} ({owner}) can refresh it from Studio. A refresh rebuilds the view from what the person who refreshes can read, and every reader then sees those rows."
         ),
     })
 }
@@ -103,7 +102,6 @@ async fn refresh(c: &NativeClient, database: &str, name: &str) -> Result<Refresh
     }
     let session = table(c, "SHOW SESSION").await?;
     may_refresh(
-        access::session(&session)?.admin,
         &decode::user(&session)?,
         &decode::owner(&shown, name)?,
         name,
@@ -189,13 +187,13 @@ mod tests {
 
     /// NodeDB runs a view's query as the caller, so row-level security on
     /// its source can fill a shared view with one user's rows.
+    /// An admin who does not own the view is refused too.
     #[test]
-    fn only_an_admin_or_the_owner_may_refresh() {
-        assert!(may_refresh(true, "bob", "alice", "v").is_ok());
-        assert!(may_refresh(false, "alice", "alice", "v").is_ok());
-        let refused = may_refresh(false, "bob", "alice", "v");
+    fn only_the_owner_may_refresh() {
+        assert!(may_refresh("alice", "alice", "v").is_ok());
+        let refused = may_refresh("bob", "alice", "v");
         assert!(
-            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("owner of v (alice)") && reason.contains("row-level security")),
+            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("owner of v (alice)") && reason.contains("who refreshes can read")),
             "{refused:?}"
         );
     }
@@ -301,7 +299,7 @@ mod tests {
     /// through, and none runs inside a Query transaction.
     #[tokio::test]
     #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
-    async fn live_matviews_refresh_needs_an_admin_or_the_owner_and_no_transaction() {
+    async fn live_matviews_refresh_needs_the_owner_and_no_transaction() {
         let admin = live().await;
         seed(&admin).await;
         run(
