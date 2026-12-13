@@ -80,7 +80,7 @@ impl RollupDraft {
         if !is_identifier(name) {
             out.push(bad(
                 DraftField::Name,
-                "Name the rollup with letters, digits, and underscores.",
+                "Name the rollup with lowercase letters, digits, and underscores.",
             ));
         } else if l.inputs().iter().any(|n| n == name) {
             out.push(bad(
@@ -121,7 +121,10 @@ impl RollupDraft {
             if !is_identifier(&o.alias) {
                 out.push(bad(
                     DraftField::Outputs,
-                    format!("`{}` is not a valid output name.", o.alias),
+                    format!(
+                        "`{}` is not a valid output name: use lowercase letters, digits, and underscores.",
+                        o.alias
+                    ),
                 ));
             } else if o.alias == "bucket" || self.group_by.contains(&o.alias) {
                 out.push(bad(
@@ -203,6 +206,21 @@ mod tests {
     #[test]
     fn a_valid_draft_has_no_issues() {
         assert!(draft().issues(&lifecycle()).is_empty());
+    }
+
+    /// Studio writes only lowercase names into a statement, so a draft
+    /// refuses any other name before the review shows a statement.
+    #[test]
+    fn an_uppercase_name_is_refused_before_the_review() {
+        let mut d = draft();
+        d.name = "Sales_Daily".into();
+        assert_eq!(fields(&d), [DraftField::Name]);
+        let mut d = draft();
+        d.outputs[0].alias = "Revenue".into();
+        assert_eq!(fields(&d), [DraftField::Outputs]);
+        let mut p = crate::models::timeseries::lifecycle::RetentionDraft::new(&lifecycle());
+        p.name = "Sales_Retention".into();
+        assert!(p.issue().is_some());
     }
 
     #[test]

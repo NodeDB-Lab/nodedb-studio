@@ -306,13 +306,14 @@ pub struct ExploreQuery {
     pub span: TimeSpan,
 }
 
-/// A name SQL accepts without quoting.
+/// A name Studio writes into a statement: the rule `sql::ident` applies,
+/// lowercase letters, digits and underscores, and no leading digit.
 pub fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// A string literal, with its quotes doubled.

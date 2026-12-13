@@ -230,7 +230,9 @@ impl RetentionDraft {
 
     pub fn issue(&self) -> Option<String> {
         if !is_identifier(&self.name) {
-            return Some("Name the policy with letters, digits, and underscores.".to_string());
+            return Some(
+                "Name the policy with lowercase letters, digits, and underscores.".to_string(),
+            );
         }
         match self.raw_keep {
             Retention::Days(n) if (1..=MAX_RETENTION_DAYS).contains(&n) => None,
