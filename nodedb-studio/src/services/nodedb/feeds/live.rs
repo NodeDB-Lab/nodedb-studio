@@ -1,5 +1,5 @@
-//! Change feed tests against a live NodeDB 0.6.2 server: see
-//! `service::live`. Objects are named `studio_probe_s_*`.
+//! Change feed tests against a live NodeDB 0.7.0 server: see
+//! `service::live`. Objects are named `st7_*`.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use crate::services::nodedb::feeds::tail::group_name;
 use crate::services::nodedb::service::{live, live_as, to_table};
 use crate::state::connections_registry::Credentials;
 
-const COLL: &str = "studio_probe_s_src";
+const COLL: &str = "st7_src";
 
 async fn quietly(svc: &NodeDbConnectionService, sqls: &[&str]) {
     let client = svc.client(None).expect("a session");
@@ -125,9 +125,9 @@ fn creds() -> Credentials {
 /// server's tail, so events written after the read and events past the
 /// read's LIMIT were skipped. The tail must commit only what it returned.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_feeds_a_commit_never_passes_what_was_read() {
-    const FEED: &str = "studio_probe_s_skip";
+    const FEED: &str = "st7_skip";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     let session = svc
@@ -135,7 +135,7 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
         .await
         .expect("the tail opens");
     assert!(groups_on(&svc, FEED).await.contains(&session.group));
-    const WATCHER: &str = "studio_probe_s_watch";
+    const WATCHER: &str = "st7_watch";
     quietly(
         &svc,
         &[&format!("CREATE CONSUMER GROUP {WATCHER} ON {FEED}")],
@@ -180,10 +180,10 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
 /// A tail from now skips what the server held when it opened, and shows
 /// what arrives after. A tail from the oldest change shows both.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
-    const FEED: &str = "studio_probe_s_start";
-    const WATCHER: &str = "studio_probe_s_startw";
+    const FEED: &str = "st7_start";
+    const WATCHER: &str = "st7_startw";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     quietly(
@@ -222,9 +222,9 @@ async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
 /// run's own group. Groups of the user's other runs are reported, left
 /// alone, and capped.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
-    const FEED: &str = "studio_probe_s_rep";
+    const FEED: &str = "st7_rep";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
     let first = svc
@@ -287,56 +287,94 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 
-/// A connect forgets the open tails: the old session is refused, never read
-/// on the new connection, and the next open removes the group it left.
+/// Feeds and groups belong to one database. A tail closes on the session
+/// and database that opened it, after a database pick and after a connect,
+/// and never touches the same-named group of the new database.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-async fn live_feeds_a_connect_ends_the_tails_of_the_old_session() {
-    const FEED: &str = "studio_probe_s_stale";
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_feeds_a_tail_closes_where_it_opened() {
+    const FEED: &str = "st7_scoped";
+    const DB2: &str = "st7_db2";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
+    quietly(&svc, &[&format!("CREATE DATABASE {DB2}")]).await;
+    let home = svc.client(None).expect("a session");
+    let db2 = svc.client(Some(DB2)).expect("a session");
+    for sql in [
+        format!("CREATE COLLECTION {COLL}"),
+        format!("DROP CHANGE STREAM {FEED}"),
+        format!("CREATE CHANGE STREAM {FEED} ON {COLL} WITH (INCLUDE='DELETE')"),
+    ] {
+        let _ = db2.query(&sql).await;
+    }
+    let groups = |c: std::rc::Rc<nodedb_client::NativeClient>| async move {
+        let table = to_table(
+            &c.query(&format!("SHOW CONSUMER GROUPS ON {FEED}"))
+                .await
+                .expect("groups list"),
+        );
+        super::decode::group_names(&table).expect("decodes")
+    };
+
+    let tail = svc
+        .open_feed_session(&id(FEED), TailStart::Now)
+        .await
+        .expect("opens in default");
+    db2.query(&format!("CREATE CONSUMER GROUP {} ON {FEED}", tail.group))
+        .await
+        .expect("the same group name is free in the other database");
+    svc.select_database(DB2).await.expect("switches");
+    let listed = svc.change_feeds().await.expect("lists");
+    let ours = listed.iter().find(|f| f.name == FEED).expect("db2 has one");
+    assert_eq!(ours.id, format!("{DB2}.{FEED}"));
+    assert_eq!(ours.operations, [ChangeOp::Delete], "db2's own feed");
+    assert!(matches!(
+        svc.delete_feed(&id(FEED)).await,
+        Err(StudioError::Refused { .. })
+    ));
+    svc.close_feed_session(&tail)
+        .await
+        .expect("closes after a pick");
+    assert!(
+        !groups(home.clone()).await.contains(&tail.group),
+        "dropped where it opened"
+    );
+    assert!(
+        groups(db2.clone()).await.contains(&tail.group),
+        "db2's group stays"
+    );
+
+    svc.select_database("default").await.expect("switches back");
     let old = svc
         .open_feed_session(&id(FEED), TailStart::Now)
         .await
-        .expect("the tail opens");
+        .expect("opens");
     svc.connect("probe", &creds())
         .await
         .expect("connects again");
-    for r in [
-        svc.read_feed_events(&old, 10).await.map(drop),
-        svc.commit_feed_offsets(&old).await,
-        svc.close_feed_session(&old).await,
-    ] {
-        assert!(matches!(r, Err(StudioError::Refused { .. })), "{r:?}");
-    }
-    assert!(
-        groups_on(&svc, FEED).await.contains(&old.group),
-        "it leaked"
-    );
-    let new = svc
-        .open_feed_session(&id(FEED), TailStart::Now)
+    svc.close_feed_session(&old)
         .await
-        .expect("opens");
-    assert_ne!(new.id, old.id);
-    svc.close_feed_session(&new).await.expect("closes");
-    assert!(groups_on(&svc, FEED).await.is_empty());
+        .expect("closes on the session that opened it");
+    assert!(!groups(home).await.contains(&old.group));
+
+    let _ = db2.query(&format!("DROP CHANGE STREAM {FEED}")).await;
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 
 /// A user who may not create a group gets the server's refusal, never an
 /// empty tail.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_feeds_a_reader_cannot_open_a_tail() {
-    const FEED: &str = "studio_probe_s_ro";
+    const FEED: &str = "st7_ro";
     let admin = live().await;
     fresh_feed(&admin, FEED).await;
     quietly(
         &admin,
-        &["CREATE USER studio_probe_s_ro WITH PASSWORD 'sprobe-ro-1' ROLE readonly"],
+        &["CREATE USER st7_ro WITH PASSWORD 'sprobe-ro-1' ROLE readonly"],
     )
     .await;
-    let (reader, _) = live_as("studio_probe_s_ro", "sprobe-ro-1").await;
+    let (reader, _) = live_as("st7_ro", "sprobe-ro-1").await;
     let e = reader
         .open_feed_session(&id(FEED), TailStart::Now)
         .await
@@ -358,10 +396,10 @@ async fn live_feeds_a_reader_cannot_open_a_tail() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_feeds_create_checks_reads_back_and_deletes() {
-    const FEED: &str = "studio_probe_s_new";
-    const TOPIC: &str = "studio_probe_s_clash";
+    const FEED: &str = "st7_new";
+    const TOPIC: &str = "st7_clash";
     let svc = live().await;
     quietly(
         &svc,
@@ -385,8 +423,7 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
     assert_eq!(created.id, id(FEED));
     // A row of another database's list never reaches this one.
     assert!(matches!(
-        svc.delete_feed(&format!("studio_probe_s_otherdb.{FEED}"))
-            .await,
+        svc.delete_feed(&format!("st7_otherdb.{FEED}")).await,
         Err(StudioError::Refused { .. })
     ));
     assert_eq!(created.collection, COLL);
@@ -423,14 +460,14 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
         Err(StudioError::Refused { .. })
     ));
     let mut missing = draft.clone();
-    missing.name = "studio_probe_s_ghost".into();
-    missing.source = "default.studio_probe_s_nosuch".into();
+    missing.name = "st7_ghost".into();
+    missing.source = "default.st7_nosuch".into();
     assert!(matches!(
         svc.create_feed(&missing).await,
         Err(StudioError::Refused { .. })
     ));
     let mut settings = FeedDraft::blank(&format!("default.{COLL}"));
-    settings.name = "studio_probe_s_ghost".into();
+    settings.name = "st7_ghost".into();
     assert!(matches!(
         svc.create_feed(&settings).await,
         Err(StudioError::Refused { .. })
@@ -440,7 +477,7 @@ async fn live_feeds_create_checks_reads_back_and_deletes() {
             .await
             .expect("lists")
             .iter()
-            .any(|f| f.name == "studio_probe_s_ghost")
+            .any(|f| f.name == "st7_ghost")
     );
 
     svc.delete_feed(&id(FEED)).await.expect("deletes");

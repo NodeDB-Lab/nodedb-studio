@@ -72,11 +72,11 @@ mod tests {
 
     /// The reason for the flag: the native protocol refuses LISTEN.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_listen_the_native_protocol_refuses_listen() {
         let svc = crate::services::nodedb::service::live().await;
         let client = svc.client(None).expect("a session");
-        for sql in ["LISTEN studio_probe_s_ch", "NOTIFY studio_probe_s_ch, 'x'"] {
+        for sql in ["LISTEN st7_ch", "NOTIFY st7_ch, 'x'"] {
             assert!(client.query(sql).await.is_err(), "{sql} ran natively");
         }
     }

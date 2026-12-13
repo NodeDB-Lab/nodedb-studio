@@ -1,5 +1,5 @@
-//! Topic tests against a live NodeDB 0.6.2 server: see `service::live`.
-//! Objects are named `studio_probe_s_*`.
+//! Topic tests against a live NodeDB 0.7.0 server: see `service::live`.
+//! Objects are named `st7_*`.
 
 use sonic_rs::JsonValueTrait;
 
@@ -9,8 +9,8 @@ use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{live, to_table};
 use crate::services::topic_data::TopicData;
 
-const TOPIC: &str = "studio_probe_s_t1";
-const GROUP: &str = "studio_probe_s_tg";
+const TOPIC: &str = "st7_t1";
+const GROUP: &str = "st7_tg";
 
 async fn quietly(svc: &NodeDbConnectionService, sqls: &[&str]) {
     let client = svc.client(None).expect("a session");
@@ -28,17 +28,17 @@ fn form(name: &str, partitions: &str, days: &str) -> NewTopic {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_topics_create_publish_and_read_back() {
-    const STREAM: &str = "studio_probe_s_tclash";
+    const STREAM: &str = "st7_tclash";
     let svc = live().await;
     quietly(
         &svc,
         &[
             &format!("DROP TOPIC {TOPIC}"),
-            "CREATE COLLECTION studio_probe_s_src",
+            "CREATE COLLECTION st7_src",
             &format!("DROP CHANGE STREAM {STREAM}"),
-            &format!("CREATE CHANGE STREAM {STREAM} ON studio_probe_s_src"),
+            &format!("CREATE CHANGE STREAM {STREAM} ON st7_src"),
         ],
     )
     .await;
@@ -73,7 +73,7 @@ async fn live_topics_create_publish_and_read_back() {
 
     for (bad, why) in [
         (form(TOPIC, "1", "3"), "a duplicate"),
-        (form("studio_probe_s_t3", "3", "3"), "three partitions"),
+        (form("st7_t3", "3", "3"), "three partitions"),
         (form(STREAM, "1", "3"), "a change stream's name"),
     ] {
         assert!(svc.create_topic(&bad).await.is_err(), "{why}");
@@ -83,7 +83,7 @@ async fn live_topics_create_publish_and_read_back() {
             .await
             .expect("lists")
             .iter()
-            .any(|t| t.name == "studio_probe_s_t3" || t.name == STREAM)
+            .any(|t| t.name == "st7_t3" || t.name == STREAM)
     );
 
     // A value with a quote, a newline and non-ASCII text arrives intact.
