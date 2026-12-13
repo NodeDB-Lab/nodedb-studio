@@ -310,14 +310,20 @@ pub(super) async fn status(
     field: &str,
 ) -> Result<IndexStatus, StudioError> {
     let rows = vector_rows(&table(c, "SHOW INDEXES").await?)?;
-    let s = Status::of(&table(c, &status_sql(collection, field)?).await?)?;
-    index_status(
-        collection,
-        field,
-        index_on(&rows, collection, field),
-        &s,
-        now(),
-    )
+    let index = index_on(&rows, collection, field);
+    // A listed index with no vector yet has no status. Without a listed
+    // index, the server's error says there is none.
+    let t = match (table(c, &status_sql(collection, field)?).await, &index) {
+        (Err(StudioError::NotFound(_)), Some(x)) => {
+            return Err(StudioError::Refused {
+                reason: format!(
+                    "Index {x} holds no vector yet. NodeDB reports its status once it holds one."
+                ),
+            });
+        }
+        (t, _) => t?,
+    };
+    index_status(collection, field, index, &Status::of(&t)?, now())
 }
 
 #[cfg(test)]

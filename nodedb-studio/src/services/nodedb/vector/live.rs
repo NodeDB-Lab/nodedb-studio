@@ -260,11 +260,18 @@ async fn live_vector_index_status_reads_the_server_counts() {
     assert_eq!(s.coverage, None);
     let own = svc.vector_index_status(OWN, "emb").await.expect("status");
     assert_eq!((own.index, own.counts.live), (None, 3));
-    // No index, or no vector yet: the server's error, never a zero.
-    for c in [COL, NONE] {
-        let e = svc.vector_index_status(c, "emb").await.expect_err("none");
-        assert!(e.to_string().contains("no vector index found"), "{c}: {e}");
-    }
+    // No index: the server's error, never a zero.
+    let e = svc.vector_index_status(COL, "emb").await.expect_err("none");
+    assert!(e.to_string().contains("no vector index found"), "{e}");
+    // A listed index with no vector yet: the server reports no status.
+    let e = svc
+        .vector_index_status(NONE, "emb")
+        .await
+        .expect_err("empty");
+    assert_eq!(
+        e.to_string(),
+        "Index studio_probe_v_none_emb holds no vector yet. NodeDB reports its status once it holds one."
+    );
 }
 
 #[tokio::test]
