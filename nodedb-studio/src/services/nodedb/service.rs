@@ -5,10 +5,11 @@
 //! catalog, and the query workbench. Every other seam method returns
 //! `StudioError::NotConnected` until it is wired.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use nodedb_client::native::pool::PoolConfig;
 use nodedb_client::{NativeClient, QueryResult};
@@ -40,6 +41,13 @@ pub struct NodeDbConnectionService {
     // connection starts a new library. Persist it with `state::persist`
     // when saved queries must survive a restart.
     libraries: RefCell<HashMap<LibraryKey, WorkbenchRecords>>,
+    /// Explorer writes in flight (`explorer::records::WriteGuard`).
+    pub(super) writes: Cell<u32>,
+    /// Workbench statements and plans in flight (`running_statement`).
+    pub(super) running: Cell<u32>,
+    /// How long a write or a plan waits for its answer. Unset is
+    /// `STATEMENT_LIMIT`. Tests shorten it.
+    pub(super) answer_limit: Cell<Option<Duration>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
@@ -108,6 +116,11 @@ impl Session {
             reset: HashSet::new(),
             tx: None,
         }
+    }
+
+    /// Forget `database`'s client: the next call opens a fresh one.
+    pub fn drop_client(&mut self, database: &str) {
+        self.clients.remove(database);
     }
 
     /// `database`, or the session's database when blank.
@@ -269,6 +282,29 @@ pub(super) async fn live() -> NodeDbConnectionService {
     live_as(&var("NODEDB_PROBE_USER"), &var("NODEDB_PROBE_PASSWORD"))
         .await
         .0
+}
+
+/// A service whose session points at a server that takes a connection and
+/// never answers, and whose writes and plans wait 50 ms. Keep the listener alive.
+#[cfg(test)]
+pub(super) fn silent() -> (std::net::TcpListener, NodeDbConnectionService) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let addr = listener.local_addr().expect("an address").to_string();
+    let config = PoolConfig::new(
+        addr,
+        WireAuth::Trust {
+            username: "alice".into(),
+        },
+    );
+    let svc = NodeDbConnectionService::default();
+    *svc.session.borrow_mut() = Some(Session::new(
+        config,
+        "default".into(),
+        "0.7.0".into(),
+        "alice",
+    ));
+    svc.answer_limit.set(Some(Duration::from_millis(50)));
+    (listener, svc)
 }
 
 /// `live`, as another user of the same server. Also returns the session

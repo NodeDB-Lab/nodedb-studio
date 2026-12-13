@@ -71,6 +71,8 @@ pub fn ConfirmDelete() -> Element {
                         modal.set(None);
                     }
                     Err(e) => {
+                        // An error or an unknown outcome: the list reads again.
+                        epoch += 1;
                         if let Some(open) = request.write().as_mut() {
                             open.busy = false;
                             open.error = Some(EditorError::from(&e));

@@ -14,15 +14,18 @@
 //!
 //! Writes run on the pool. While the workbench holds a transaction open,
 //! they are refused: run outside it, a write would survive its ROLLBACK.
+//! While a write runs, a BEGIN is refused (`WriteGuard`).
 
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nodedb_client::{NodeDb, NodeDbError, QueryResult};
+use nodedb_client::{NativeClient, NodeDb, NodeDbError, QueryResult};
 use nodedb_types::Value;
 use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
 use crate::models::records::{Record, RecordPage, RecordQuery};
+use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::sql::{
@@ -32,7 +35,9 @@ use crate::services::nodedb::explorer::write::{
     Guarded, delete_statement, insert_statement, update_statement,
 };
 use crate::services::nodedb::explorer::{profile_of_describe, schema_of};
+use crate::services::nodedb::service::to_table;
 use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::workbench::conn::{STATEMENT_LIMIT, no_answer};
 
 /// A server error from a write, as the seam names it. A refusal of the data
 /// reads as `Rejected`. A missing privilege reads as `PermissionDenied`.
@@ -98,52 +103,97 @@ fn now_micros() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
+/// An Explorer write in flight, counted on the service until dropped.
+///
+/// A write and a transaction exclude each other. `outside_tx` takes the
+/// guard only while no transaction is open, and `begin_tx` records a new
+/// transaction only while no guard lives. Each check and its change run
+/// in one synchronous step, and Dioxus runs every task on one thread, so
+/// no other task runs between them: whichever step comes first, the other
+/// sees it. A dropped write future drops its guard.
+pub(in crate::services::nodedb) struct WriteGuard<'a>(&'a Cell<u32>);
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+/// `sql` on `c`, its rows as strings.
+pub(in crate::services::nodedb) async fn table(
+    c: &NativeClient,
+    sql: &str,
+) -> Result<Table, StudioError> {
+    Ok(to_table(&c.query(sql).await?))
+}
+
+/// Refused when `collection` is a materialized view. 0.7.0 stores a view
+/// that is not streaming as a collection and takes record writes to it,
+/// and the next REFRESH MATERIALIZED VIEW replaces its records (checked
+/// live): a record written there is lost.
+pub(in crate::services::nodedb) async fn not_a_view(
+    c: &NativeClient,
+    collection: &str,
+) -> Result<(), StudioError> {
+    let listed = table(c, "SHOW MATERIALIZED VIEWS").await?;
+    let views = decode_rows(&listed, &["name"], |r| Ok(r.field("name")?.to_string()))?;
+    if views.iter().any(|v| v == collection) {
+        return Err(StudioError::Refused {
+            reason: format!(
+                "{collection} is a materialized view: REFRESH MATERIALIZED VIEW replaces its \
+                 records, and a record written here is lost then. Write to its source \
+                 collection instead."
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The profile and declared shape of `collection`. An unknown collection
+/// is the server's not-found error.
+pub(in crate::services::nodedb) async fn meta(
+    c: &NativeClient,
+    collection: &str,
+) -> Result<Meta, StudioError> {
+    let name = ident(collection, "collection")?;
+    let describe = table(c, &format!("DESCRIBE {name}")).await?;
+    let profile = profile_of_describe(name, &describe)?;
+    let schema = schema_of(name, profile, &describe, &[])?;
+    Ok(Meta {
+        collection: name.to_string(),
+        profile,
+        schema,
+    })
+}
+
+/// Run `statement` on `c`. `on_error` names a server error the way the
+/// caller's seam method does.
+async fn run(
+    c: &NativeClient,
+    statement: &Statement,
+    on_error: impl FnOnce(NodeDbError) -> StudioError,
+) -> Result<QueryResult, StudioError> {
+    c.execute_sql(&statement.sql, &statement.params)
+        .await
+        .map_err(on_error)
+}
+
+async fn read(c: &NativeClient, statement: &Statement) -> Result<QueryResult, StudioError> {
+    run(c, statement, StudioError::from).await
+}
+
 impl NodeDbConnectionService {
-    /// The profile and declared shape of `collection`. An unknown collection
-    /// is the server's not-found error.
-    pub(in crate::services::nodedb) async fn meta(
-        &self,
-        collection: &str,
-    ) -> Result<Meta, StudioError> {
-        let name = ident(collection, "collection")?;
-        let describe = self.table(&format!("DESCRIBE {name}")).await?;
-        let profile = profile_of_describe(name, &describe)?;
-        let schema = schema_of(name, profile, &describe, &[])?;
-        Ok(Meta {
-            collection: name.to_string(),
-            profile,
-            schema,
-        })
-    }
-
-    /// Run `statement` on the pool. `on_error` names a server error the way
-    /// the caller's seam method does.
-    async fn run(
-        &self,
-        statement: &Statement,
-        on_error: impl FnOnce(NodeDbError) -> StudioError,
-    ) -> Result<QueryResult, StudioError> {
-        let client = self.client(None)?;
-        client
-            .execute_sql(&statement.sql, &statement.params)
-            .await
-            .map_err(on_error)
-    }
-
-    async fn read(&self, statement: &Statement) -> Result<QueryResult, StudioError> {
-        self.run(statement, StudioError::from).await
-    }
-
     pub(in crate::services::nodedb) async fn read_records(
         &self,
         collection: &str,
         query: &RecordQuery,
     ) -> Result<RecordPage, StudioError> {
-        let meta = self.meta(collection).await?;
+        let c = self.client(None)?;
+        let meta = meta(&c, collection).await?;
         let observed = now_micros();
         let (page, count) = page_statements(&meta, query, observed)?;
-        let total = count_of(&self.read(&count).await?)?;
-        let result = self.read(&page).await?;
+        let total = count_of(&read(&c, &count).await?)?;
+        let result = read(&c, &page).await?;
         Ok(RecordPage {
             rows: records_of(&meta, &result)?,
             total,
@@ -151,8 +201,8 @@ impl NodeDbConnectionService {
         })
     }
 
-    async fn stored(&self, meta: &Meta, id: &str) -> Result<Record, StudioError> {
-        let mut result = self.read(&select_one(meta, id)?).await?;
+    async fn stored(c: &NativeClient, meta: &Meta, id: &str) -> Result<Record, StudioError> {
+        let mut result = read(c, &select_one(meta, id)?).await?;
         // 0.7.0 answers a keyed read of a document whose id it generated
         // without the key column. The one row it matched by key is that
         // record.
@@ -180,18 +230,58 @@ impl NodeDbConnectionService {
         collection: &str,
         id: &str,
     ) -> Result<Record, StudioError> {
-        let meta = self.meta(collection).await?;
-        self.stored(&meta, id).await
+        let c = self.client(None)?;
+        let meta = meta(&c, collection).await?;
+        Self::stored(&c, &meta, id).await
     }
 
-    /// Refuses an Explorer write while the workbench holds a transaction
-    /// open: it would run on the pool and survive the transaction's ROLLBACK.
-    pub(in crate::services::nodedb) fn outside_tx(&self) -> Result<(), StudioError> {
+    /// Starts an Explorer write, refused while the workbench holds a
+    /// transaction open: it would run on the pool and survive the
+    /// transaction's ROLLBACK. Hold the guard until the write is done.
+    pub(in crate::services::nodedb) fn outside_tx(&self) -> Result<WriteGuard<'_>, StudioError> {
         if self.tx_open() {
-            Err(StudioError::TransactionOpen)
-        } else {
-            Ok(())
+            return Err(StudioError::TransactionOpen);
         }
+        Ok(self.writing())
+    }
+
+    /// `write` for at most `answer_limit`. The pool has no request time limit, and
+    /// a write that never returns would hold its guard, and refuse every
+    /// BEGIN, until Studio restarts. Past the limit the write is dropped with
+    /// its guard, and its outcome is unknown: it can have landed. Its
+    /// database's client goes too: the pool's ping before it reuses a
+    /// connection has no time limit, so the next read would wait behind the
+    /// stuck call. No switch ran meanwhile, so the session's database is the
+    /// one the write started on.
+    pub(in crate::services::nodedb) async fn limited<T>(
+        &self,
+        write: impl Future<Output = Result<T, StudioError>>,
+    ) -> Result<T, StudioError> {
+        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
+        let answer = tokio::time::timeout(limit, write).await;
+        answer.unwrap_or_else(|_| {
+            if let Some(session) = self.session.borrow_mut().as_mut() {
+                let database = session.database.clone();
+                session.drop_client(&database);
+            }
+            Err(no_answer(format!("no answer within {limit:?}")))
+        })
+    }
+
+    /// Counts a write in flight until the guard drops. While one runs, a
+    /// connect and a database switch are refused, so the session the write
+    /// started in stays until it ends.
+    pub(in crate::services::nodedb) fn writing(&self) -> WriteGuard<'_> {
+        self.writes.set(self.writes.get() + 1);
+        WriteGuard(&self.writes)
+    }
+
+    /// Counts a workbench statement or plan in flight until the guard
+    /// drops. While one runs, a connect and a database switch are refused,
+    /// so its answer shows under the session it ran in.
+    pub(in crate::services::nodedb) fn running_statement(&self) -> WriteGuard<'_> {
+        self.running.set(self.running.get() + 1);
+        WriteGuard(&self.running)
     }
 
     pub(in crate::services::nodedb) async fn write_record(
@@ -200,12 +290,17 @@ impl NodeDbConnectionService {
         id: Option<&str>,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.outside_tx()?;
-        let meta = self.meta(collection).await?;
+        let _write = self.outside_tx()?;
+        // Every step runs on the client the write started with, whatever
+        // happens to the session meanwhile.
+        let c = self.client(None)?;
+        not_a_view(&c, collection).await?;
+        let meta = meta(&c, collection).await?;
         let statement = insert_statement(&meta, id, &value)?;
-        let result = self
-            .run(&statement, |e| write_error(e, "INSERT", &meta.collection))
-            .await?;
+        let result = run(&c, &statement, |e| {
+            write_error(e, "INSERT", &meta.collection)
+        })
+        .await?;
         let id = match records_of(&meta, &result)?.into_iter().next() {
             Some(record) => record.id,
             // A server that returns no row for RETURNING.
@@ -216,13 +311,18 @@ impl NodeDbConnectionService {
         // 0.7.0 types a RETURNING row apart from a SELECT row: a UUID comes
         // back as text. The record and its fingerprint come from a read, as
         // every later write compares them with one.
-        self.stored(&meta, &id).await
+        Self::stored(&c, &meta, &id).await
     }
 
     /// The stored record, after a check that nobody changed it since the
     /// caller read revision `expected`.
-    async fn current(&self, meta: &Meta, id: &str, expected: u64) -> Result<Record, StudioError> {
-        let stored = self.stored(meta, id).await?;
+    async fn current(
+        c: &NativeClient,
+        meta: &Meta,
+        id: &str,
+        expected: u64,
+    ) -> Result<Record, StudioError> {
+        let stored = Self::stored(c, meta, id).await?;
         if stored.revision == expected {
             Ok(stored)
         } else {
@@ -242,22 +342,24 @@ impl NodeDbConnectionService {
         expected_revision: u64,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.outside_tx()?;
-        let meta = self.meta(collection).await?;
+        let _write = self.outside_tx()?;
+        let c = self.client(None)?;
+        not_a_view(&c, collection).await?;
+        let meta = meta(&c, collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {
                 reason: "Timeseries data is append-only, so a record cannot change. Insert a new point instead."
                     .to_string(),
             });
         }
-        let stored = self.current(&meta, id, expected_revision).await?;
-        self.apply_update(&meta, &stored, &value).await
+        let stored = Self::current(&c, &meta, id, expected_revision).await?;
+        Self::apply_update(&c, &meta, &stored, &value).await
     }
 
     /// Writes `value` over `stored`, read just before. A write that matches
     /// no row met a change made since that read, or a removal.
     async fn apply_update(
-        &self,
+        c: &NativeClient,
         meta: &Meta,
         stored: &Record,
         value: &Value,
@@ -265,22 +367,21 @@ impl NodeDbConnectionService {
         let Some(write) = update_statement(meta, &stored.id, &stored.value, value)? else {
             return Ok(stored.clone());
         };
-        let result = self
-            .run(&write.statement, |e| {
-                write_error(e, "UPDATE", &meta.collection)
-            })
-            .await?;
+        let result = run(c, &write.statement, |e| {
+            write_error(e, "UPDATE", &meta.collection)
+        })
+        .await?;
         if result.rows_affected == 0 {
-            return Err(self.lost(meta, stored, &write).await);
+            return Err(Self::lost(c, meta, stored, &write).await);
         }
-        self.stored(meta, &stored.id).await
+        Self::stored(c, meta, &stored.id).await
     }
 
     /// Why `write`, guarded by `stored`, matched no row: the record changed
     /// since that read, or it is gone, or it reads unchanged and the server
     /// did not match a guard.
-    async fn lost(&self, meta: &Meta, stored: &Record, write: &Guarded) -> StudioError {
-        match self.stored(meta, &stored.id).await {
+    async fn lost(c: &NativeClient, meta: &Meta, stored: &Record, write: &Guarded) -> StudioError {
+        match Self::stored(c, meta, &stored.id).await {
             Ok(now) if now.revision == stored.revision => {
                 unmatched(&meta.collection, &stored.id, &write.guards)
             }
@@ -300,28 +401,33 @@ impl NodeDbConnectionService {
         id: &str,
         expected_revision: u64,
     ) -> Result<(), StudioError> {
-        self.outside_tx()?;
-        let meta = self.meta(collection).await?;
+        let _write = self.outside_tx()?;
+        let c = self.client(None)?;
+        not_a_view(&c, collection).await?;
+        let meta = meta(&c, collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {
                 reason: "Timeseries data is append-only, so a record cannot be removed. Expire old points with a retention policy."
                     .to_string(),
             });
         }
-        let stored = self.current(&meta, id, expected_revision).await?;
-        self.apply_delete(&meta, &stored).await
+        let stored = Self::current(&c, &meta, id, expected_revision).await?;
+        Self::apply_delete(&c, &meta, &stored).await
     }
 
     /// Removes `stored`, read just before, while it still reads that way.
-    async fn apply_delete(&self, meta: &Meta, stored: &Record) -> Result<(), StudioError> {
+    async fn apply_delete(
+        c: &NativeClient,
+        meta: &Meta,
+        stored: &Record,
+    ) -> Result<(), StudioError> {
         let write = delete_statement(meta, &stored.id, &stored.value)?;
-        let result = self
-            .run(&write.statement, |e| {
-                write_error(e, "DELETE", &meta.collection)
-            })
-            .await?;
+        let result = run(c, &write.statement, |e| {
+            write_error(e, "DELETE", &meta.collection)
+        })
+        .await?;
         if result.rows_affected == 0 {
-            return Err(self.lost(meta, stored, &write).await);
+            return Err(Self::lost(c, meta, stored, &write).await);
         }
         Ok(())
     }
@@ -329,10 +435,34 @@ impl NodeDbConnectionService {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
-    use crate::models::records::{Bbox, Filter};
+    use crate::models::records::{Bbox, Denial, Filter, Grant};
     use crate::services::explorer_data::ExplorerData;
     use crate::services::nodedb::service::live;
+
+    /// A write with no answer ends at its limit as outcome unknown. Its
+    /// guard goes with it, and so does its database's client: the next
+    /// read opens a fresh one instead of waiting behind the stuck call.
+    #[tokio::test]
+    async fn a_write_with_no_answer_ends_and_lets_go_of_its_guard() {
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let stuck = svc.client(None).expect("a client");
+        let answer = svc
+            .limited(async {
+                let _write = svc.outside_tx()?;
+                std::future::pending::<Result<(), StudioError>>().await
+            })
+            .await;
+        assert!(
+            matches!(&answer, Err(e @ StudioError::Connection(_)) if e.to_string().contains("can have run")),
+            "{answer:?}"
+        );
+        assert_eq!(svc.writes.get(), 0);
+        let next = svc.client(None).expect("a client");
+        assert!(!Rc::ptr_eq(&stuck, &next), "a fresh client");
+    }
 
     fn obj(fields: &[(&str, Value)]) -> Value {
         Value::Object(
@@ -923,7 +1053,8 @@ mod tests {
                 .insert_record(name, Some("1"), obj(&fields))
                 .await
                 .unwrap_or_else(|e| panic!("{name}: insert: {e}"));
-            let meta = svc.meta(name).await.expect("meta");
+            let c = svc.client(None).expect("a client");
+            let meta = meta(&c, name).await.expect("meta");
             if columns.contains("dn DECIMAL") {
                 // A bare DECIMAL keeps its places and the editor sets no
                 // limit. 0.7.0 sends it as a decimal, not as text.
@@ -954,7 +1085,7 @@ mod tests {
                 "{name}: {:?}",
                 write.guards
             );
-            match svc.lost(&meta, &read, &write).await {
+            match NodeDbConnectionService::lost(&c, &meta, &read, &write).await {
                 StudioError::Rejected { reason } => {
                     assert!(reason.contains("`name`"), "{name}: {reason}")
                 }
@@ -965,8 +1096,7 @@ mod tests {
                 m.insert("name".into(), s("mine"));
             }
             // An unchanged record takes the guarded write.
-            let mine = svc
-                .apply_update(&meta, &read, &edit)
+            let mine = NodeDbConnectionService::apply_update(&c, &meta, &read, &edit)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: guarded update: {e}"));
             assert_eq!(mine.get("name"), Some(&s("mine")), "{name}");
@@ -983,7 +1113,7 @@ mod tests {
             if let Value::Object(m) = &mut again {
                 m.insert("name".into(), s("mine again"));
             }
-            match svc.apply_update(&meta, &mine, &again).await {
+            match NodeDbConnectionService::apply_update(&c, &meta, &mine, &again).await {
                 Err(StudioError::RevisionConflict {
                     expected, stored, ..
                 }) => {
@@ -994,7 +1124,7 @@ mod tests {
             }
             assert!(
                 matches!(
-                    svc.apply_delete(&meta, &mine).await,
+                    NodeDbConnectionService::apply_delete(&c, &meta, &mine).await,
                     Err(StudioError::RevisionConflict { .. })
                 ),
                 "{name}"
@@ -1007,12 +1137,12 @@ mod tests {
             );
             // Every guarded field matches its stored value, so the record
             // can go.
-            svc.apply_delete(&meta, &theirs)
+            NodeDbConnectionService::apply_delete(&c, &meta, &theirs)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: guarded delete: {e}"));
             assert!(
                 matches!(
-                    svc.apply_update(&meta, &theirs, &again).await,
+                    NodeDbConnectionService::apply_update(&c, &meta, &theirs, &again).await,
                     Err(StudioError::RecordMissing { .. })
                 ),
                 "{name}"
@@ -1216,6 +1346,145 @@ mod tests {
         svc.delete_record(name, "x1", made.revision)
             .await
             .expect("deletes");
+    }
+
+    /// A switch that waits on the server when a save starts is refused,
+    /// and the save lands in the database it started on. A switch while a
+    /// statement runs is refused too.
+    #[tokio::test]
+    #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
+    async fn live_explorer_a_save_keeps_its_database_through_a_switch() {
+        use crate::services::connection_service::ConnectionService;
+        use crate::services::workbench_data::WorkbenchData;
+        use std::future::Future;
+        use std::task::Poll;
+        let svc = live().await;
+        let (t, db2) = ("hd7_switch", "hd7_db2");
+        let here = svc.client(None).expect("a client");
+        let _ = here.query(&format!("CREATE DATABASE {db2}")).await;
+        fresh(&svc, t, &format!("CREATE COLLECTION {t}")).await;
+        let there = svc.client(Some(db2)).expect("a client");
+        for sql in [
+            format!("CREATE COLLECTION IF NOT EXISTS {t}"),
+            format!("DELETE FROM {t}"),
+        ] {
+            there.query(&sql).await.expect("seeds the other database");
+        }
+        let mut switch = std::pin::pin!(svc.select_database(db2));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(switch.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the switch waits on the server");
+        let row = obj(&[("id", s("a")), ("n", Value::Integer(1))]);
+        let mut save = std::pin::pin!(svc.insert_record(t, Some("a"), row));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(save.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the save waits on the server");
+        let switched = switch.await;
+        assert!(
+            matches!(&switched, Err(StudioError::Refused { reason }) if reason.contains("save")),
+            "{switched:?}"
+        );
+        save.await.expect("saves");
+        let database = svc.session.borrow().as_ref().map(|s| s.database.clone());
+        assert_eq!(database.as_deref(), Some("default"));
+        svc.record(t, "a")
+            .await
+            .expect("in the database it started on");
+        let elsewhere = there
+            .query(&format!("SELECT id FROM {t}"))
+            .await
+            .expect("reads");
+        assert!(elsewhere.rows.is_empty(), "{:?}", elsewhere.rows);
+        // A statement the Query view sent holds the session the same way.
+        let query = crate::models::workbench::QueryRequest {
+            sql: format!("SELECT id FROM {t}"),
+            params: Vec::new(),
+            database: String::new(),
+            page: 0,
+            page_size: 10,
+        };
+        let mut run = std::pin::pin!(svc.run_query(&query));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the statement waits on the server");
+        let switched = svc.select_database(db2).await;
+        assert!(
+            matches!(&switched, Err(StudioError::Refused { reason }) if reason.contains("statement")),
+            "{switched:?}"
+        );
+        let page = run.await.expect("runs");
+        assert_eq!(
+            page.result.total_rows, 1,
+            "the row of the database it ran on"
+        );
+        let database = svc.session.borrow().as_ref().map(|s| s.database.clone());
+        assert_eq!(database.as_deref(), Some("default"));
+    }
+
+    /// The access read runs every step on the client it started with: a
+    /// switch while it waits does not change the database it reads.
+    #[tokio::test]
+    #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
+    async fn live_explorer_access_reads_on_the_client_it_started_with() {
+        use std::future::Future;
+        use std::task::Poll;
+        let svc = live().await;
+        let t = "hd7_access";
+        fresh(&svc, t, &format!("CREATE COLLECTION {t}")).await;
+        let mut access = std::pin::pin!(svc.collection_access(t));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(access.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the read waits on the server");
+        // A switch the read did not see, to a database that does not exist.
+        if let Some(s) = svc.session.borrow_mut().as_mut() {
+            s.database = "hd7_nowhere".into();
+        }
+        let read = access.await;
+        assert!(read.is_ok(), "{read:?}");
+    }
+
+    /// 0.7.0 takes record writes to a materialized view, and the next
+    /// REFRESH replaces them (checked live). The Explorer writes none.
+    #[tokio::test]
+    #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
+    async fn live_explorer_a_materialized_view_is_read_only() {
+        let svc = live().await;
+        let c = svc.client(None).expect("a client");
+        let (src, mv) = ("hd7_mvsrc", "hd7_mv");
+        c.query(&format!("DROP MATERIALIZED VIEW IF EXISTS {mv}"))
+            .await
+            .expect("drops");
+        fresh(&svc, src, &format!("CREATE COLLECTION {src}")).await;
+        for sql in [
+            format!("INSERT INTO {src} (id, n) VALUES ('a', 1)"),
+            format!("CREATE MATERIALIZED VIEW {mv} ON {src} AS SELECT id, n FROM {src}"),
+            format!("REFRESH MATERIALIZED VIEW {mv}"),
+        ] {
+            c.query(&sql).await.expect("seeds");
+        }
+        let access = svc.collection_access(mv).await.expect("access");
+        assert!(access.read.allowed());
+        for g in [&access.create, &access.update, &access.delete] {
+            assert!(
+                matches!(g, Grant::Denied(Denial::Policy(why)) if why.contains("REFRESH")),
+                "{g:?}"
+            );
+        }
+        let read = svc.record(mv, "a").await.expect("reads");
+        let refused = |r: Result<(), StudioError>| {
+            assert!(
+                matches!(&r, Err(StudioError::Refused { reason }) if reason.contains("materialized view")),
+                "{r:?}"
+            );
+        };
+        let row = obj(&[("id", s("b")), ("n", Value::Integer(2))]);
+        refused(svc.insert_record(mv, None, row).await.map(|_| ()));
+        let edit = obj(&[("id", s("a")), ("n", Value::Integer(5))]);
+        refused(
+            svc.update_record(mv, "a", read.revision, edit)
+                .await
+                .map(|_| ()),
+        );
+        refused(svc.delete_record(mv, "a", read.revision).await);
+        assert_eq!(svc.record(mv, "a").await.expect("reads"), read);
+        let source = svc.collection_access(src).await.expect("access");
+        assert!(source.create.allowed() && source.update.allowed());
     }
 
     #[test]

@@ -22,7 +22,8 @@ use crate::services::nodedb::workbench::conn::{
     CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, lost, no_answer, probe,
     status_of,
 };
-use crate::services::nodedb::workbench::sql::{Control, carries_mask, control_of, statements};
+use crate::services::nodedb::workbench::secret::{check_secrets, withheld};
+use crate::services::nodedb::workbench::sql::{Control, control_of, statements};
 
 /// Shown with a COMMIT that found the transaction failed.
 pub(in crate::services::nodedb) const ROLLED_BACK: &str = "The transaction had failed, so the server rolled it back instead of committing. Nothing was committed.";
@@ -118,6 +119,16 @@ impl Ran {
     }
 }
 
+/// A BEGIN while an Explorer write runs. The write runs on the pool, so
+/// it would never be part of the transaction the user sees open.
+fn explorer_writing() -> StudioError {
+    StudioError::Refused {
+        reason: "A save is still running, and it would not be part of this transaction. \
+                 Studio did not open the transaction. Begin again when the save finishes."
+            .to_string(),
+    }
+}
+
 /// Whether a statement can run against `database` while `tx` is open.
 fn may_run(control: Option<&Control>, database: &str, tx: Option<&Tx>) -> Result<(), StudioError> {
     let Some(tx) = tx else {
@@ -141,8 +152,8 @@ fn may_run(control: Option<&Control>, database: &str, tx: Option<&Tx>) -> Result
 
 impl NodeDbConnectionService {
     /// Whether the session holds an open transaction. No server call: a
-    /// transaction the server already closed reads open until a statement
-    /// or `tx_checked` finds the loss.
+    /// transaction the server already closed reads open until a statement,
+    /// a COMMIT or a ROLLBACK finds the loss.
     pub(in crate::services::nodedb) fn tx_open(&self) -> bool {
         self.session
             .borrow()
@@ -157,41 +168,6 @@ impl NodeDbConnectionService {
         Ok(session.tx.as_ref().map_or(TxState::Idle, Tx::state))
     }
 
-    /// The session's transaction, checked with the server when its
-    /// connection sat idle. A connection the server closed ends the
-    /// transaction: this call reports the loss, and later calls read Idle.
-    pub(in crate::services::nodedb) async fn tx_checked(&self) -> Result<TxState, StudioError> {
-        let (mut lease, id) = {
-            let mut session = self.session.borrow_mut();
-            let s = session.as_mut().ok_or(StudioError::NotConnected)?;
-            let Some(tx) = s.tx.as_ref() else {
-                return Ok(TxState::Idle);
-            };
-            let (state, id, database) = (tx.state(), tx.id, tx.database.clone());
-            if !s.conns.get(&database).is_some_and(|c| c.idle()) {
-                return Ok(state);
-            }
-            // A statement runs on it, so it is in use.
-            let Some(lease) = self.checkout(s, &database) else {
-                return Ok(state);
-            };
-            (lease, id)
-        };
-        match probe(lease.conn()?).await {
-            Ok(read_only) => lease.put_back(|tx| {
-                if let Some(tx) = tx.as_mut().filter(|tx| tx.id == id) {
-                    tx.failed = read_only.is_none();
-                    tx.read_only = read_only.unwrap_or(tx.read_only);
-                }
-                Ok(())
-            }),
-            Err(Gone(detail)) => {
-                lease.end();
-                Err(lost(detail))
-            }
-        }
-    }
-
     /// Run one statement on `database` and return the transaction state
     /// after it. Transaction control moves the session's transaction.
     pub(in crate::services::nodedb) async fn execute(
@@ -202,14 +178,9 @@ impl NodeDbConnectionService {
     ) -> Result<Ran, StudioError> {
         // 0.7.0 reads a closing `;` into the value of SET, SHOW and RESET:
         // `SET x = 'a';` stores `a';`.
+        let _running = self.running_statement();
         let sql = sql.trim_end().trim_end_matches(';').trim_end();
-        if carries_mask(sql) {
-            return Err(StudioError::Refused {
-                reason: "The password in this statement is the mask history shows in its place. \
-                         Type the password again, then run the statement."
-                    .to_string(),
-            });
-        }
+        check_secrets(sql)?;
         // The server runs each statement of the text in turn. Studio moves its
         // transaction only for a statement of its own.
         let parts = statements(sql);
@@ -251,7 +222,8 @@ impl NodeDbConnectionService {
                     no_answer(detail)
                 });
             }
-            Ok(answer) => answer,
+            // A server error can repeat a secret of the statement.
+            Ok(answer) => answer.map_err(|e| withheld(sql, e)),
         };
         let Some(id) = lease.tx else {
             let tx = lease.put_back(|_| Ok(()))?;
@@ -298,9 +270,11 @@ impl NodeDbConnectionService {
         database: &str,
         sql: &str,
     ) -> Result<Ran, StudioError> {
+        let _running = self.running_statement();
         let mut lease = self
             .take(database, |_, tx| match tx {
                 Some(_) => Err(StudioError::TransactionOpen),
+                None if self.writes.get() > 0 => Err(explorer_writing()),
                 None => Ok(()),
             })
             .await?;
@@ -338,9 +312,13 @@ impl NodeDbConnectionService {
             }
         };
         let database = lease.database().to_string();
+        // The check and the new transaction share one synchronous step: no
+        // Explorer write can start between them (`WriteGuard`). A refusal
+        // here closes the connection, which ends the block the server began.
         let tx = lease.put_back(|tx| match tx {
             // A BEGIN on another database finished first.
             Some(_) => Err(StudioError::TransactionOpen),
+            None if self.writes.get() > 0 => Err(explorer_writing()),
             None => {
                 *tx = Some(Tx {
                     id: next_id(),
@@ -363,6 +341,7 @@ impl NodeDbConnectionService {
         &self,
         commit: bool,
     ) -> Result<Ran, StudioError> {
+        let _running = self.running_statement();
         let (database, id) = {
             let session = self.session.borrow();
             let s = session.as_ref().ok_or(StudioError::NotConnected)?;
@@ -492,20 +471,6 @@ mod tests {
             .expect("the clock runs long enough")
     }
 
-    #[tokio::test]
-    async fn the_state_read_asks_the_server_only_after_idle() {
-        let active = TxState::Active {
-            access: TxAccess::ReadWrite,
-            statements: 0,
-        };
-        // Used just now: no probe, so no network.
-        let svc = holding(Some(tx()), Instant::now());
-        assert_eq!(svc.tx_checked().await.expect("reads"), active);
-        // Idle, but a statement holds the connection: it is in use.
-        let svc = holding(Some(tx()), long_ago());
-        assert_eq!(svc.tx_checked().await.expect("reads"), active);
-    }
-
     /// One statement at a time on a database's connection, in a
     /// transaction or out of one. Nothing reaches the network.
     #[tokio::test]
@@ -540,6 +505,132 @@ mod tests {
             svc.transaction().await,
             Ok(TxState::Active { .. })
         ));
+    }
+
+    /// While an Explorer write runs, BEGIN is refused before anything
+    /// reaches the network, and once a transaction is open a write is.
+    #[tokio::test]
+    async fn a_begin_and_an_explorer_write_exclude_each_other() {
+        let config = PoolConfig::new(
+            "127.0.0.1:1",
+            WireAuth::Trust {
+                username: "alice".into(),
+            },
+        );
+        let svc = NodeDbConnectionService::default();
+        *svc.session.borrow_mut() = Some(Session::new(
+            config,
+            "default".into(),
+            "0.7.0".into(),
+            "alice",
+        ));
+        let write = svc.outside_tx().expect("no transaction is open");
+        let refused = svc.begin_transaction(TxAccess::ReadWrite).await;
+        assert!(
+            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("save is still running")),
+            "{refused:?}"
+        );
+        drop(write);
+        assert_eq!(svc.writes.get(), 0, "the guard counts itself out");
+        let svc = holding(Some(tx()), Instant::now());
+        assert!(matches!(
+            svc.outside_tx(),
+            Err(StudioError::TransactionOpen)
+        ));
+    }
+
+    /// While a save runs, a connect and a database switch are refused
+    /// before anything is looked up. Once it ends, both go ahead.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_running_save() {
+        let svc = holding(None, Instant::now());
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        let saving = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("save is still running"));
+        let write = svc.writing();
+        let connect = svc.connect("anything", &creds).await.map(|_| ());
+        let select = svc.select_database("other").await;
+        assert!(
+            saving(&connect) && saving(&select),
+            "{connect:?} {select:?}"
+        );
+        drop(write);
+        let connect = svc.connect("anything", &creds).await.map(|_| ());
+        assert!(
+            matches!(connect, Err(StudioError::NotConnected)),
+            "{connect:?}"
+        );
+        let select = svc.select_database("other").await;
+        assert!(select.is_err() && !saving(&select), "{select:?}");
+    }
+
+    /// While a statement or a plan the session sent is unanswered, a connect
+    /// and a database switch are refused. Once it ends, a connect goes ahead.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_running_statement() {
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        use crate::models::workbench::QueryRequest;
+        use crate::models::workbench::console::Protocol;
+        use crate::models::workbench::query_plan::ExplainMode;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        let running = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("statement is still running"));
+        let query = QueryRequest {
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+            database: String::new(),
+            page: 0,
+            page_size: 10,
+        };
+        let calls: [Pin<Box<dyn Future<Output = ()> + '_>>; 3] = [
+            Box::pin(async {
+                let _ = svc.run_query(&query).await;
+            }),
+            Box::pin(async {
+                let _ = svc.console_run(Protocol::Sql, "", "SELECT 1").await;
+            }),
+            Box::pin(async {
+                let _ = svc.explain(&query, ExplainMode::Explain).await;
+            }),
+        ];
+        for mut call in calls {
+            let first = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+            assert!(first.is_pending());
+            let connect = svc.connect("anything", &creds).await.map(|_| ());
+            let select = svc.select_database("other").await;
+            assert!(
+                running(&connect) && running(&select),
+                "{connect:?} {select:?}"
+            );
+            drop(call);
+            let connect = svc.connect("anything", &creds).await.map(|_| ());
+            assert!(
+                matches!(connect, Err(StudioError::NotConnected)),
+                "{connect:?}"
+            );
+        }
+        // A plan with no answer ends at its limit and lets go of its guard.
+        let plan = svc.explain(&query, ExplainMode::Explain).await;
+        assert!(
+            matches!(&plan, Err(e) if e.to_string().contains("no plan within")),
+            "{plan:?}"
+        );
+        assert_eq!(svc.running.get(), 0);
+        // Once the guard drops, a database switch goes ahead.
+        let svc = holding(None, Instant::now());
+        let held = svc.running_statement();
+        let select = svc.select_database("other").await;
+        assert!(running(&select), "{select:?}");
+        drop(held);
+        let select = svc.select_database("other").await;
+        assert!(select.is_err() && !running(&select), "{select:?}");
     }
 
     /// A closed connection takes its transaction with it, and the next
@@ -1108,6 +1199,67 @@ mod tests {
             assert!(outside(&svc, t).await.is_empty());
         }
 
+        /// The view drops the badge read when it leaves the page. The read
+        /// asks the server nothing, so the transaction and its connection
+        /// stay, and the next statement runs inside it.
+        #[tokio::test]
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_a_cancelled_state_read_keeps_the_transaction() {
+            use std::future::Future;
+            use std::task::Poll;
+            let svc = live().await;
+            let t = "hd7_tx_cancel";
+            seed(&svc, t).await;
+            let insert = |id: &str| q(&format!("INSERT INTO {t} (id, n) VALUES ('{id}', 1)"));
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins");
+            svc.run_query(&insert("a")).await.expect("inserts");
+            if let Some(s) = svc.session.borrow_mut().as_mut() {
+                for c in s.conns.values_mut() {
+                    c.used = super::long_ago();
+                }
+            }
+            {
+                let mut read = std::pin::pin!(svc.transaction());
+                // Polled once, then dropped.
+                let _ = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
+            }
+            let next = svc.run_query(&insert("b")).await.expect("runs inside");
+            assert_eq!(next.tx, active(2));
+            assert!(next.messages.iter().all(|m| m.text != SETTINGS_RESET));
+            assert!(outside(&svc, t).await.is_empty(), "nothing ran outside");
+            svc.commit_transaction().await.expect("commits");
+            assert_eq!(outside(&svc, t).await, ["a", "b"]);
+        }
+
+        /// A save that starts while BEGIN waits on the server refuses the
+        /// BEGIN when its answer comes: the save would not be part of it.
+        #[tokio::test]
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_a_save_that_starts_during_begin_refuses_the_begin() {
+            use std::future::Future;
+            use std::task::Poll;
+            let svc = live().await;
+            {
+                let mut begin = std::pin::pin!(svc.begin_transaction(TxAccess::ReadWrite));
+                let first = std::future::poll_fn(|cx| Poll::Ready(begin.as_mut().poll(cx))).await;
+                assert!(first.is_pending(), "BEGIN waits on the server");
+                let write = svc.outside_tx().expect("no transaction is recorded yet");
+                let refused = begin.await;
+                assert!(
+                    matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("save is still running")),
+                    "{refused:?}"
+                );
+                drop(write);
+            }
+            assert!(!svc.tx_open());
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins once the save ends");
+            svc.rollback_transaction().await.expect("rolls back");
+        }
+
         #[tokio::test]
         #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
         async fn live_tx_a_lost_connection_ends_the_transaction() {
@@ -1120,8 +1272,11 @@ mod tests {
                 .expect("begins");
             svc.run_query(&insert("a")).await.expect("inserts");
             kill_pinned(&svc, true).await;
-            // The badge read finds the loss and reports it once.
-            let lost = svc.transaction().await.expect_err("the loss is reported");
+            // The next statement finds the loss, reports it, and does not run.
+            let lost = svc
+                .run_query(&insert("x"))
+                .await
+                .expect_err("the loss is reported");
             assert!(matches!(lost, StudioError::Connection(_)), "{lost:?}");
             assert_eq!(svc.transaction().await.expect("state"), TxState::Idle);
             assert!(outside(&svc, t).await.is_empty());

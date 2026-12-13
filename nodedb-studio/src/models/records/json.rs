@@ -6,6 +6,7 @@
 //! so one record always prints the same way.
 
 use nodedb_types::{NdbDateTime, Value};
+use sonic_rs::JsonValueTrait;
 
 use crate::models::schema::{FieldType, SchemaField};
 
@@ -323,18 +324,32 @@ pub fn normalize(value: &Value, fields: &[SchemaField]) -> Value {
 }
 
 /// Parses editor text into an object, normalized against `fields`.
+///
+/// A JSON number parses as an `f64`, which drops digits past about 16. A
+/// bare number in a decimal field keeps its text instead, so every digit
+/// typed is the digit written.
 pub fn parse_object(text: &str, fields: &[SchemaField]) -> Result<Value, JsonError> {
     let parsed: Value = sonic_rs::from_str(text)
         .map(from_json)
         .map_err(|e| JsonError {
             message: format!("Invalid JSON: {e}"),
         })?;
-    match parsed {
-        Value::Object(_) => Ok(normalize(&parsed, fields)),
-        _ => Err(JsonError {
+    let Value::Object(mut map) = parsed else {
+        return Err(JsonError {
             message: "A record is a JSON object: start with `{`.".to_string(),
-        }),
+        });
+    };
+    for (key, raw) in sonic_rs::to_object_iter(text).flatten() {
+        let decimal = matches!(field_type(fields, &key), Some(FieldType::Decimal { .. }));
+        let digits = raw.as_raw_str().trim();
+        if decimal
+            && raw.get_type() == sonic_rs::JsonType::Number
+            && decimal_text(digits, None).is_some()
+        {
+            map.insert(key.to_string(), Value::String(digits.to_string()));
+        }
     }
+    Ok(normalize(&Value::Object(map), fields))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -543,6 +558,47 @@ mod tests {
         for bad in ["NaN", "inf", "1e5", "", "-", ".", "1.2.3", "+1"] {
             assert_eq!(decimal_text(bad, Some(2)), None, "{bad}");
         }
+    }
+
+    /// A bare number typed into a decimal field keeps every digit. An
+    /// `f64` holds about 16.
+    #[test]
+    fn a_bare_number_in_a_decimal_field_keeps_its_digits() {
+        let free = field(
+            "d",
+            FieldType::Decimal {
+                precision: None,
+                scale: None,
+            },
+        );
+        let money = field(
+            "m",
+            FieldType::Decimal {
+                precision: Some(38),
+                scale: Some(2),
+            },
+        );
+        let fields = [free, money];
+        let v = parse_object(
+            "{\"d\": 12345678901234567890.123456, \"m\": -98765432109876543.5, \"f\": 0.1}",
+            &fields,
+        )
+        .expect("parses");
+        assert_eq!(
+            v,
+            object(vec![
+                ("d", Value::String("12345678901234567890.123456".into())),
+                ("m", Value::String("-98765432109876543.50".into())),
+                ("f", Value::Float(0.1)),
+            ])
+        );
+        // The review shows the digits as typed.
+        let stored = object(vec![("d", Value::String("1".into()))]);
+        let after = crate::models::records::check::changes(&stored, &v, &fields)
+            .into_iter()
+            .find(|c| c.field == "d")
+            .and_then(|c| c.after);
+        assert_eq!(after.as_deref(), Some("\"12345678901234567890.123456\""));
     }
 
     /// JSON has no bytes, so an array of small numbers is an array.

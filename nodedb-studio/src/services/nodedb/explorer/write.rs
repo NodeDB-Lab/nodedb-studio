@@ -350,6 +350,17 @@ pub(in crate::services::nodedb) fn update_statement(
             .into_iter()
             .map(|(n, v)| Ok((meta.field(&n)?.to_string(), v)))
             .collect::<Result<Vec<_>, StudioError>>()?;
+        // The stored values go back too: each passes the same checks.
+        for (name, v) in &pairs {
+            check_written(
+                meta,
+                name,
+                v,
+                &format!(
+                    "Saving this entry writes `{name}` back as well. Edit the entry in the Query workbench instead."
+                ),
+            )?;
+        }
         pairs.push((key.to_string(), meta.id_value(id)?));
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
         return Ok(Some(Guarded {
@@ -546,6 +557,26 @@ mod tests {
             "UPSERT INTO kv (\"key\", \"value\") VALUES ($1, $2)"
         );
         assert_eq!(st.params, [s("a"), s("w")]);
+    }
+
+    /// An entry written with `value` alone reads back bare even when the
+    /// collection declares more fields, and 0.7.0 reads its bytes back as
+    /// text (checked live). An edit that adds a field UPSERTs the stored
+    /// `value` too: as text it would land in a BYTES field as base64.
+    #[test]
+    fn a_bare_entry_never_writes_its_stored_bytes_back() {
+        let mut meta = kv(&["value", "extra"]);
+        meta.schema.fields[1] = field("value", FieldType::Bytes);
+        for stored in [s("\u{1}\u{2}"), Value::Bytes(vec![1; 16])] {
+            let entry = obj(&[("key", s("a")), ("value", stored.clone())]);
+            let draft = obj(&[("key", s("a")), ("value", stored), ("extra", s("e"))]);
+            let reason = refusal(update_statement(&meta, "a", &entry, &draft));
+            assert!(reason.contains("`value` back"), "{reason}");
+        }
+        let meta = kv(&["value", "extra"]);
+        let entry = obj(&[("key", s("a")), ("value", s("v"))]);
+        let added = obj(&[("key", s("a")), ("value", s("v")), ("extra", s("e"))]);
+        assert!(update(&meta, &entry, &added).is_some(), "text goes back");
     }
 
     #[test]

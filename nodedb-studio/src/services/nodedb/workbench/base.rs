@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use async_trait::async_trait;
-use nodedb_client::{NodeDb, QueryResult};
+use nodedb_client::{NodeDb, NodeDbError, QueryResult};
 use nodedb_types::Value;
 
 use crate::models::collection::Profile;
@@ -24,7 +24,9 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
-use crate::services::nodedb::workbench::sql::{is_plain_read, masked, statements};
+use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
+use crate::services::nodedb::workbench::secret::{bears_secret, no_plan, redacted};
+use crate::services::nodedb::workbench::sql::{is_plain_read, statements};
 use crate::services::workbench_data::WorkbenchData;
 
 impl NodeDbConnectionService {
@@ -266,8 +268,10 @@ impl WorkbenchData for NodeDbConnectionService {
                 level: MessageLevel::Warning,
                 text: text.to_string(),
             }));
+        // A statement that bears a secret is not kept. It is no read, so no
+        // page change reads it again.
         if let Some(session) = self.session.borrow_mut().as_mut() {
-            session.last_run = Some(LastRun {
+            session.last_run = (!bears_secret(sql)).then(|| LastRun {
                 database: request.database.clone(),
                 sql: sql.to_string(),
                 values,
@@ -297,14 +301,31 @@ impl WorkbenchData for NodeDbConnectionService {
                 reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
             });
         }
+        // The plan text holds the statement, whatever EXPLAIN it opens with.
+        if bears_secret(sql) {
+            return Err(no_plan());
+        }
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
         let client = self.client(Some(&request.database))?;
+        let _running = self.running_statement();
         // The server matches `EXPLAIN ` in upper case only.
-        let result = client
-            .execute_sql(&format!("EXPLAIN {sql}"), &values)
-            .await?;
+        let text = format!("EXPLAIN {sql}");
+        let explain = client.execute_sql(&text, &values);
+        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
+        let Ok(result) = tokio::time::timeout(limit, explain).await else {
+            // The pool's ping has no time limit: the next call on this
+            // database would wait behind the stuck one.
+            if let Some(s) = self.session.borrow_mut().as_mut() {
+                let database = s.database_or_default(&request.database);
+                s.drop_client(&database);
+            }
+            return Err(StudioError::Connection(
+                NodeDbError::sync_connection_failed(format!("no plan within {STATEMENT_LIMIT:?}")),
+            ));
+        };
+        let result = result?;
         let plan = decode_rows(&to_table(&result), &["plan"], |r| {
             Ok(r.field("plan")?.to_string())
         })?;
@@ -369,7 +390,10 @@ impl WorkbenchData for NodeDbConnectionService {
     }
 
     async fn transaction(&self) -> Result<TxState, StudioError> {
-        self.tx_checked().await
+        // No server call: a read the view drops mid-call would close the
+        // connection, and the server would roll the transaction back. A
+        // statement, COMMIT or ROLLBACK checks an idle connection first.
+        self.tx_state()
     }
 
     async fn begin_transaction(&self, access: TxAccess) -> Result<TxState, StudioError> {
@@ -396,6 +420,14 @@ impl WorkbenchData for NodeDbConnectionService {
     }
 
     async fn save_query(&self, save: &SaveQuery) -> Result<SavedQuery, StudioError> {
+        // A saved query runs as written, so a redacted one would be broken.
+        if bears_secret(&save.sql) {
+            return Err(StudioError::Refused {
+                reason: "Studio does not store CREATE USER, ALTER USER or CREATE CREDENTIAL: \
+                         they can hold a secret. Run it from the editor instead."
+                    .to_string(),
+            });
+        }
         self.local(|s| s.save(save))
     }
 
@@ -418,9 +450,9 @@ impl WorkbenchData for NodeDbConnectionService {
             return Err(StudioError::EmptyStatement);
         }
         // The history keeps what the user ran, whatever the server answers,
-        // with any password masked.
+        // with any secret redacted.
         self.local(|s| {
-            s.record(protocol, &masked(text));
+            s.record(protocol, &redacted(text));
             Ok(())
         })?;
         // SQL, admin commands such as `SHOW DATABASES`, and Cypher `MATCH`
@@ -789,7 +821,7 @@ mod tests {
         assert_eq!(svc.console_history(&all).await.expect("reads").len(), 1);
     }
 
-    /// The history keeps a typed password masked, whatever the server
+    /// The history keeps a typed password redacted, whatever the server
     /// answers.
     #[tokio::test]
     async fn the_console_history_masks_a_password() {
@@ -802,10 +834,47 @@ mod tests {
         };
         let history = svc.console_history(&all).await.expect("reads");
         let texts: Vec<&str> = history.iter().map(|h| h.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            ["CREATE USER bob WITH PASSWORD '********' ROLE readonly;"]
+        assert_eq!(texts, ["CREATE USER bob <redacted>;"]);
+    }
+
+    /// EXPLAIN of a statement that bears a secret never reaches the server,
+    /// the history keeps no secret, and no saved query stores one.
+    #[tokio::test]
+    async fn a_secret_reaches_no_plan_history_or_saved_query() {
+        let svc = offline();
+        let typed = "EXPLAIN ALTER USER bob SET PASSWORD hunter2secret";
+        let refused = svc.console_run(Protocol::Sql, "", typed).await;
+        assert!(
+            matches!(&refused, Err(StudioError::Refused { .. })),
+            "refused before the server: {refused:?}"
         );
+        let refused = svc.run_query(&q(typed, 0, 10)).await;
+        assert!(matches!(&refused, Err(StudioError::Refused { .. })));
+        for typed in [
+            "CREATE USER bob WITH PASSWORD 'hunter2secret'",
+            "EXPLAIN ALTER USER bob SET PASSWORD 'hunter2secret'",
+        ] {
+            let refused = svc.explain(&q(typed, 0, 10), ExplainMode::Explain).await;
+            assert!(
+                matches!(&refused, Err(StudioError::Refused { .. })),
+                "{typed}: {refused:?}"
+            );
+        }
+        let all = HistoryQuery {
+            protocol: None,
+            window: crate::models::workbench::console::HistoryWindow::AllTime,
+        };
+        let history = svc.console_history(&all).await.expect("reads");
+        assert!(history.iter().all(|h| !h.text.contains("hunter2")));
+        for (sql, stored) in [
+            ("CREATE USER bob PASSWORD 'hunter2secret'", false),
+            ("CREATE CREDENTIAL c (TYPE 'bearer', TOKEN 'tok1')", false),
+            ("SELECT id FROM users WHERE password = ''", true),
+        ] {
+            let mut keep = save("Pw");
+            keep.sql = sql.into();
+            assert_eq!(svc.save_query(&keep).await.is_ok(), stored, "{sql}");
+        }
     }
 
     /// A page change reuses the buffered rows only for the same bound
@@ -1010,7 +1079,7 @@ mod tests {
     #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_console_refuses_a_statement_recalled_with_a_masked_password() {
         use crate::services::nodedb::service::live_as;
-        use crate::services::nodedb::workbench::sql::masked;
+        use crate::services::nodedb::workbench::secret::redacted;
 
         let svc = live().await;
         let user = "studio_probe_w_mask";
@@ -1022,14 +1091,15 @@ mod tests {
                 &format!("CREATE USER {user} WITH PASSWORD 'maskpass1' ROLE readonly"),
             )
             .await;
-        // What Rerun sends: the history entry, with its password masked.
-        let recalled = masked(&format!("ALTER USER {user} SET PASSWORD 'other'"));
-        assert!(recalled.contains("'********'"), "{recalled}");
-        let refused = svc.console_run(Protocol::Sql, "", &recalled).await;
-        assert!(
-            matches!(refused, Err(StudioError::Refused { .. })),
-            "{refused:?}"
-        );
+        // What Rerun sends: the history entry, with its secret redacted.
+        let recalled = redacted(&format!("ALTER USER {user} SET PASSWORD 'other'"));
+        assert!(recalled.ends_with("<redacted>"), "{recalled}");
+        let again = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("again"));
+        let refused = svc
+            .console_run(Protocol::Sql, "", &recalled)
+            .await
+            .map(|_| ());
+        assert!(again(&refused), "{refused:?}");
         let refused = svc
             .run_query(&QueryRequest {
                 sql: recalled,
@@ -1038,14 +1108,51 @@ mod tests {
                 page: 0,
                 page_size: 10,
             })
-            .await;
-        assert!(
-            matches!(refused, Err(StudioError::Refused { .. })),
-            "{refused:?}"
-        );
+            .await
+            .map(|_| ());
+        assert!(again(&refused), "{refused:?}");
+        // 0.7.0 repeats an unquoted password in its error: Studio withholds it.
+        // A comment first sends the text to the planner, whose error repeats
+        // it too: Studio refuses that form before it is sent.
+        for typed in [
+            format!("ALTER USER {user} SET PASSWORD hunter9secret"),
+            format!("-- rotate\nALTER USER {user} SET PASSWORD 'hunter9secret'"),
+            format!("ALTER USER\n{user} SET PASSWORD 'hunter9secret'"),
+        ] {
+            let refused = svc.console_run(Protocol::Sql, "", &typed).await;
+            let shown = format!("{refused:?}").to_lowercase();
+            assert!(refused.is_err() && !shown.contains("hunter9"), "{shown}");
+        }
         // The password is the one set at creation.
         let (_, session) = live_as(user, "maskpass1").await;
         assert_eq!(session.user, user);
+    }
+
+    /// The forms Studio sends reach the server's user parser and run.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    async fn live_console_runs_the_user_statements_studio_sends() {
+        use crate::services::nodedb::service::live_as;
+
+        let svc = live().await;
+        let user = "studio_probe_w_route";
+        let run = |sql: String| {
+            let svc = &svc;
+            async move { svc.console_run(Protocol::Sql, "", &sql).await }
+        };
+        let _ = run(format!("DROP USER IF EXISTS {user}")).await;
+        for sql in [
+            format!("CREATE USER {user} WITH PASSWORD 'routepass1' ROLE readonly"),
+            format!("ALTER USER {user} SET PASSWORD 'routepass2'"),
+            format!("  alter user {user} set password 'routepass3';"),
+        ] {
+            run(sql).await.expect("runs");
+        }
+        let (_, session) = live_as(user, "routepass3").await;
+        assert_eq!(session.user, user);
+        run(format!("DROP USER IF EXISTS {user}"))
+            .await
+            .expect("drops");
     }
 
     #[tokio::test]

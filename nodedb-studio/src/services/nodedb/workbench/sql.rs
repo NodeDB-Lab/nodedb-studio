@@ -317,9 +317,6 @@ pub(in crate::services::nodedb) fn first_word(sql: &str) -> Option<String> {
     None
 }
 
-/// What the history keeps in place of a password.
-pub(in crate::services::nodedb) const MASK: &str = "'********'";
-
 /// The byte length of the string literal that opens `rest`: `'..'` with
 /// `''` for a quote, or with `escape` (`E'..'`) also `\` before any
 /// character. An unclosed literal runs to the end.
@@ -338,7 +335,7 @@ fn literal_len(rest: &[u8], escape: bool) -> usize {
 
 /// The byte length of the comment that opens `rest`, `0` for none. Block
 /// comments nest, as in `comment`. An unclosed one runs to the end.
-fn comment_len(rest: &[u8]) -> usize {
+pub(super) fn comment_len(rest: &[u8]) -> usize {
     if rest.starts_with(b"--") {
         return rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
     }
@@ -358,75 +355,6 @@ fn comment_len(rest: &[u8]) -> usize {
         }
     }
     i
-}
-
-/// `sql` with the string literal after each `PASSWORD` keyword replaced by
-/// `MASK`. 0.6.2 takes a secret in statement text only there:
-/// `CREATE USER .. [WITH] PASSWORD '..'` and `ALTER USER .. SET PASSWORD
-/// '..'`. `CREATE API KEY` takes none: the server makes the key. Every
-/// delimiter is ASCII, so the byte scan never splits a character.
-pub(in crate::services::nodedb) fn masked(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut at = 0;
-    for (from, to) in password_literals(sql) {
-        out.push_str(&sql[at..from]);
-        out.push_str(MASK);
-        at = to;
-    }
-    out.push_str(&sql[at..]);
-    out
-}
-
-/// Whether a password in `sql` is the mask itself. History shows a
-/// password as `MASK`, so a statement recalled from history carries it.
-/// Run as it is, it would set the password to the mask text.
-pub(in crate::services::nodedb) fn carries_mask(sql: &str) -> bool {
-    password_literals(sql)
-        .into_iter()
-        .any(|(from, to)| &sql[from..to] == MASK)
-}
-
-/// The byte range of each string literal that follows `PASSWORD`.
-fn password_literals(sql: &str) -> Vec<(usize, usize)> {
-    let bytes = sql.as_bytes();
-    let mut found = Vec::new();
-    let (mut at, mut after_password) = (0, false);
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let c = rest[0];
-        let escape = matches!(c, b'E' | b'e') && rest.get(1) == Some(&b'\'');
-        let (len, password) = if c == b'\'' || escape {
-            let len = usize::from(escape) + literal_len(&rest[usize::from(escape)..], escape);
-            if after_password {
-                found.push((at, at + len));
-            }
-            (len, false)
-        } else if c.is_ascii_whitespace() || c == b'=' {
-            (1, after_password)
-        } else if let n @ 1.. = comment_len(rest) {
-            (n, after_password)
-        } else if c.is_ascii_alphabetic() || c == b'_' || !c.is_ascii() {
-            let n = rest
-                .iter()
-                .position(|&b| {
-                    !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii())
-                })
-                .unwrap_or(rest.len());
-            (n, rest[..n].eq_ignore_ascii_case(b"PASSWORD"))
-        } else if c == b'"' {
-            // A quoted name: `""` is a quote inside it.
-            let mut i = 1;
-            while i < rest.len() && !(rest[i] == b'"' && rest.get(i + 1) != Some(&b'"')) {
-                i += if rest[i] == b'"' { 2 } else { 1 };
-            }
-            ((i + 1).min(rest.len()), false)
-        } else {
-            (1, false)
-        };
-        at += len;
-        after_password = password;
-    }
-    found
 }
 
 /// The first words of a statement that only reads.
@@ -664,64 +592,6 @@ mod tests {
         assert_eq!(first_word("(SELECT 1)"), None);
         assert_eq!(first_word("/* open"), None);
         assert_eq!(first_word(" ; "), None);
-    }
-
-    #[test]
-    fn a_statement_recalled_from_history_carries_the_mask() {
-        for sql in [
-            "ALTER USER bob SET PASSWORD 'real'",
-            "CREATE USER ann WITH PASSWORD = 'it''s'",
-            "create user ann with password /* c */ E'a\\'b' ROLE readonly",
-        ] {
-            assert!(!carries_mask(sql), "{sql}");
-            assert!(carries_mask(&masked(sql)), "{sql}");
-        }
-        // The mask text elsewhere is an ordinary value.
-        assert!(!carries_mask("SELECT '********'"));
-        assert!(!carries_mask("SELECT 1"));
-    }
-
-    #[test]
-    fn the_literal_after_password_is_masked() {
-        for (sql, want) in [
-            (
-                "CREATE USER alice WITH PASSWORD 'it''s secret' ROLE readonly",
-                "CREATE USER alice WITH PASSWORD '********' ROLE readonly",
-            ),
-            (
-                r"alter user bob set password E'a\'b''c\\' ;",
-                "alter user bob set password '********' ;",
-            ),
-            (
-                "Create User c Password /* the pw */ e'x' -- note\n",
-                "Create User c Password /* the pw */ '********' -- note\n",
-            ),
-            (
-                "CREATE USER d PASSWORD -- next line\n  'p\u{e4}ss' TENANT 'acme'",
-                "CREATE USER d PASSWORD -- next line\n  '********' TENANT 'acme'",
-            ),
-            (
-                "CREATE USER \u{e9} WITH PASSWORD = 'never closed",
-                "CREATE USER \u{e9} WITH PASSWORD = '********'",
-            ),
-        ] {
-            assert_eq!(masked(sql), want, "{sql}");
-        }
-    }
-
-    #[test]
-    fn text_without_a_password_literal_is_kept() {
-        for sql in [
-            "SELECT 1",
-            "SELECT 'PASSWORD', \"PASSWORD\" 'x', passwords 'y' FROM t",
-            "SELECT '--', 'it''s' /* PASSWORD 'z' */ FROM t",
-            "ALTER USER a PASSWORD EXPIRES '2026-12-31T00:00:00Z'",
-            "ALTER USER a MUST CHANGE PASSWORD",
-            "CREATE API KEY FOR alice EXPIRES 3600",
-            "",
-        ] {
-            assert_eq!(masked(sql), sql, "{sql}");
-        }
     }
 
     #[test]

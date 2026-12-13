@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use nodedb_client::{NodeDb, QueryResult};
+use nodedb_client::{NativeClient, NodeDb, QueryResult};
 use nodedb_types::Value;
 
 use crate::models::graph::records::{Edge, EdgePage, EdgeQuery, NodeRef};
@@ -160,8 +160,7 @@ pub(in crate::services::nodedb) fn traversed_properties(
 }
 
 impl NodeDbConnectionService {
-    async fn list_edges(&self, graph: &str) -> Result<Vec<EdgeKey>, StudioError> {
-        let client = self.client(None)?;
+    async fn list_edges(client: &NativeClient, graph: &str) -> Result<Vec<EdgeKey>, StudioError> {
         let result = client
             .execute_sql(
                 "MATCH (a)-[r]->(b) IN $1 RETURN a, r, b, id(r) AS eid",
@@ -176,7 +175,8 @@ impl NodeDbConnectionService {
         graph: &str,
         query: &EdgeQuery,
     ) -> Result<EdgePage, StudioError> {
-        let (kept, relations) = select_edges(self.list_edges(graph).await?, query);
+        let client = self.client(None)?;
+        let (kept, relations) = select_edges(Self::list_edges(&client, graph).await?, query);
         let total = kept.len() as u64;
         let size = query.page_size.max(1);
         let page: Vec<EdgeKey> = kept
@@ -184,7 +184,6 @@ impl NodeDbConnectionService {
             .skip(size.saturating_mul(query.page))
             .take(size)
             .collect();
-        let client = self.client(None)?;
         let mut props: HashMap<String, Value> = HashMap::new();
         let mut sources: Vec<&String> = page.iter().map(|e| &e.from).collect();
         sources.sort();
@@ -236,13 +235,14 @@ impl NodeDbConnectionService {
         graph: &str,
         id: &str,
     ) -> Result<(), StudioError> {
-        self.outside_tx()?;
+        let _write = self.outside_tx()?;
+        // The listing and the delete run on the client the write started with.
+        let client = self.client(None)?;
         let missing = || StudioError::RecordMissing {
             collection: graph.to_string(),
             id: id.to_string(),
         };
-        let edge = self
-            .list_edges(graph)
+        let edge = Self::list_edges(&client, graph)
             .await?
             .into_iter()
             .find(|e| e.id == id)
@@ -260,8 +260,7 @@ impl NodeDbConnectionService {
             params.push(Value::String(edge.edge_id));
             "GRAPH DELETE EDGE IN $1 FROM $2 TO $3 TYPE $4 ID $5"
         };
-        let result = self
-            .client(None)?
+        let result = client
             .execute_sql(sql, &params)
             .await
             .map_err(|e| write_error(e, "DELETE", graph))?;

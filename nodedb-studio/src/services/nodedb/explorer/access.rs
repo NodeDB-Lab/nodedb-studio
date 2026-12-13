@@ -18,6 +18,7 @@ use crate::models::records::{CollectionAccess, Denial, Grant};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::{meta, not_a_view, table};
 
 /// Built-in roles that read and write every collection of their tenant
 /// (`role_grants_permission`, 0.7.0 server source). `cluster_admin` and
@@ -113,8 +114,9 @@ impl NodeDbConnectionService {
         &self,
         collection: &str,
     ) -> Result<CollectionAccess, StudioError> {
-        let meta = self.meta(collection).await?;
-        let session = self.table("SHOW SESSION").await?;
+        let c = self.client(None)?;
+        let meta = meta(&c, collection).await?;
+        let session = table(&c, "SHOW SESSION").await?;
         let rows = decode_rows(&session, &["username", "roles", "is_superuser"], |r| {
             // The native result prints a boolean as `t` or `f`.
             let flag = r.field("is_superuser")?;
@@ -133,9 +135,7 @@ impl NodeDbConnectionService {
         let names = role_names(&roles);
         let granted_write = if !superuser && reads_only(&names) {
             // `meta` checked the name: it is a bare identifier.
-            let listed = match self
-                .table(&format!("SHOW PERMISSIONS ON {}", meta.collection))
-                .await
+            let listed = match table(&c, &format!("SHOW PERMISSIONS ON {}", meta.collection)).await
             {
                 // The server lists them to the owner and an admin only.
                 Err(StudioError::Auth(e))
@@ -156,7 +156,18 @@ impl NodeDbConnectionService {
         } else {
             false
         };
-        rights(&roles, superuser, granted_write, meta.profile)
+        let mut access = rights(&roles, superuser, granted_write, meta.profile)?;
+        match not_a_view(&c, &meta.collection).await {
+            Ok(()) => {}
+            Err(StudioError::Refused { reason }) => {
+                let denied = Grant::Denied(Denial::Policy(reason));
+                access.create = denied.clone();
+                access.update = denied.clone();
+                access.delete = denied;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(access)
     }
 }
 
