@@ -43,10 +43,10 @@ pub fn node(
 ) -> GraphNode {
     GraphNode {
         path: node_path(kind.collection(), id),
-        kind,
+        kind: Some(kind),
         name: name.map(str::to_string),
-        properties: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        degree: Degree { out, inbound },
+        properties: Some(props.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        degree: Some(Degree { out, inbound }),
     }
 }
 
@@ -54,11 +54,16 @@ pub fn node(
 pub fn edge(id: &str, relation: Relation, from: &GraphNode, to: &GraphNode) -> GraphEdge {
     GraphEdge {
         id: id.to_string(),
-        relation,
+        relation: relation.label().to_string(),
         from: from.path.clone(),
         to: to.path.clone(),
-        properties: Vec::new(),
+        properties: Some(Vec::new()),
     }
+}
+
+/// The labels of `relations`, as a binding lists them.
+pub fn labels(relations: &[Relation]) -> Vec<String> {
+    relations.iter().map(|r| r.label().to_string()).collect()
 }
 
 /// An edge that carries `created_at`, 2026, month/day/hour/minute/second.
@@ -70,7 +75,10 @@ pub fn edge_at(
     (mo, d, h, mi, sec): (u32, u32, u32, u32, u32),
 ) -> GraphEdge {
     GraphEdge {
-        properties: vec![("created_at".to_string(), ts(2026, mo, d, h, mi, sec))],
+        properties: Some(vec![(
+            "created_at".to_string(),
+            ts(2026, mo, d, h, mi, sec),
+        )]),
         ..edge(id, relation, from, to)
     }
 }
@@ -121,6 +129,12 @@ mod tests {
         let n = user("u44182", "Hana Idris", "MY", (412, 88));
         assert_eq!(n.path, "users/u44182");
         assert_eq!(n.property("email"), Some(&s("hana@example.com")));
-        assert_eq!((n.degree.out, n.degree.inbound), (412, 88));
+        assert_eq!(
+            n.degree,
+            Some(Degree {
+                out: 412,
+                inbound: 88
+            })
+        );
     }
 }

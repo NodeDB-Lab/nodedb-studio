@@ -2,7 +2,7 @@
 //! articles that mention a product.
 
 use crate::data::mock::explorer::build::{dec, s, ts};
-use crate::data::mock::graph::store::{StoredGraph, edge, edge_at, node, order, user};
+use crate::data::mock::graph::store::{StoredGraph, edge, edge_at, labels, node, order, user};
 use crate::models::graph::{GraphBinding, GraphNode, NodeKind, Relation};
 
 pub const NAME: &str = "commerce_graph";
@@ -168,13 +168,13 @@ pub fn graph() -> StoredGraph {
     StoredGraph {
         binding: GraphBinding {
             name: NAME.to_string(),
-            kinds: vec![
+            kinds: Some(vec![
                 NodeKind::User,
                 NodeKind::Order,
                 NodeKind::Product,
                 NodeKind::Article,
-            ],
-            relations: vec![Relation::Purchased, Relation::Contains, Relation::Mentions],
+            ]),
+            relations: labels(&[Relation::Purchased, Relation::Contains, Relation::Mentions]),
             nodes: 482_613,
             edges: 1_904_227,
         },

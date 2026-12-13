@@ -19,7 +19,7 @@ const LABEL_CHARS: usize = 20;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneNode {
     pub path: String,
-    pub kind: NodeKind,
+    pub kind: Option<NodeKind>,
     pub x: f32,
     pub y: f32,
     /// The bold line under the shape.
@@ -31,7 +31,7 @@ pub struct SceneNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneEdge {
     pub id: String,
-    pub relation: &'static str,
+    pub relation: String,
     /// An SVG path from the source's border to the target's border.
     pub d: String,
     pub label_x: f32,
@@ -162,9 +162,8 @@ fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     (d, side)
 }
 
-/// How far, and to which side, an edge bows from its chord. Parallel edges
-/// between one pair fan out. An edge that would cross a node bows away from
-/// it.
+/// How far, and to which side, an edge bows from its chord. Edges between
+/// one pair fan out. An edge that would cross a node bows away from it.
 fn bow(a: (f32, f32), b: (f32, f32), others: &[(f32, f32)], parallel: usize, lane: usize) -> f32 {
     let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
     let fan = if parallel > 1 {
@@ -180,8 +179,17 @@ fn bow(a: (f32, f32), b: (f32, f32), others: &[(f32, f32)], parallel: usize, lan
             crossing = away * (len * 0.22).min(70.0);
         }
     }
-    if crossing != 0.0 { crossing } else { fan }
+    if crossing == 0.0 {
+        fan
+    } else if parallel > 1 {
+        crossing + fan
+    } else {
+        crossing
+    }
 }
+
+/// How tall the first loop on a node stands. Each further one adds a third.
+const LOOP: f32 = 45.0;
 
 /// Build the scene of `graph` with `placed` positions, in graph order.
 pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
@@ -193,7 +201,10 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
             let (x, y) = at(&n.path)?;
             let (label, sub) = match &n.name {
                 Some(name) => (clip(name), clip(n.id())),
-                None => (clip(n.id()), n.kind.label().to_string()),
+                None => (
+                    clip(n.id()),
+                    n.kind.map_or_else(String::new, |k| k.label().to_string()),
+                ),
             };
             Some(SceneNode {
                 path: n.path.clone(),
@@ -225,6 +236,50 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
             .filter(|p| p.path != e.from && p.path != e.to)
             .map(|p| (p.x, p.y))
             .collect();
+        if e.from == e.to {
+            let grow = 1.0 + lane as f32 / 3.0;
+            let (side, foot) = (12.0, a.1 - GAP + 3.0);
+            let (wide, high) = (30.0 * grow, foot - LOOP * grow);
+            // A cubic peaks at three quarters of its controls' height.
+            let peak = foot - 0.75 * LOOP * grow;
+            taken.push(Rect {
+                x0: a.0 - wide,
+                y0: peak,
+                x1: a.0 + wide,
+                y1: foot,
+            });
+            let (label_x, label_y) = place_label(
+                (a.0 - side, peak),
+                (a.0, peak),
+                (a.0 + side, peak),
+                &e.relation,
+                &blocked,
+                &mut taken,
+            );
+            edges.push(SceneEdge {
+                id: e.id.clone(),
+                relation: e.relation.clone(),
+                d: format!(
+                    "M{:.1} {foot:.1} C{:.1} {high:.1} {:.1} {high:.1} {:.1} {foot:.1}",
+                    a.0 - side,
+                    a.0 - wide,
+                    a.0 + wide,
+                    a.0 + side
+                ),
+                label_x,
+                label_y,
+                from: e.from.clone(),
+                to: e.to.clone(),
+            });
+            continue;
+        }
+        // An edge the other way has its left on the other side, so its lanes
+        // count from the far end. Else two opposite edges share one curve.
+        let lane = if e.from > e.to {
+            parallel - 1 - lane
+        } else {
+            lane
+        };
         let offset = bow(a, b, &others, parallel, lane);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = (dx * dx + dy * dy).sqrt().max(1.0);
@@ -243,11 +298,10 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
         let t1 = toward(b, ctrl);
         let start = (a.0 + t0.0 * GAP, a.1 + t0.1 * GAP);
         let end = (b.0 + t1.0 * GAP, b.1 + t1.1 * GAP);
-        let (label_x, label_y) =
-            place_label(start, ctrl, end, e.relation.label(), &blocked, &mut taken);
+        let (label_x, label_y) = place_label(start, ctrl, end, &e.relation, &blocked, &mut taken);
         edges.push(SceneEdge {
             id: e.id.clone(),
-            relation: e.relation.label(),
+            relation: e.relation.clone(),
             d: format!(
                 "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
                 start.0, start.1, ctrl.0, ctrl.1, end.0, end.1
@@ -295,15 +349,15 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
 mod tests {
     use super::*;
     use crate::models::graph::layout::{LayoutKind, layout};
-    use crate::models::graph::{Degree, GraphEdge, GraphNode, Relation};
+    use crate::models::graph::{Degree, GraphEdge, GraphNode};
 
     fn node(path: &str, kind: NodeKind, name: Option<&str>) -> GraphNode {
         GraphNode {
             path: path.into(),
-            kind,
+            kind: Some(kind),
             name: name.map(str::to_string),
-            properties: Vec::new(),
-            degree: Degree::default(),
+            properties: Some(Vec::new()),
+            degree: Some(Degree::default()),
         }
     }
 
@@ -317,17 +371,17 @@ mod tests {
             edges: vec![
                 GraphEdge {
                     id: "a".into(),
-                    relation: Relation::Posted,
+                    relation: "POSTED".into(),
                     from: "users/u1".into(),
                     to: "posts/p1".into(),
-                    properties: Vec::new(),
+                    properties: Some(Vec::new()),
                 },
                 GraphEdge {
                     id: "b".into(),
-                    relation: Relation::Tagged,
+                    relation: "TAGGED".into(),
                     from: "posts/p1".into(),
                     to: "topics/databases".into(),
-                    properties: Vec::new(),
+                    properties: Some(Vec::new()),
                 },
             ],
             truncated: false,
@@ -409,10 +463,10 @@ mod tests {
         for (id, from, to) in [("x", "a/1", "b/1"), ("y", "a/1", "c/1")] {
             g.edges.push(GraphEdge {
                 id: id.into(),
-                relation: Relation::Contains,
+                relation: "CONTAINS".into(),
                 from: from.into(),
                 to: to.into(),
-                properties: Vec::new(),
+                properties: Some(Vec::new()),
             });
         }
         let placed = vec![
@@ -438,7 +492,7 @@ mod tests {
         let labels: Vec<Rect> = s
             .edges
             .iter()
-            .map(|e| label_rect(e.label_x, e.label_y, e.relation))
+            .map(|e| label_rect(e.label_x, e.label_y, &e.relation))
             .collect();
         for (i, l) in labels.iter().enumerate() {
             assert!(
@@ -462,12 +516,73 @@ mod tests {
         let mut g = graph();
         g.edges.push(GraphEdge {
             id: "c".into(),
-            relation: Relation::Posted,
+            relation: "POSTED".into(),
             from: "users/u1".into(),
             to: "posts/p1".into(),
-            properties: Vec::new(),
+            properties: Some(Vec::new()),
         });
         let s = build(&g, &layout(&g, LayoutKind::Layered));
         assert_ne!(s.edges[0].d, s.edges[2].d);
+    }
+
+    fn link(id: &str, from: &str, to: &str) -> GraphEdge {
+        GraphEdge {
+            id: id.into(),
+            relation: "FOLLOWS".into(),
+            from: from.into(),
+            to: to.into(),
+            properties: None,
+        }
+    }
+
+    fn at(path: &str, x: f32, y: f32) -> Placed {
+        Placed {
+            path: path.into(),
+            x,
+            y,
+        }
+    }
+
+    /// Two edges that go opposite ways do not share one curve, on a free
+    /// line and on one that bows around a node in between.
+    #[test]
+    fn opposite_edges_take_different_lanes() {
+        let g = GraphResult {
+            nodes: ["u/a", "u/b", "u/c"]
+                .map(|p| node(p, NodeKind::User, None))
+                .to_vec(),
+            edges: vec![link("1", "u/a", "u/b"), link("2", "u/b", "u/a")],
+            truncated: false,
+        };
+        for c in [at("u/c", 150.0, 400.0), at("u/c", 150.0, 0.0)] {
+            let s = build(&g, &[at("u/a", 0.0, 0.0), at("u/b", 300.0, 0.0), c]);
+            let control = |i: usize| -> Vec<f32> {
+                let d = s.edges[i].d.split_once('Q').expect("a curve").1;
+                d.split(' ')
+                    .take(2)
+                    .map(|v| v.parse().expect("number"))
+                    .collect()
+            };
+            let apart = (control(0)[1] - control(1)[1]).abs();
+            assert!(apart > 20.0, "the curves are {apart} apart");
+        }
+    }
+
+    #[test]
+    fn an_edge_from_a_node_to_itself_is_a_loop_above_it() {
+        let g = GraphResult {
+            nodes: vec![node("u/a", NodeKind::User, None)],
+            edges: vec![link("1", "u/a", "u/a"), link("2", "u/a", "u/a")],
+            truncated: false,
+        };
+        for kind in LayoutKind::ALL {
+            let placed = layout(&g, kind);
+            let s = build(&g, &placed);
+            assert_ne!(s.edges[0].d, s.edges[1].d);
+            for e in &s.edges {
+                assert!(e.d.contains('C'), "{}", e.d);
+                assert!(e.label_y < placed[0].y - NODE_R && e.label_y > s.view_box.1);
+            }
+        }
     }
 }

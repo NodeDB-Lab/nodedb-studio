@@ -61,7 +61,11 @@ pub(super) fn lex(text: &str) -> Result<Vec<Tok>, CypherError> {
                 match chars.get(i) {
                     None => return Err(CypherError::UnterminatedString),
                     Some('\\') if i + 1 < chars.len() => {
-                        s.push(chars[i + 1]);
+                        let escaped = chars[i + 1];
+                        if !matches!(escaped, '\\' | '\'' | '"') {
+                            return Err(CypherError::BadEscape(escaped));
+                        }
+                        s.push(escaped);
                         i += 2;
                     }
                     Some(&q) if q == quote => {

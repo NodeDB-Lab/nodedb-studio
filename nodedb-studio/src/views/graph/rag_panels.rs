@@ -98,8 +98,8 @@ pub fn ContextBody(result: RagResult, ui: Signal<RagUi>, canvas: Signal<CanvasSt
 /// What a node is, in the words a person uses for it.
 fn caption(node: &GraphNode) -> String {
     match node.kind {
-        NodeKind::User => "Customer".to_string(),
-        NodeKind::Order => {
+        Some(NodeKind::User) => "Customer".to_string(),
+        Some(NodeKind::Order) => {
             let when =
                 node.property("created_at")
                     .map(|v| match v {
@@ -110,8 +110,8 @@ fn caption(node: &GraphNode) -> String {
                     .unwrap_or_default();
             format!("Order · {when}")
         }
-        NodeKind::Product => node.name.clone().unwrap_or_else(|| node.id().to_string()),
-        NodeKind::Post | NodeKind::Topic | NodeKind::Article => node.kind.label().to_string(),
+        Some(NodeKind::Product) | None => node.title(),
+        Some(k @ (NodeKind::Post | NodeKind::Topic | NodeKind::Article)) => k.label().to_string(),
     }
 }
 
@@ -169,7 +169,9 @@ pub fn SelectedBody(result: RagResult, selected: Option<u32>, provider: Option<S
                                 li { key: "{n}",
                                     span { class: "path-index", "{i + 1}" }
                                     if let Some(node) = node {
-                                        LegendShape { kind: node.kind }
+                                        if let Some(kind) = node.kind {
+                                            LegendShape { kind }
+                                        }
                                         span { class: "path-text",
                                             span { class: "mono", "{node.collection()} / {node.id()}" }
                                             span { class: "muted", "{caption(&node)}" }
