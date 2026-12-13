@@ -18,6 +18,8 @@
 //! that client, so a close after a database pick or a reconnect drops the
 //! group where it lives, never a same-named group of the new database.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use nodedb_client::{NativeClient, NodeDbError};
@@ -109,6 +111,25 @@ fn others_of(listed: &[String], user: &str, run: &str) -> Vec<String> {
         .filter(|g| g.starts_with(&prefix) && **g != own)
         .cloned()
         .collect()
+}
+
+/// A feed in `NodeDbConnectionService::closing` until this drops, on any
+/// end of the close: done, failed, past its limit or dropped.
+// ponytail: two closes of one feed name, in two databases, share the entry.
+// The first to end frees it. Key by database too if that ever matters.
+struct Closing<'a>(&'a RefCell<HashSet<String>>, String);
+
+impl<'a> Closing<'a> {
+    fn start(set: &'a RefCell<HashSet<String>>, feed: &str) -> Self {
+        set.borrow_mut().insert(feed.to_string());
+        Self(set, feed.to_string())
+    }
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
+    }
 }
 
 /// What a read or commit past its limit says.
@@ -253,6 +274,13 @@ impl NodeDbConnectionService {
             // Every step, and the tail later, runs on this client.
             let (database, client) = self.here()?;
             let feed = scoped(id, &database, "change feed")?.to_string();
+            if self.closing.borrow().contains(&feed) {
+                return Err(StudioError::Refused {
+                    reason: format!(
+                        "Studio is still closing the last tail on {feed}. Try again in a moment."
+                    ),
+                });
+            }
             let group = group_name(&user, run_id());
             if names(&client, "SHOW TOPICS").await?.contains(&feed) {
                 return Err(StudioError::Refused {
@@ -390,6 +418,7 @@ impl NodeDbConnectionService {
             .borrow_mut()
             .remove(&session.id)
             .ok_or_else(gone)?;
+        let _closing = Closing::start(&self.closing, &tail.feed);
         let after = "The tail is stopped. Its consumer group can stay on the server until Studio opens a tail on the feed again on this computer.";
         self.bounded(session.id, &tail.client, after, async {
             drop_group(&tail.client, &tail.group, &tail.feed).await?;
@@ -556,6 +585,50 @@ mod tests {
         assert!(
             text.contains("stopped") && !text.contains("Start the tail again"),
             "a close after the user's own Stop: {text}"
+        );
+    }
+    /// The server orders a close's DROP and an open's CREATE of one group by
+    /// its own lock, not by send order. So an open waits for a close of the
+    /// same feed, and only of the same feed.
+    #[tokio::test]
+    async fn an_open_is_refused_while_a_close_of_its_feed_runs() {
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let client = svc.client(Some("default")).expect("a client");
+        svc.tails.borrow_mut().insert(
+            7,
+            Tail {
+                feed: "f".into(),
+                group: "g".into(),
+                client,
+                cursor: Cursor::default(),
+            },
+        );
+        let s = FeedSession {
+            id: 7,
+            feed: "default.f".into(),
+            group: "g".into(),
+            others: Vec::new(),
+        };
+        let opens = async {
+            tokio::task::yield_now().await;
+            (
+                svc.open_tail("default.f", TailStart::Now).await,
+                svc.open_tail("default.other", TailStart::Now).await,
+            )
+        };
+        let (_, (same, other)) = tokio::join!(svc.close_tail(&s), opens);
+        assert!(
+            matches!(&same, Err(StudioError::Refused { reason }) if reason.contains("still closing")),
+            "{same:?}"
+        );
+        assert!(
+            !format!("{other:?}").contains("still closing"),
+            "another feed opens: {other:?}"
+        );
+        assert!(
+            !format!("{:?}", svc.open_tail("default.f", TailStart::Now).await)
+                .contains("still closing"),
+            "the close ended"
         );
     }
 }

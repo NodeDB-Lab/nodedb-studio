@@ -52,6 +52,10 @@ pub struct NodeDbConnectionService {
     /// Studio's open tails on change feeds, by `FeedSession::id`. Each
     /// keeps its own client, so it outlives a database pick or a connect.
     pub(super) tails: RefCell<HashMap<u64, Tail>>,
+    /// The feeds a tail close runs on. An open of one waits: the server
+    /// orders the close's DROP and the open's CREATE of a group by its own
+    /// lock, not by the order Studio sends them.
+    pub(super) closing: RefCell<HashSet<String>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
