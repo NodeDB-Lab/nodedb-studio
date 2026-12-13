@@ -138,3 +138,70 @@ fn query_text(r: &NeighborResult) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::vector::{NeighborRequest, QuerySource};
+
+    /// The body over two neighbours without a title or a preview.
+    fn body(metric: Option<Metric>) -> String {
+        #[derive(Props, Clone, PartialEq)]
+        struct P {
+            metric: Option<Metric>,
+        }
+        let mut dom = VirtualDom::new_with_props(
+            |p: P| {
+                let neighbor = |rank, id: &str| Neighbor {
+                    rank,
+                    id: id.into(),
+                    distance: 0.5,
+                    title: None,
+                    excerpt: None,
+                };
+                let result = NeighborResult {
+                    request: NeighborRequest {
+                        collection: "c".into(),
+                        field: "emb".into(),
+                        source: QuerySource::Vector(vec![1.0, 0.0]),
+                        top_k: 10,
+                        exclude_source: true,
+                        filters: Vec::new(),
+                        ef_search: None,
+                    },
+                    neighbors: vec![neighbor(1, "n-a"), neighbor(2, "n-b")],
+                };
+                rsx! {
+                    NeighborsBody {
+                        metric: p.metric,
+                        result,
+                        stale: false,
+                        running: false,
+                        error: None,
+                        selected: None,
+                        on_select: |_| {},
+                    }
+                }
+            },
+            P { metric },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn an_unreported_metric_says_so_and_untitled_rows_show_no_title() {
+        let html = body(None);
+        assert!(html.contains("metric the server does not report"), "{html}");
+        assert!(html.contains("n-a") && html.contains("n-b"), "{html}");
+        assert!(!html.contains(">Title<"), "{html}");
+        assert!(!html.contains(">Preview<"), "{html}");
+    }
+
+    #[test]
+    fn a_reported_metric_names_its_distance() {
+        let html = body(Some(Metric::L2));
+        assert!(html.contains("Squared L2 distance"), "{html}");
+        assert!(!html.contains("does not report"), "{html}");
+    }
+}
