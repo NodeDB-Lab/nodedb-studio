@@ -1174,6 +1174,8 @@ mod tests {
                 "CREATE COLLECTION IF NOT EXISTS {strict} (id TEXT PRIMARY KEY, qty BIGINT NOT NULL) WITH (engine='document_strict')"
             ),
             format!("CREATE COLLECTION IF NOT EXISTS {src}"),
+            // The server keeps the case of a quoted name.
+            "CREATE COLLECTION IF NOT EXISTS \"Studio_Probe_W_Mixed\"".to_string(),
         ] {
             c.query(&sql).await.expect("seed runs");
         }
@@ -1229,5 +1231,18 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), n, "every name once");
+        // Listed and read as written. A record write by a bare name would
+        // reach `studio_probe_w_mixed`, so Studio refuses it.
+        assert!(names.contains(&"Studio_Probe_W_Mixed"));
+        let records = svc
+            .records(
+                "Studio_Probe_W_Mixed",
+                &crate::models::records::RecordQuery::new(10),
+            )
+            .await;
+        assert!(
+            matches!(records, Err(StudioError::Refused { .. })),
+            "{records:?}"
+        );
     }
 }
