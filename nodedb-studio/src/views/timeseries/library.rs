@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::models::format::date_minute;
-use crate::models::timeseries::dashboard::{DashboardSummary, WORKSPACE_LOCATION};
+use crate::models::timeseries::dashboard::{DashboardSummary, SAVED_LOCATION};
 use crate::state::timeseries::{DashDialog, DashUi};
 use crate::views::timeseries::dash_ops::request_open;
 
@@ -93,7 +93,7 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                     dt { "Saved" }
                     dd { "{date_minute(d.saved_at, 0)} UTC · revision {d.revision}" }
                     dt { "Location" }
-                    dd { "{WORKSPACE_LOCATION}" }
+                    dd { "{SAVED_LOCATION}" }
                 }
             }
             div { class: "ts-lib-actions",

@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::models::format::date_minute;
-use crate::models::timeseries::dashboard::DashboardSummary;
+use crate::models::timeseries::dashboard::{DashboardSummary, SAVED_LOCATION};
 use crate::models::workbench::saved_query::{QueryLibrary, SavedQuery};
 use crate::services::backend::Backend;
 use crate::state::connection::ActiveConnection;
@@ -61,7 +61,7 @@ pub fn ExploreActions() -> Element {
                 class: "btn",
                 disabled: draft.is_none(),
                 "aria-haspopup": "dialog",
-                title: "Save this query to the shared query library",
+                title: "Save this query to the Query page's saved queries",
                 onclick: move |_| toggle(Which::Save),
                 Ico { icon: Icon::Save, size: 16 }
                 "Save query"
@@ -210,7 +210,7 @@ fn SaveQuery(on_done: EventHandler<()>) -> Element {
                     autofocus: true,
                     oninput: move |e| name.set(e.value()),
                 }
-                div { class: "hint", "Saved to the shared query library for {database}, as My workspace. Opening it later shows the SQL in the Query page." }
+                div { class: "hint", "Saved for {database}. {SAVED_LOCATION}. Opening it later shows the SQL in the Query page." }
             }
             div { class: "ts-pop-actions",
                 button { class: "btn sm", onclick: move |_| on_done.call(()), "Cancel" }

@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::components::tx_badge::TxBadge;
+use crate::models::timeseries::dashboard::SAVED_LOCATION;
 use crate::models::workbench::saved_query::{QueryLibrary, SaveQuery};
 use crate::models::workbench::{TxAccess, TxState};
 use crate::services::async_state::AsyncState;
@@ -249,9 +250,11 @@ pub fn Toolbar(
                             input {
                                 id: "save-as-name",
                                 class: "input",
+                                autofocus: true,
                                 value: "{name}",
                                 oninput: move |e| save_as.set(Some(e.value())),
                             }
+                            div { class: "hint", "{SAVED_LOCATION}" }
                         }
                         if !lib.folders.is_empty() {
                             div { class: "field",
