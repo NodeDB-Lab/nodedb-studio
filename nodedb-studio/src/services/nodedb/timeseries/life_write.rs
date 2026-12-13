@@ -12,7 +12,7 @@ use crate::models::timeseries::review::review;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::timeseries::chart::bare;
+use crate::services::nodedb::sql::ident;
 
 fn refused(reason: impl Into<String>) -> StudioError {
     StudioError::Refused {
@@ -69,40 +69,41 @@ fn title(change: &LifecycleChange) -> String {
 
 /// The statement of `change`, every name checked to be written bare.
 fn statement(collection: &str, change: &LifecycleChange) -> Result<String, StudioError> {
-    let c = bare(collection, "collection")?;
+    let c = ident(collection, "collection")?;
     Ok(match change {
         LifecycleChange::CreateRetention(d) => {
-            ddl::create_retention(bare(&d.name, "policy")?, c, d.raw_keep)
+            ddl::create_retention(ident(&d.name, "policy")?, c, d.raw_keep)
         }
-        LifecycleChange::DropRetention(p) => ddl::drop_retention(bare(p, "policy")?),
+        LifecycleChange::DropRetention(p) => ddl::drop_retention(ident(p, "policy")?),
         LifecycleChange::CreateRollup(d) => {
-            bare(d.name.trim(), "rollup")?;
-            bare(&d.input, "collection")?;
+            ident(d.name.trim(), "rollup")?;
+            ident(&d.input, "collection")?;
             for o in &d.outputs {
-                bare(&o.alias, "output")?;
+                ident(&o.alias, "output")?;
                 if let Some(col) = &o.column {
-                    bare(col, "column")?;
+                    ident(col, "column")?;
                 }
             }
             for g in &d.group_by {
-                bare(g, "column")?;
+                ident(g, "column")?;
             }
             d.sql()
         }
-        LifecycleChange::DropRollup(n) => ddl::drop_rollup(bare(n, "rollup")?),
+        LifecycleChange::DropRollup(n) => ddl::drop_rollup(ident(n, "rollup")?),
         LifecycleChange::LatePolicy(_) => return Err(no_late_policy()),
     })
 }
 
 fn no_late_policy() -> StudioError {
     StudioError::Unsupported {
-        what: "a late-data policy: NodeDB 0.6.2 has no statement for one".to_string(),
+        what: "a late-data policy: NodeDB 0.7.0 sets one on a change stream, not on a collection"
+            .to_string(),
     }
 }
 
 impl NodeDbConnectionService {
     async fn ts_partitions(&self, collection: &str) -> Result<Vec<Partition>, StudioError> {
-        let c = bare(collection, "collection")?;
+        let c = ident(collection, "collection")?;
         let t = self.table(&format!("SHOW PARTITIONS FOR {c}")).await?;
         decode_rows(&t, &["max_ts", "rows"], |r| {
             let int = |name: &str| {
@@ -197,7 +198,7 @@ impl NodeDbConnectionService {
                 "{rollup} belongs to the retention policy {p}: the server refreshes it, not a person."
             )));
         }
-        let sql = ddl::refresh_rollup(bare(rollup, "rollup")?);
+        let sql = ddl::refresh_rollup(ident(rollup, "rollup")?);
         let client = self.client(None)?;
         self.outside_tx()?;
         client.query(&sql).await?;

@@ -1,4 +1,4 @@
-//! A collection's lifecycle as NodeDB 0.6.2 reports it: its retention
+//! A collection's lifecycle as NodeDB 0.7.0 reports it: its retention
 //! policy, its rollups and its partition length.
 //!
 //! Studio offers every change to every role and shows the server's refusal.
@@ -14,7 +14,7 @@ use crate::models::timeseries::lifecycle::{Lifecycle, RefreshPolicy, Retention, 
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::timeseries::chart::bare;
+use crate::services::nodedb::sql::ident;
 
 const DAY_MS: u64 = 86_400_000;
 const YEAR_MS: u64 = 365 * DAY_MS;
@@ -221,7 +221,7 @@ impl NodeDbConnectionService {
         &self,
         collection: &str,
     ) -> Result<Option<PolicyRow>, StudioError> {
-        let c = bare(collection, "collection")?;
+        let c = ident(collection, "collection")?;
         let rows = decode_policies(&self.table(&format!("SHOW RETENTION POLICY ON {c}")).await?)?;
         Ok(rows.into_iter().next())
     }
@@ -236,7 +236,7 @@ impl NodeDbConnectionService {
 
     /// The partition length of `collection`'s first written partition.
     async fn ts_partition(&self, collection: &str) -> Result<Option<String>, StudioError> {
-        let c = bare(collection, "collection")?;
+        let c = ident(collection, "collection")?;
         let t = self.table(&format!("SHOW PARTITIONS FOR {c}")).await?;
         let lengths = decode_rows(&t, &["interval_ms"], |r| {
             let text = r.field("interval_ms")?;
@@ -396,7 +396,7 @@ mod tests {
         }
     }
 
-    /// Every policy `RefreshPolicy`'s `Debug` prints on 0.6.2
+    /// Every policy `RefreshPolicy`'s `Debug` prints on 0.7.0
     /// (`nodedb-types/src/timeseries/continuous_agg.rs`).
     #[test]
     fn every_refresh_policy_the_server_prints_reads() {

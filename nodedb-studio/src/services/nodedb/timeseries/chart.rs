@@ -1,14 +1,14 @@
-//! The one chart read NodeDB 0.6.2 answers correctly, as a closed type.
+//! The one chart read Studio sends, as a closed type.
 //!
-//! Near that shape the server answers wrong with no error: an aggregate it
-//! does not know loses its column, a bucket it cannot parse becomes one
-//! NULL bucket, an alias is ignored, a document collection takes another
-//! path that names the bucket `group_0`. So a `ChartQuery` can only hold
-//! what was proven live: a column handle comes only from the collection's
-//! `DESCRIBE` (`Schema`), with the kind the aggregate needs; the bucket is a
-//! `Bucket`; the aggregate one of five; the range bound and at most
-//! `MAX_BUCKETS` long. The answer is read by column name and must carry
-//! exactly the columns asked for.
+//! NodeDB 0.7.0 refuses an unknown aggregate and a bucket it cannot parse,
+//! and keeps aliases. One shape near this one still answers wrong with no
+//! error (checked live): `time_bucket(INTERVAL '1 hour', ts)` puts every
+//! row in one bucket at 1970. So a `ChartQuery` holds only what was proven
+//! live: a column handle comes only from the collection's `DESCRIBE`
+//! (`Schema`), with the kind the aggregate needs; the bucket is a `Bucket`;
+//! the aggregate one of five; the range bound and at most `MAX_BUCKETS`
+//! long. The answer is read by column name and must carry exactly the
+//! columns asked for, and every bucket must sit on the range's grid.
 
 use nodedb_client::QueryResult;
 use nodedb_types::columnar::ColumnType;
@@ -23,31 +23,6 @@ use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::explorer::profile_of_describe;
 use crate::services::nodedb::sql::ident;
-
-/// `name` written bare: a lower-case identifier. NodeDB 0.6.2 folds a
-/// quoted name to lower case when it reads it, so a name with a capital or
-/// a space cannot be reached at all, and a quoted collection name in a write
-/// skips the collection's checks.
-pub(in crate::services::nodedb) fn bare<'a>(
-    name: &'a str,
-    what: &str,
-) -> Result<&'a str, StudioError> {
-    let name = ident(name, what).map_err(|_| unwritable(name, what))?;
-    if name.starts_with(|c: char| c.is_ascii_digit())
-        || name.chars().any(|c| c.is_ascii_uppercase())
-    {
-        return Err(unwritable(name, what));
-    }
-    Ok(name)
-}
-
-fn unwritable(name: &str, what: &str) -> StudioError {
-    StudioError::Unsupported {
-        what: format!(
-            "the {what} `{name}`: Studio writes only lower-case names of letters, digits and underscores, because NodeDB 0.6.2 folds any other name to lower case and cannot find it"
-        ),
-    }
-}
 
 fn refused(reason: impl Into<String>) -> StudioError {
     StudioError::Refused {
@@ -106,8 +81,7 @@ pub(in crate::services::nodedb) struct TextCol(String);
 
 impl Schema {
     /// The schema `describe` declares for `collection`. Rows named `__*`
-    /// are settings, and a timeseries collection's `id` row is made up: a
-    /// query cannot read it.
+    /// are settings.
     pub(in crate::services::nodedb) fn from_describe(
         collection: &str,
         describe: &Table,
@@ -119,7 +93,6 @@ impl Schema {
         let columns = rows
             .into_iter()
             .filter(|(f, _)| !f.starts_with("__"))
-            .filter(|(f, _)| !(profile == Profile::Timeseries && f == "id"))
             .map(|(name, declared)| {
                 let (kind, type_label) = kind_of(&declared);
                 Column {
@@ -172,7 +145,7 @@ impl Schema {
         };
         self.columns
             .iter()
-            .filter(|c| c.kind == want && bare(&c.name, "column").is_ok())
+            .filter(|c| c.kind == want && ident(&c.name, "column").is_ok())
             .map(|c| c.name.clone())
             .collect()
     }
@@ -189,7 +162,7 @@ impl Schema {
                 c.type_label
             )));
         }
-        Ok(bare(&c.name, "column")?.to_string())
+        Ok(ident(&c.name, "column")?.to_string())
     }
 
     pub(in crate::services::nodedb) fn time(&self, name: &str) -> Result<TimeCol, StudioError> {
@@ -295,7 +268,7 @@ impl ChartQuery {
         if schema.profile != Profile::Timeseries {
             return Err(StudioError::Unsupported {
                 what: format!(
-                    "a chart of {}: NodeDB 0.6.2 buckets time correctly only in a timeseries collection",
+                    "a chart of {}: Studio charts only a timeseries collection",
                     schema.collection
                 ),
             });
@@ -329,7 +302,7 @@ impl ChartQuery {
             .map(|f| Ok((schema.text(&f.field)?, f.value.clone())))
             .collect::<Result<_, StudioError>>()?;
         Ok(Self {
-            collection: bare(&schema.collection, "collection")?.to_string(),
+            collection: ident(&schema.collection, "collection")?.to_string(),
             time: schema.time(&q.time_field)?,
             window: Window::new(q.span, q.bucket)?,
             measure,
@@ -369,19 +342,12 @@ impl ChartQuery {
         heads
     }
 
-    /// The answer, cell by column name. No column at all is a range with no
-    /// rows: that is how NodeDB 0.6.2 answers one.
+    /// The answer, cell by column name. NodeDB 0.7.0 answers a range with
+    /// no rows with its columns and no row.
     pub(in crate::services::nodedb) fn decode(
         &self,
         result: &QueryResult,
     ) -> Result<Vec<Bucketed>, StudioError> {
-        if result.columns.is_empty() {
-            return if result.rows.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Err(malformed("rows came back with no columns"))
-            };
-        }
         let heads = self.heads();
         let mut got = result.columns.clone();
         got.sort();
@@ -490,12 +456,12 @@ mod tests {
         }
     }
 
-    /// `DESCRIBE studio_probe_t_c1` on NodeDB 0.6.2, as `to_table` prints it.
+    /// `DESCRIBE` of the live tests' seed on NodeDB 0.7.0, as `to_table`
+    /// prints it, plus columns of other types.
     fn schema() -> Schema {
         Schema::from_describe(
             "c1",
             &table(&[
-                &["id", "TEXT", "false", "false"],
                 &["ts", "TIMESTAMP TIME_KEY", "true", "false"],
                 &["host", "VARCHAR", "true", "false"],
                 &["v", "FLOAT", "true", "false"],
@@ -547,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_skips_settings_and_the_made_up_id() {
+    fn the_schema_skips_settings() {
         let s = schema();
         let names: Vec<String> = s.fields().into_iter().map(|f| f.name).collect();
         assert_eq!(names, ["ts", "host", "v", "n", "d", "b", "Host Name"]);
@@ -731,16 +697,16 @@ mod tests {
     }
 
     #[test]
-    fn zero_columns_is_a_range_with_no_rows() {
-        assert_eq!(chart().decode(&result(&[], Vec::new())).expect("empty"), []);
-        assert!(
-            chart()
-                .decode(&result(&[], vec![vec![Value::Integer(1)]]))
-                .is_err()
+    fn an_empty_range_keeps_its_columns() {
+        let heads = ["avg(v)", "bucket", "count(*)", "host"];
+        assert_eq!(
+            chart().decode(&result(&heads, Vec::new())).expect("empty"),
+            []
         );
+        assert!(chart().decode(&result(&[], Vec::new())).is_err());
     }
 
-    /// Each way NodeDB 0.6.2 answers wrong without an error fails the read.
+    /// Each way NodeDB answered wrong without an error fails the read.
     #[test]
     fn a_silently_wrong_answer_is_an_error() {
         let row = |b: Value| {
@@ -772,7 +738,7 @@ mod tests {
                 &["avg(v)", "bucket", "count(*)", "host"],
                 vec![row(Value::Null)],
             ),
-            // `INTERVAL '1 hour'`: everything in 1970.
+            // `INTERVAL '1 hour'`: everything in 1970 (still so on 0.7.0).
             result(&["avg(v)", "bucket", "count(*)", "host"], vec![row(at(0))]),
             // A bucket that is not on the bucket grid.
             result(
@@ -801,19 +767,6 @@ mod tests {
         ];
         for (i, r) in cases.iter().enumerate() {
             assert!(chart().decode(r).is_err(), "case {i}: {:?}", r.columns);
-        }
-    }
-
-    #[test]
-    fn only_a_plain_lower_case_name_is_written() {
-        for ok in ["sales", "studio_probe_t_c1", "v2", "_x"] {
-            assert_eq!(bare(ok, "column").ok(), Some(ok));
-        }
-        for bad in ["Sales", "Host Name", "2x", "a-b", "", "a\"b"] {
-            assert!(
-                matches!(bare(bad, "column"), Err(StudioError::Unsupported { .. })),
-                "{bad}"
-            );
         }
     }
 }

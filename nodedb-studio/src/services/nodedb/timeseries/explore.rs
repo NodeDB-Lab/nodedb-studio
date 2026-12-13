@@ -1,5 +1,5 @@
 //! The catalog the Timeseries pages read and the chart read, over NodeDB
-//! 0.6.2.
+//! 0.7.0.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,8 @@ use crate::models::timeseries::{
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::timeseries::chart::{Bucketed, ChartQuery, Schema, bare};
+use crate::services::nodedb::sql::quoted;
+use crate::services::nodedb::timeseries::chart::{Bucketed, ChartQuery, Schema};
 
 /// The series key of rows whose group value is NULL.
 // ponytail: a text label, so a group whose value is this very text shares
@@ -22,7 +23,7 @@ use crate::services::nodedb::timeseries::chart::{Bucketed, ChartQuery, Schema, b
 pub(in crate::services::nodedb) const NULL_GROUP: &str = "(null)";
 
 /// `SHOW COLLECTIONS` names an array with this partition strategy. An array
-/// has no `DESCRIBE`.
+/// is never a timeseries.
 const ARRAY_STRATEGY: &str = "array";
 
 /// Why a collection of `schema` has no chart, if it has none.
@@ -96,13 +97,16 @@ pub(in crate::services::nodedb) fn series_of(
 }
 
 impl NodeDbConnectionService {
-    /// The columns of `collection`, from its `DESCRIBE`.
+    /// The columns of `collection`, from its `DESCRIBE`. Quoted, a name the
+    /// catalog listed reads as written.
     pub(in crate::services::nodedb) async fn ts_schema(
         &self,
         collection: &str,
     ) -> Result<Schema, StudioError> {
-        let c = bare(collection, "collection")?;
-        Schema::from_describe(c, &self.table(&format!("DESCRIBE {c}")).await?)
+        let describe = self
+            .table(&format!("DESCRIBE {}", quoted(collection, "collection")?))
+            .await?;
+        Schema::from_describe(collection, &describe)
     }
 
     /// The server's clock, epoch seconds.
@@ -134,14 +138,10 @@ impl NodeDbConnectionService {
         // engine and the columns. No row count either: `count(*)` would scan
         // every collection, and an empty range already reads as empty.
         for (name, is_array) in names {
-            let source = if is_array || bare(&name, "collection").is_err() {
+            let source = if is_array {
                 TimeSource {
                     collection: name,
-                    profile: if is_array {
-                        Profile::Array
-                    } else {
-                        Profile::Document
-                    },
+                    profile: Profile::Array,
                     time_fields: Vec::new(),
                     fields: Vec::new(),
                     money: Vec::new(),

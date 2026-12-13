@@ -1,4 +1,4 @@
-//! Dashboards are Studio's own data: NodeDB 0.6.2 has nothing to store
+//! Dashboards are Studio's own data: NodeDB 0.7.0 has nothing to store
 //! them in, and Studio writes nothing of its own into the user's database.
 
 use crate::services::error::StudioError;

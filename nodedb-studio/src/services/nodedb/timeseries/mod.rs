@@ -1,4 +1,4 @@
-//! Timeseries reads and writes over NodeDB 0.6.2.
+//! Timeseries reads and writes over NodeDB 0.7.0.
 
 mod base;
 pub mod chart;

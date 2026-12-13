@@ -1,4 +1,4 @@
-//! Live checks against a NodeDB 0.6.2 server: see `service::live`. Each test
+//! Live checks against a NodeDB 0.7.0 server: see `service::live`. Each test
 //! drops and re-creates its own `studio_probe_t_*` objects, so a second run
 //! starts from the same rows.
 
@@ -74,7 +74,7 @@ fn points(r: &crate::models::timeseries::ExploreResult) -> Vec<(i64, Option<f64>
 const C: &str = "studio_probe_t_chart";
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_catalog_reads_the_engine_and_the_time_key() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -84,7 +84,21 @@ async fn live_timeseries_catalog_reads_the_engine_and_the_time_key() {
         "CREATE COLLECTION studio_probe_t_doc (id TEXT PRIMARY KEY, at TIMESTAMP) WITH (engine='document_strict')",
     )
     .await;
+    // NodeDB 0.7.0 keeps a quoted name's case.
+    run(
+        &svc,
+        "CREATE COLLECTION IF NOT EXISTS \"Studio_Probe_T_Mixed\" (ts TIMESTAMP TIME_KEY, v FLOAT) WITH (engine='timeseries')",
+    )
+    .await;
     let catalog = svc.time_sources().await.expect("catalog");
+    let mixed = catalog.source("Studio_Probe_T_Mixed").expect("listed");
+    assert_eq!(mixed.profile, Profile::Timeseries, "read, not guessed");
+    // Studio writes only lowercase names into a statement, and says so.
+    assert!(matches!(
+        svc.explore(&query("Studio_Probe_T_Mixed", Measure::count_rows(), None))
+            .await,
+        Err(StudioError::Refused { .. })
+    ));
     let ts = catalog.source(C).expect("the seed is listed");
     assert_eq!(ts.profile, Profile::Timeseries);
     assert!(ts.eligible(), "{ts:?}");
@@ -113,7 +127,7 @@ async fn live_timeseries_catalog_reads_the_engine_and_the_time_key() {
 /// Every aggregate against the four seeded rows, worked by hand. A column
 /// the server silently dropped would fail the read, not show nothing.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_chart_reads_each_aggregate_by_name() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -160,7 +174,7 @@ async fn live_timeseries_chart_reads_each_aggregate_by_name() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_chart_groups_and_filters_by_bound_values() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -182,13 +196,17 @@ async fn live_timeseries_chart_groups_and_filters_by_bound_values() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_an_empty_range_is_empty_and_a_wide_one_is_refused() {
     let svc = live().await;
     seed(&svc, C).await;
     let mut q = query(C, Measure::count_rows(), None);
     q.span = TimeSpan::new(epoch(2030, 1, 1, 0, 0, 0), epoch(2030, 1, 2, 0, 0, 0));
-    let r = svc.explore(&q).await.expect("zero columns read as empty");
+    // The decoder takes no answer without its columns.
+    let r = svc
+        .explore(&q)
+        .await
+        .expect("an empty range keeps its columns");
     assert!(r.is_empty());
     assert_eq!(r.rows_matched, 0);
     q.bucket = Bucket::Minute1;
@@ -204,35 +222,35 @@ async fn live_timeseries_an_empty_range_is_empty_and_a_wide_one_is_refused() {
     ));
 }
 
-/// What NodeDB 0.6.2 answers to shapes near the safe one, read by the
-/// decoder of the safe one: each fails, none reads as data.
+/// Shapes near the safe one, read by the decoder of the safe one: NodeDB
+/// 0.7.0 refuses some and answers others wrong, and none reads as data.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_the_silently_wrong_shapes_fail_the_decoder() {
     let svc = live().await;
     seed(&svc, C).await;
     let schema = svc.ts_schema(C).await.expect("schema");
+    let client = svc.client(None).expect("a session");
     let chart = ChartQuery::new(&schema, &query(C, Measure::of(Aggregate::Avg, "v"), None))
         .expect("closed");
     let range = [
         Value::NaiveDateTime(NdbDateTime::from_micros(DAY * 1_000_000)),
         Value::NaiveDateTime(NdbDateTime::from_micros((DAY + 24 * H) * 1_000_000)),
     ];
-    let client = svc.client(None).expect("a session");
     let wrong = [
-        // `first` is not on the fast path: its column vanishes.
+        // 0.6.2 dropped its column. 0.7.0: "function first(...) does not exist".
         format!(
             "SELECT time_bucket('1h', ts) AS bucket, first(v, ts), count(*) FROM {C} WHERE ts >= $1 AND ts < $2 GROUP BY bucket"
         ),
-        // A bucket the server cannot parse: one NULL bucket.
+        // 0.6.2 gave one NULL bucket. 0.7.0: "invalid positive interval".
         format!(
             "SELECT time_bucket('PT1H', ts) AS bucket, avg(v), count(*) FROM {C} WHERE ts >= $1 AND ts < $2 GROUP BY bucket"
         ),
-        // An INTERVAL: every row in 1970.
+        // Still on 0.7.0: one bucket at 1970 that holds every row.
         format!(
             "SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, avg(v), count(*) FROM {C} WHERE ts >= $1 AND ts < $2 GROUP BY bucket"
         ),
-        // `stddev` sends it down the generic path: `group_0`, as text.
+        // A column Studio did not ask for.
         format!(
             "SELECT time_bucket('1h', ts) AS bucket, avg(v), count(*), stddev(v) FROM {C} WHERE ts >= $1 AND ts < $2 GROUP BY bucket"
         ),
