@@ -2,12 +2,12 @@
 
 use crate::data::mock::explorer::observed_at;
 use crate::data::mock::timeseries::backfill::RunStore;
-use crate::data::mock::timeseries::dashboards::DashStore;
 use crate::data::mock::timeseries::lifecycle::LifecycleStore;
+use crate::state::dashboards::Dashboards;
 
 #[derive(Debug, Clone)]
 pub struct TimeseriesStore {
-    pub dashboards: DashStore,
+    pub dashboards: Dashboards,
     pub lifecycle: LifecycleStore,
     pub runs: RunStore,
     ops: u32,
@@ -16,7 +16,7 @@ pub struct TimeseriesStore {
 impl TimeseriesStore {
     pub fn seeded() -> Self {
         Self {
-            dashboards: DashStore::seeded(observed_at()),
+            dashboards: crate::data::mock::timeseries::dashboards::seeded(observed_at),
             lifecycle: LifecycleStore::seeded(),
             runs: RunStore::seeded(),
             ops: 104,

@@ -316,7 +316,9 @@ pub fn TsChart(props: TsChartProps) -> Element {
                 if empty {
                     div { class: "ts-empty",
                         "No rows matched in this range. "
-                        "{r.rows_scanned} rows were read before the filters."
+                        if let Some(scanned) = r.rows_scanned {
+                            "{scanned} rows were read before the filters."
+                        }
                     }
                 }
                 div {

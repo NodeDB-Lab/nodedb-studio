@@ -22,6 +22,7 @@ use crate::services::nodedb::feeds::tail::Tail;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
+use crate::state::dashboards::Dashboards;
 use crate::state::workbench_records::WorkbenchRecords;
 
 /// The backend that talks to a NodeDB server.
@@ -49,6 +50,10 @@ pub struct NodeDbConnectionService {
     /// How long a write or a plan waits for its answer. Unset is
     /// `STATEMENT_LIMIT`. Tests shorten it.
     pub(super) answer_limit: Cell<Option<Duration>>,
+    /// Studio's own dashboards, by saved connection name, tenant, and
+    /// signed-in user, each filed under its database.
+    // ponytail: memory only, like `libraries`.
+    pub(super) dashboards: RefCell<HashMap<LibraryKey, Dashboards>>,
     /// Studio's open tails on change feeds, by `FeedSession::id`. Each
     /// keeps its own client, so it outlives a database pick or a connect.
     pub(super) tails: RefCell<HashMap<u64, Tail>>,
@@ -59,7 +64,7 @@ pub struct NodeDbConnectionService {
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
-type LibraryKey = (String, String, String);
+pub(super) type LibraryKey = (String, String, String);
 
 /// The last statement `run_query` executed, kept so a page change reads the
 /// buffered rows and never executes the statement a second time.
@@ -699,9 +704,10 @@ mod tests {
             svc.time_sources().await,
             Err(StudioError::NotConnected)
         ));
+        // No server has a source for backfill, connected or not.
         assert!(matches!(
             svc.backfill_runs(None).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Unsupported { .. })
         ));
         assert!(matches!(
             svc.spatial_setup().await,

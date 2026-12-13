@@ -5,9 +5,7 @@ use async_trait::async_trait;
 use nodedb_client::NodeDbError;
 use nodedb_types::Value;
 
-use crate::data::mock::{
-    self, BackfillError, DashError, ExploreError, LifecycleError, backfill_preview,
-};
+use crate::data::mock::{self, BackfillError, ExploreError, LifecycleError, backfill_preview};
 use crate::models::timeseries::backfill::{BackfillPreview, BackfillRun, BackfillSpec};
 use crate::models::timeseries::dashboard::{Dashboard, DashboardSummary};
 use crate::models::timeseries::lifecycle::{
@@ -18,30 +16,6 @@ use crate::services::error::StudioError;
 use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{MockBehavior, apply_one_result, apply_result, apply_write};
 use crate::services::timeseries_data::TimeseriesData;
-
-fn dash_error(e: DashError) -> StudioError {
-    match e {
-        DashError::Unknown(id) => StudioError::UnknownObject {
-            kind: "dashboard",
-            id,
-        },
-        DashError::Stale {
-            name,
-            expected,
-            stored,
-        } => StudioError::StaleRevision {
-            object: format!("dashboard {name}"),
-            expected,
-            stored,
-        },
-        DashError::NameTaken(name) => StudioError::Rejected {
-            reason: format!("A dashboard named `{name}` already exists. Choose another name."),
-        },
-        DashError::Invalid(reason) => StudioError::Rejected {
-            reason: reason.to_string(),
-        },
-    }
-}
 
 fn explore_error(e: ExploreError) -> StudioError {
     match e {
@@ -60,10 +34,12 @@ fn explore_error(e: ExploreError) -> StudioError {
 
 fn lifecycle_error(collection: &str, e: LifecycleError) -> StudioError {
     match e {
-        LifecycleError::Stale { expected, stored } => StudioError::StaleRevision {
-            object: format!("{collection} lifecycle"),
-            expected,
-            stored,
+        // The words of the server-backed refusal: its revision is Studio's
+        // own hash, so neither one names revision numbers.
+        LifecycleError::Stale { .. } => StudioError::Refused {
+            reason: format!(
+                "The lifecycle of {collection} changed since the review, or the connection moved to another database. Nothing was applied: read the review again."
+            ),
         },
         LifecycleError::Blocked(why) => StudioError::Rejected {
             reason: why.join(" "),
@@ -88,6 +64,15 @@ fn backfill_error(e: BackfillError) -> StudioError {
 }
 
 impl MockConnectionService {
+    /// The database the session is on. A mock with no session answers for
+    /// the fixtures' database.
+    fn ts_database(&self) -> String {
+        self.database
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| mock::DASH_DATABASE.to_string())
+    }
+
     /// Only `sales` has a lifecycle fixture.
     fn lifecycle_scope(&self, collection: &str) -> Result<(), StudioError> {
         if collection == "sales" {
@@ -139,7 +124,11 @@ impl TimeseriesData for MockConnectionService {
     }
 
     async fn dashboards(&self) -> Result<Vec<DashboardSummary>, StudioError> {
-        let list = self.timeseries.borrow().dashboards.list();
+        let list = self
+            .timeseries
+            .borrow()
+            .dashboards
+            .list(&self.ts_database());
         apply_result(self.behavior, Ok(list)).await
     }
 
@@ -148,8 +137,7 @@ impl TimeseriesData for MockConnectionService {
             .timeseries
             .borrow()
             .dashboards
-            .get(id)
-            .map_err(dash_error);
+            .get(&self.ts_database(), id);
         apply_one_result(self.behavior, read).await
     }
 
@@ -158,8 +146,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .save(doc)
-                .map_err(dash_error)
+                .save(&self.ts_database(), doc)
         })
         .await
     }
@@ -173,8 +160,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .save_as(name, doc)
-                .map_err(dash_error)
+                .save_as(&self.ts_database(), name, doc)
         })
         .await
     }
@@ -189,8 +175,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .rename(id, revision, name)
-                .map_err(dash_error)
+                .rename(&self.ts_database(), id, revision, name)
         })
         .await
     }
@@ -200,8 +185,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .duplicate(id)
-                .map_err(dash_error)
+                .duplicate(&self.ts_database(), id)
         })
         .await
     }
@@ -211,8 +195,7 @@ impl TimeseriesData for MockConnectionService {
             self.timeseries
                 .borrow_mut()
                 .dashboards
-                .delete(id)
-                .map_err(dash_error)
+                .delete(&self.ts_database(), id)
         })
         .await
     }
@@ -287,7 +270,7 @@ impl TimeseriesData for MockConnectionService {
                 .queue_refresh(rollup, operation.clone(), mock::observed_at())
                 .map_err(|e| lifecycle_error(collection, e))?;
             Ok(Receipt {
-                operation,
+                operation: Some(operation),
                 applied: 1,
                 revision: t.lifecycle.lifecycle.revision,
             })

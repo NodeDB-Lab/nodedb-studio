@@ -155,7 +155,11 @@ pub async fn duplicate(mut ui: Signal<DashUi>, backend: Rc<dyn Backend>, id: Str
             w.notice = Some(Notice::ok(format!("Created {}.", copy.name)));
             w.library_epoch += 1;
         }
-        Err(e) => w.notice = Some(Notice::err(e.to_string())),
+        Err(e) => {
+            // The library as it is now, not as the failed write left it.
+            w.library_epoch += 1;
+            w.notice = Some(Notice::err(e.to_string()));
+        }
     }
 }
 
@@ -179,7 +183,11 @@ pub async fn delete(mut ui: Signal<DashUi>, backend: Rc<dyn Backend>, id: String
             w.notice = Some(Notice::ok(format!("Deleted {name}. Its panels are gone.")));
             w.library_epoch += 1;
         }
-        Err(e) => w.notice = Some(Notice::err(e.to_string())),
+        Err(e) => {
+            // The library as it is now, not as the failed write left it.
+            w.library_epoch += 1;
+            w.notice = Some(Notice::err(e.to_string()));
+        }
     }
 }
 

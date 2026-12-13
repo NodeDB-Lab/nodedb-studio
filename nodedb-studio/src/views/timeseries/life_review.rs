@@ -40,7 +40,7 @@ pub(super) fn ReviewSheet(
             footer: rsx! {
                 SheetFooter {
                     error: footer_error,
-                    hint: if nothing { Some("No change is pending.".to_string()) } else { Some("Applying records an operation you can audit.".to_string()) },
+                    hint: if nothing { Some("No change is pending.".to_string()) } else { Some("Each change is sent alone and read back before the next.".to_string()) },
                     button { class: "btn", onclick: move |_| life.write().sheet = None, "Close" }
                     button {
                         class: "btn",
@@ -76,13 +76,13 @@ pub(super) fn ReviewSheet(
                     div { class: "empty-state",
                         Ico { icon: Icon::FileCode, size: 24 }
                         h2 { "No pending changes" }
-                        p { "Edit the retention policy, add a rollup, or edit the late-data policy. Each is queued here, read in full, and applied only from this review." }
+                        p { "Create or drop the retention policy, add or drop a rollup. Each is queued here, read in full, and applied only from this review." }
                     }
                 }
                 if let Some(r) = review {
-                    p { class: "ts-muted", "Read at lifecycle revision {r.revision}. A newer revision invalidates this review." }
-                    for (i , item) in r.items.iter().enumerate() {
-                        div { key: "{i}", class: "ts-review-item",
+                    p { class: "ts-muted", "If the lifecycle changes before you apply, nothing is applied and the review is read again." }
+                    for item in r.items.iter() {
+                        div { key: "{item.title}", class: "ts-review-item",
                             h3 { "{item.title}" }
                             SqlBlock { sql: item.sql.clone(), class: "ts-sql" }
                             ul { class: "ts-impact",

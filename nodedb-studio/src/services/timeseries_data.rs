@@ -216,7 +216,7 @@ mod tests {
         assert!(copy.is_ok());
         assert!(matches!(
             svc.save_dashboard_as("copy", &doc).await,
-            Err(StudioError::Rejected { .. })
+            Err(StudioError::Refused { .. })
         ));
         let dup = svc.duplicate_dashboard("dash-2").await.expect("dup");
         assert_eq!(dup.name, "Order volume copy");
@@ -233,6 +233,38 @@ mod tests {
         ));
     }
 
+    /// A list read before a database switch names the old database's
+    /// documents. The mock refuses to act on one, as the real backend does.
+    #[tokio::test]
+    async fn a_dashboard_of_the_previous_database_is_refused() {
+        use crate::services::connection_service::ConnectionService;
+        use crate::state::connections_registry::Credentials;
+        let svc = MockConnectionService::ready();
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        svc.connect("Local development", &creds)
+            .await
+            .expect("connects");
+        assert_eq!(svc.dashboards().await.expect("list").len(), 3);
+        svc.select_database("events_log").await.expect("switches");
+        assert!(svc.dashboards().await.expect("list").is_empty());
+        for e in [
+            svc.dashboard("dash-1").await.map(|_| ()),
+            svc.delete_dashboard("dash-1").await,
+        ] {
+            assert!(
+                matches!(&e, Err(StudioError::Refused { reason }) if reason.contains("from database analytics")),
+                "{e:?}"
+            );
+        }
+        svc.select_database("analytics")
+            .await
+            .expect("switches back");
+        assert_eq!(svc.dashboards().await.expect("list").len(), 3);
+    }
+
     #[tokio::test]
     async fn lifecycle_reviews_then_applies_a_retention_change() {
         let svc = MockConnectionService::ready();
@@ -241,27 +273,34 @@ mod tests {
             svc.lifecycle("users").await,
             Err(StudioError::NotFound(_))
         ));
-        let mut d = RetentionDraft::from(&l);
-        d.raw_keep = Retention::Days(180);
-        let changes = [LifecycleChange::Retention(d)];
-        let review = svc
-            .review_lifecycle("sales", &changes)
-            .await
-            .expect("review");
-        assert!(review.blocked.is_empty());
+        let policy = l.policy.clone().expect("a policy");
+        let drop = [LifecycleChange::DropRetention(policy)];
+        let review = svc.review_lifecycle("sales", &drop).await.expect("review");
+        assert!(review.blocked.is_empty(), "{:?}", review.blocked);
         let receipt = svc
-            .apply_lifecycle("sales", &changes, review.revision)
+            .apply_lifecycle("sales", &drop, review.revision)
             .await
             .expect("applied");
-        assert!(receipt.operation.starts_with("op-"));
+        assert!(receipt.operation.is_some_and(|o| o.starts_with("op-")));
+        let l = svc.lifecycle("sales").await.expect("lifecycle");
+        assert_eq!(l.raw_keep, Retention::Forever);
+        let mut d = RetentionDraft::new(&l);
+        d.raw_keep = Retention::Days(180);
+        let create = [LifecycleChange::CreateRetention(d)];
+        let review = svc
+            .review_lifecycle("sales", &create)
+            .await
+            .expect("review");
+        svc.apply_lifecycle("sales", &create, review.revision)
+            .await
+            .expect("applied");
         assert_eq!(
             svc.lifecycle("sales").await.expect("lifecycle").raw_keep,
             Retention::Days(180)
         );
         assert!(matches!(
-            svc.apply_lifecycle("sales", &changes, review.revision)
-                .await,
-            Err(StudioError::StaleRevision { .. })
+            svc.apply_lifecycle("sales", &create, review.revision).await,
+            Err(StudioError::Refused { .. })
         ));
     }
 
@@ -276,7 +315,7 @@ mod tests {
             .rollup_runs("sales", "sales_hourly")
             .await
             .expect("runs");
-        assert_eq!(runs[0].operation, r.operation);
+        assert_eq!(Some(runs[0].operation.clone()), r.operation);
     }
 
     #[tokio::test]

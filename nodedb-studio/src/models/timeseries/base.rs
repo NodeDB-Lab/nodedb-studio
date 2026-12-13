@@ -33,6 +33,18 @@ impl Aggregate {
             Aggregate::Max => "MAX",
         }
     }
+
+    /// The function name a statement writes, and the server's result
+    /// header starts with.
+    pub fn sql(self) -> &'static str {
+        match self {
+            Aggregate::Count => "count",
+            Aggregate::Sum => "sum",
+            Aggregate::Avg => "avg",
+            Aggregate::Min => "min",
+            Aggregate::Max => "max",
+        }
+    }
 }
 
 /// A fixed-duration bucket, aligned to the UTC epoch.
@@ -294,13 +306,14 @@ pub struct ExploreQuery {
     pub span: TimeSpan,
 }
 
-/// A name SQL accepts without quoting.
+/// A name Studio writes into a statement: the rule `sql::ident` applies,
+/// lowercase letters, digits and underscores, and no leading digit.
 pub fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// A string literal, with its quotes doubled.
@@ -308,38 +321,75 @@ pub fn sql_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// The text of a chart read, with the range as `$1` and `$2` and each
+/// filter value as `$3` on. One text for the preview and the server. The
+/// caller passes names it checked: they are written as given.
+///
+/// No alias is written: NodeDB names the column `avg(v)`. The row count
+/// `count(*)` rides along to tell a bucket of NULLs from no bucket.
+pub fn chart_sql(
+    collection: &str,
+    time: &str,
+    bucket: Bucket,
+    measure: &str,
+    group: Option<&str>,
+    filters: &[&str],
+) -> String {
+    let mut select = vec![format!(
+        "time_bucket('{}', {time}) AS bucket",
+        bucket.label()
+    )];
+    select.extend(group.map(str::to_string));
+    select.push(measure.to_string());
+    if measure != COUNT_ROWS {
+        select.push(COUNT_ROWS.to_string());
+    }
+    let mut filter = vec![format!("{time} >= $1"), format!("{time} < $2")];
+    for (i, f) in filters.iter().enumerate() {
+        filter.push(format!("{f} = ${}", i + 3));
+    }
+    let keys = match group {
+        Some(g) => format!("bucket, {g}"),
+        None => "bucket".to_string(),
+    };
+    format!(
+        "SELECT {}\nFROM {collection}\nWHERE {}\nGROUP BY {keys}\nORDER BY {keys}",
+        select.join(", "),
+        filter.join("\n  AND ")
+    )
+}
+
+/// The row count's column, as written and as the server names it.
+pub const COUNT_ROWS: &str = "count(*)";
+
 impl ExploreQuery {
-    /// The SQL this query runs. Values are typed literals, never spliced
-    /// fragments: a filter value cannot add a clause.
+    /// The text `measure` writes: `sum(revenue)` or `count(*)`.
+    pub fn measure_sql(&self) -> String {
+        match &self.measure.field {
+            Some(f) => format!("{}({f})", self.measure.aggregate.sql()),
+            None => COUNT_ROWS.to_string(),
+        }
+    }
+
+    /// The statement this query runs, then the values it binds as a
+    /// comment.
     pub fn sql(&self) -> String {
-        let mut select = format!(
-            "SELECT time_bucket('{}', {}) AS bucket,\n       ",
-            self.bucket.label(),
-            self.time_field
+        let filters: Vec<&str> = self.filters.iter().map(|f| f.field.as_str()).collect();
+        let mut sql = chart_sql(
+            &self.collection,
+            &self.time_field,
+            self.bucket,
+            &self.measure_sql(),
+            self.group_by.as_deref(),
+            &filters,
         );
-        if let Some(g) = &self.group_by {
-            select.push_str(g);
-            select.push_str(", ");
-        }
-        select.push_str(&format!(
-            "{} AS {}\nFROM {}\n",
-            self.measure.label(),
-            self.measure.alias(),
-            self.collection
-        ));
-        let mut sql = select;
         sql.push_str(&format!(
-            "WHERE {t} >= TIMESTAMP '{a}'\n  AND {t} < TIMESTAMP '{b}'",
-            t = self.time_field,
-            a = date_second(self.span.start, 0),
-            b = date_second(self.span.end, 0)
+            "\n-- $1 = {} UTC, $2 = {} UTC",
+            date_second(self.span.start, 0),
+            date_second(self.span.end, 0)
         ));
-        for f in &self.filters {
-            sql.push_str(&format!("\n  AND {} = {}", f.field, sql_literal(&f.value)));
-        }
-        match &self.group_by {
-            Some(g) => sql.push_str(&format!("\nGROUP BY bucket, {g}\nORDER BY bucket, {g};")),
-            None => sql.push_str("\nGROUP BY bucket\nORDER BY bucket;"),
+        for (i, f) in self.filters.iter().enumerate() {
+            sql.push_str(&format!(", ${} = {}", i + 3, sql_literal(&f.value)));
         }
         sql
     }
@@ -399,29 +449,40 @@ mod tests {
     }
 
     #[test]
-    fn sql_states_the_half_open_range_and_typed_filters() {
-        let sql = query().sql();
-        assert!(
-            sql.contains("time_bucket('1d', sold_at) AS bucket"),
-            "{sql}"
+    fn sql_binds_the_half_open_range_and_the_filters() {
+        assert_eq!(
+            query().sql(),
+            "SELECT time_bucket('1d', sold_at) AS bucket, store_id, sum(revenue), count(*)\n\
+             FROM sales\n\
+             WHERE sold_at >= $1\n  AND sold_at < $2\n  AND currency = $3\n\
+             GROUP BY bucket, store_id\n\
+             ORDER BY bucket, store_id\n\
+             -- $1 = 2026-06-07 00:00:00 UTC, $2 = 2026-06-14 00:00:00 UTC, $3 = 'USD'"
         );
-        assert!(
-            sql.contains("sold_at >= TIMESTAMP '2026-06-07 00:00:00'"),
-            "{sql}"
-        );
-        assert!(
-            sql.contains("sold_at < TIMESTAMP '2026-06-14 00:00:00'"),
-            "{sql}"
-        );
-        assert!(sql.contains("AND currency = 'USD'"), "{sql}");
-        assert!(sql.contains("GROUP BY bucket, store_id"), "{sql}");
     }
 
     #[test]
-    fn a_filter_value_cannot_add_a_clause() {
+    fn a_row_count_is_written_once_and_no_alias_is_written() {
+        let mut q = query();
+        q.measure = Measure::count_rows();
+        q.group_by = None;
+        q.filters.clear();
+        let sql = q.sql();
+        assert!(
+            sql.starts_with("SELECT time_bucket('1d', sold_at) AS bucket, count(*)\nFROM sales"),
+            "{sql}"
+        );
+        assert_eq!(sql.matches("count(*)").count(), 1, "{sql}");
+        assert!(!sql.contains(" AS rows"), "{sql}");
+    }
+
+    #[test]
+    fn a_filter_value_is_shown_as_a_bound_value_never_in_the_statement() {
         let mut q = query();
         q.filters[0].value = "USD' OR '1'='1".into();
-        assert!(q.sql().contains("currency = 'USD'' OR ''1''=''1'"));
+        let sql = q.sql();
+        assert!(sql.contains("currency = $3"), "{sql}");
+        assert!(sql.ends_with("$3 = 'USD'' OR ''1''=''1'"), "{sql}");
     }
 
     #[test]

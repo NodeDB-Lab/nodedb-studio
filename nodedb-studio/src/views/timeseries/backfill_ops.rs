@@ -19,13 +19,13 @@ pub fn bucket_word(b: Bucket) -> &'static str {
 /// The keys a bucket of `target` can be identified by: the bucket alone, then
 /// the bucket with each growing prefix of its dimensions.
 pub fn target_key_options(l: &Lifecycle, target: &str) -> Vec<String> {
-    let Some(r) = l.rollup(target) else {
+    let Some((r, bucket)) = l.rollup(target).and_then(|r| Some((r, r.fixed_bucket()?))) else {
         return Vec::new();
     };
-    let word = bucket_word(r.bucket);
+    let word = bucket_word(bucket);
     let mut out = vec![word.to_string()];
     let mut key = word.to_string();
-    for dim in &r.group_by {
+    for dim in r.group_by.iter().flatten() {
         key = format!("{key} + {dim}");
         out.push(key.clone());
     }
@@ -35,10 +35,15 @@ pub fn target_key_options(l: &Lifecycle, target: &str) -> Vec<String> {
 /// Point the job at another rollup: its bucket, outputs, and the widest key
 /// it has. What was typed for the old target no longer applies.
 pub fn set_target(ui: &mut BackfillUi, l: &Lifecycle, target: &str) {
-    let Some(r) = l.rollup(target) else { return };
+    let Some((r, bucket, outputs)) = l
+        .rollup(target)
+        .and_then(|r| Some((r, r.fixed_bucket()?, r.outputs.clone()?)))
+    else {
+        return;
+    };
     ui.spec.target = r.name.clone();
-    ui.spec.bucket = r.bucket;
-    ui.spec.aggregates = r.outputs.clone();
+    ui.spec.bucket = bucket;
+    ui.spec.aggregates = outputs;
     ui.spec.target_key = target_key_options(l, target)
         .last()
         .cloned()
