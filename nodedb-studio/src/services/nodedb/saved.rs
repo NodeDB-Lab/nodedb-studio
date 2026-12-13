@@ -207,24 +207,23 @@ fn keychain_refused(prefix: &str, e: &keyring::Error, way_out: &str) -> StudioEr
 struct Plan {
     /// The account and the secret to store.
     set: Option<(String, Secret)>,
-    /// An account to empty before the file is written. Fatal on error: the
-    /// user unchecked the box and expects the secret gone.
-    release_now: Option<String>,
-    /// An account to empty after the file is written, because the entry now
-    /// points elsewhere. Logged on error.
-    release_after: Option<String>,
+    /// An account the entry filed before and no longer uses: its box is
+    /// unchecked, or it points elsewhere. Another checked entry with the
+    /// same key keeps it.
+    release: Option<String>,
 }
 
 /// The keychain work a save of `new` needs. `old` is the entry it
-/// replaces, `others` the other entries of the saved list.
+/// replaces, `others` the other entries of the saved list. `secret` is what
+/// to store: the typed one, else the one this run remembers.
 fn plan(
     old: Option<&SavedConnection>,
     new: &SavedConnection,
     others: &[SavedConnection],
-    typed: Option<&str>,
+    secret: Option<&str>,
 ) -> Plan {
     let new_key = entry_key(new);
-    let set = match (&new_key, typed) {
+    let set = match (&new_key, secret) {
         (Some(k), Some(s)) if new.keychain => Some((k.clone(), Secret::new(s))),
         _ => None,
     };
@@ -233,56 +232,50 @@ fn plan(
             .iter()
             .any(|o| o.keychain && entry_key(o).as_deref() == Some(k))
     };
-    // The entry owns the item its old self filed. Another checked entry
-    // with the same key keeps it.
+    // The entry owns the item its old self filed.
     let release = old
         .filter(|o| o.keychain)
         .and_then(entry_key)
         .filter(|k| !new.keychain || Some(k) != new_key.as_ref())
         .filter(|k| !in_use(k));
-    if new.keychain {
-        Plan {
-            set,
-            release_after: release,
-            ..Plan::default()
-        }
-    } else {
-        Plan {
-            set,
-            release_now: release,
-            ..Plan::default()
-        }
-    }
+    Plan { set, release }
 }
 
-/// Keychain first, then the file. Runs off the UI thread.
-fn commit(vault: &Vault, dir: &Path, plan: &Plan, file: &File) -> Result<(), StudioError> {
+/// Store the new secret, write the file, then release the old secret. Runs
+/// off the UI thread. `Ok(Some(text))`: the save stands, and the keychain
+/// still holds the old secret.
+fn commit(
+    vault: &Vault,
+    dir: &Path,
+    plan: &Plan,
+    file: &File,
+) -> Result<Option<String>, StudioError> {
     let off = "Uncheck \"Save in keychain\" to save without it.";
     if let Some((key, secret)) = &plan.set {
         vault
             .set(key, secret.expose())
             .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
     }
-    if let Some(key) = &plan.release_now {
-        vault.delete(key).map_err(|e| {
-            keychain_refused(
-                "The connection was not saved. ",
-                &e,
-                "Try again once the keychain answers.",
-            )
-        })?;
-    }
     CONNECTIONS
         .write_in(dir, file)
         .map_err(|e| StudioError::Refused {
-            reason: format!("Studio could not save the connection: {e}. Nothing was saved."),
+            reason: format!(
+                "The connection was not saved: {e}.{}",
+                if plan.set.is_some() {
+                    " The keychain already holds the new password."
+                } else {
+                    ""
+                }
+            ),
         })?;
-    if let Some(key) = &plan.release_after
-        && let Err(e) = vault.delete(key)
-    {
-        tracing::warn!("nodedb-studio: the keychain kept an old secret: {e}");
-    }
-    Ok(())
+    Ok(plan.release.as_ref().and_then(|key| {
+        vault.delete(key).err().map(|e| {
+            format!(
+                "The connection was saved, but the keychain still holds the old password: {e}. \
+                 Remove the `nodedb-studio` item for it in your keychain app."
+            )
+        })
+    }))
 }
 
 /// Apply a save to `list`: add the entry, or edit the one `replacing` names.
@@ -434,18 +427,24 @@ impl NodeDbConnectionService {
             .as_deref()
             .and_then(|n| next.iter().find(|c| c.name == n).cloned());
         let entry = apply(&mut next, &draft, replacing.as_deref(), now)?;
-
+        let mut warning = None;
+        // Nothing typed and the box checked: file what this run remembers.
+        let key = entry_key(&entry);
+        let remembered = key
+            .as_ref()
+            .and_then(|k| self.secrets.borrow().get(k).cloned());
+        let secret = typed.map(str::to_string).or(remembered);
         if let Some(persist) = &self.persist {
             let others: Vec<_> = next
                 .iter()
                 .filter(|c| c.name != entry.name)
                 .cloned()
                 .collect();
-            let plan = plan(old.as_ref(), &entry, &others, typed);
+            let plan = plan(old.as_ref(), &entry, &others, secret.as_deref());
             let (vault, dir) = (persist.vault.clone(), persist.dir()?.to_owned());
             let file = File { connections: next };
             // The list changes only once everything is stored.
-            blocking(move || commit(&vault, &dir, &plan, &file)).await??;
+            warning = blocking(move || commit(&vault, &dir, &plan, &file)).await??;
         }
         // Nothing else adds, renames or removes an entry while the slot is
         // held, so this applies the same change again.
@@ -457,18 +456,19 @@ impl NodeDbConnectionService {
             replacing.as_deref(),
             now,
         )?;
-        if let Some(secret) = typed
-            && let Some(key) = entry_key(&entry)
-        {
+        if let (Some(secret), Some(key)) = (secret, key) {
             let mut secrets = self.secrets.borrow_mut();
             if self.persist.is_some() && entry.keychain {
                 // The keychain holds it. A run-only copy would outlive an edit there.
                 secrets.remove(&key);
-            } else {
-                secrets.insert(key, secret.to_string());
+            } else if typed.is_some() {
+                secrets.insert(key, secret);
             }
         }
-        Ok(entry)
+        match warning {
+            Some(reason) => Err(StudioError::Refused { reason }),
+            None => Ok(entry),
+        }
     }
 
     /// The secret to connect with: typed, else this run's memory, else the
@@ -928,27 +928,35 @@ mod tests {
         assert!(!format!("{p:?}").contains("hunter2"));
     }
 
+    /// The save stands and the user learns the old password is still there.
     #[tokio::test]
-    async fn a_refused_release_saves_nothing() {
+    async fn a_refused_release_says_so_and_the_save_stands() {
         let (svc, fake, dir) = service("refuse-release");
         svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
             .await
             .expect("saves");
         fake.refuse.store(true, Ordering::SeqCst);
-        svc.save(
-            draft("a", "db.example", "alice", false),
-            Credentials::default(),
-            Some("a".into()),
-        )
-        .await
-        .expect_err("the secret cannot be removed");
-        assert!(svc.list_connections().await.expect("lists")[0].keychain);
+        let err = svc
+            .save(
+                draft("a", "db.example", "alice", false),
+                Credentials::default(),
+                Some("a".into()),
+            )
+            .await
+            .expect_err("the old secret cannot be removed");
+        assert!(
+            err.to_string().starts_with(
+                "The connection was saved, but the keychain still holds the old password: "
+            ),
+            "{err}"
+        );
+        assert!(!svc.list_connections().await.expect("lists")[0].keychain);
         let text = std::fs::read_to_string(dir.join("connections.json")).expect("the file");
-        assert!(text.contains("\"keychain\": true"));
+        assert!(text.contains("\"keychain\": false"));
     }
 
     #[tokio::test]
-    async fn a_failed_file_write_leaves_the_list_as_it_was() {
+    async fn a_failed_file_write_says_the_keychain_holds_the_new_password() {
         let (svc, fake, dir) = service("no-write");
         svc.list_connections().await.expect("lists");
         // The folder is a file now, so nothing can be written under it.
@@ -958,9 +966,68 @@ mod tests {
             .save(draft("a", "db.example", "alice", true), typed("pw"), None)
             .await
             .expect_err("no write");
-        assert!(err.to_string().contains("Nothing was saved"));
+        let text = err.to_string();
+        assert!(text.starts_with("The connection was not saved: "), "{text}");
+        assert!(text.contains("The keychain already holds the new password."));
         assert!(svc.saved.borrow().is_empty());
-        let _ = fake;
+        assert_eq!(items(&fake).len(), 1);
+        // Without a secret to store the text does not claim one.
+        let err = svc
+            .save(
+                draft("b", "db.example", "alice", false),
+                Credentials::default(),
+                None,
+            )
+            .await
+            .expect_err("no write");
+        assert!(!err.to_string().contains("already holds"));
+    }
+
+    /// A computer with no keychain: connect says edit, the save with the box
+    /// checked says uncheck it, and that save then works and connects.
+    #[tokio::test]
+    async fn no_keychain_is_not_a_dead_end() {
+        let (svc, fake, _dir) = service("dead-end");
+        fake.missing.store(true, Ordering::SeqCst);
+        let err = svc
+            .save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect_err("no keychain");
+        assert!(err.to_string().contains("uncheck Save in keychain"));
+        let a = svc
+            .save(draft("a", "db.example", "alice", false), typed("pw"), None)
+            .await
+            .expect("saves without the keychain");
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        assert_eq!(
+            svc.secret_for(&a, &creds).await.expect("reads").as_deref(),
+            Some("pw")
+        );
+    }
+
+    /// Checking the box on an edit with nothing typed files the secret this
+    /// run remembers.
+    #[tokio::test]
+    async fn checking_the_box_files_the_remembered_secret() {
+        let (svc, fake, _dir) = service("check-later");
+        svc.save(draft("a", "db.example", "alice", false), typed("pw"), None)
+            .await
+            .expect("saves");
+        assert!(items(&fake).is_empty());
+        svc.save(
+            draft("a", "db.example", "alice", true),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect("saves");
+        assert_eq!(items(&fake), [key("db.example", "alice")]);
+        assert!(svc.secrets.borrow().is_empty());
+        let held = fake.items.lock().expect("lock").values().next().cloned();
+        assert_eq!(held.as_deref(), Some("pw"));
     }
 
     #[tokio::test]
@@ -1090,13 +1157,10 @@ mod tests {
         );
         assert_eq!(plan(Some(&old), &new, &[], None), Plan::default());
         let off = list(false, "db.example");
-        assert_eq!(
-            plan(Some(&old), &off, &[], None).release_now,
-            Some(k.clone())
-        );
+        assert_eq!(plan(Some(&old), &off, &[], None).release, Some(k.clone()));
         assert_eq!(plan(None, &off, &[], Some("s")), Plan::default());
         let moved = list(true, "other.example");
-        assert_eq!(plan(Some(&old), &moved, &[], None).release_after, Some(k));
+        assert_eq!(plan(Some(&old), &moved, &[], None).release, Some(k));
     }
 
     /// The real keychain, under a throwaway service name. Run it once, by hand.
