@@ -652,7 +652,8 @@ mod tests {
                 .expect("disables");
             let first = runs.first().expect("a finished run within 80 s");
             assert_eq!(first.state, want, "{first:?}");
-            assert!(first.duration_ms.is_some());
+            // NodeDB records no duration for a failed run.
+            assert_eq!(first.duration_ms.is_some(), want == RunState::Success);
             assert!(first.id.starts_with(&format!("default/{name}@")));
             if want == RunState::Failed {
                 assert!(first.message.contains("not found"), "{}", first.message);

@@ -164,10 +164,12 @@ impl ListClock {
 pub struct JobRun {
     pub id: String,
     pub job: String,
-    /// `2026-06-13 02:00:00`, UTC.
+    /// `2026-06-13 02:00:00`, UTC. NodeDB 0.7.0 records a failed run at
+    /// the time it fails.
     pub started: String,
     pub state: RunState,
-    /// `None` while the run has not ended.
+    /// `None` while the run has not ended, and for a failed NodeDB run: the
+    /// server records none.
     pub duration_ms: Option<u64>,
     pub message: String,
 }

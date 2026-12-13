@@ -120,7 +120,9 @@ fn started(text: &str) -> Result<String, StudioError> {
 
 /// The runs `SHOW SCHEDULE HISTORY` lists, newest first. A run has no id on
 /// the server: its id is the job and start second, with `#2`, `#3` for
-/// runs that started in the same second (catch-up runs do).
+/// runs that started in the same second (catch-up runs do). NodeDB records
+/// a failed run at the time it fails, with a duration of 0: its time is
+/// when it failed, and its duration is `None`.
 pub(super) fn runs(table: &Table, job: &str) -> Result<Vec<JobRun>, StudioError> {
     let cols = ["started_at", "duration_ms", "success", "error"];
     let mut rows = decode_rows(table, &cols, |r| {
@@ -154,7 +156,7 @@ pub(super) fn runs(table: &Table, job: &str) -> Result<Vec<JobRun>, StudioError>
             } else {
                 RunState::Failed
             },
-            duration_ms: Some(duration),
+            duration_ms: success.then_some(duration),
             message: error,
         });
     }
@@ -361,7 +363,7 @@ mod tests {
                     "j@2026-11-21 16:46:00",
                     "2026-11-21 16:46:00",
                     RunState::Failed,
-                    Some(0)
+                    None
                 ),
                 (
                     "j@2026-11-21 16:45:00#2",

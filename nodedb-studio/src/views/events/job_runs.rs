@@ -130,7 +130,8 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
                 table { class: "dt",
                     thead {
                         tr {
-                            th { "Started (UTC)" }
+                            // NodeDB 0.7.0 records a failed run when it fails.
+                            th { if caps.run_control { "Started (UTC)" } else { "Started, or failed (UTC)" } }
                             th { "State" }
                             th { "Duration" }
                             th { "Message" }
