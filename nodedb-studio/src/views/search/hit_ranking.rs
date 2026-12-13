@@ -6,6 +6,11 @@ use dioxus::prelude::*;
 
 use crate::models::search::{Hit, Leg, SearchMode, SearchResult};
 
+/// A candidate count. `None`: the server does not report it.
+fn candidates(n: Option<u32>) -> String {
+    n.map_or_else(|| "Not reported".to_string(), |n| n.to_string())
+}
+
 fn contribution(l: Leg) -> String {
     l.contribution
         .map_or("—".to_string(), |c| format!("{c:.6}"))
@@ -13,6 +18,10 @@ fn contribution(l: Leg) -> String {
 
 #[component]
 pub fn RankingBody(result: SearchResult, hit: Hit) -> Element {
+    let (keyword, vector) = (
+        candidates(result.keyword_candidates),
+        candidates(result.vector_candidates),
+    );
     let req = &result.request;
     let metric = result.metric.map_or("", |m| m.label());
     let filters = if req.filters.is_empty() {
@@ -71,7 +80,7 @@ pub fn RankingBody(result: SearchResult, hit: Hit) -> Element {
                     dd { "{filters}" }
                     dt { "Candidates" }
                     dd {
-                        "{result.keyword_candidates.unwrap_or(0)} keyword · {result.vector_candidates.unwrap_or(0)} vector"
+                        "{keyword} keyword · {vector} vector"
                     }
                 }
                 p { class: "srch-note-text", "Score is rank-based. It is not a probability, and raw BM25 and distance never enter it." }
@@ -91,7 +100,7 @@ pub fn RankingBody(result: SearchResult, hit: Hit) -> Element {
                 dt { "Filters" }
                 dd { "{filters}" }
                 dt { "Candidates" }
-                dd { "{result.keyword_candidates.unwrap_or(0)}" }
+                dd { "{keyword}" }
             }
             p { class: "srch-note-text", "Larger is better. BM25 is not a probability, and scores only compare within this run." }
         },
