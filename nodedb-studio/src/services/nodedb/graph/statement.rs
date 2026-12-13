@@ -8,7 +8,7 @@
 
 use nodedb_types::Value;
 
-use crate::models::graph::cypher::{Literal, Pattern, Way};
+use crate::models::graph::cypher::{Cmp, Literal, Pattern, Way};
 use crate::services::error::StudioError;
 use crate::services::nodedb::sql::{ident, word};
 
@@ -89,7 +89,7 @@ pub(super) fn match_statement(
                 "{}.{} = {}",
                 name(i),
                 word(field, "field")?,
-                operand(value, &mut params)?
+                operand(Cmp::Eq, value, &mut params)?
             ));
         }
     }
@@ -102,7 +102,7 @@ pub(super) fn match_statement(
             name(i),
             word(&c.field, "field")?,
             c.op.symbol(),
-            operand(&c.value, &mut params)?
+            operand(c.op, &c.value, &mut params)?
         ));
     }
 
@@ -141,7 +141,10 @@ pub(super) fn match_statement(
 /// `value` as the right side of a comparison. Text and numbers are bound.
 /// Studio writes `true` and `false` itself: 0.7.0 splices a bound boolean in
 /// as `TRUE`, which `MATCH` reads as text and never matches (checked live).
-fn operand(value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioError> {
+fn operand(op: Cmp, value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioError> {
+    if let Literal::Str(text) = value {
+        keeps_its_type(op, text)?;
+    }
     let bound = match value {
         Literal::Bool(b) => return Ok(b.to_string()),
         Literal::Str(s) => Value::String(s.clone()),
@@ -159,6 +162,31 @@ fn operand(value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioErr
     };
     params.push(bound);
     Ok(format!("${}", params.len()))
+}
+
+/// Refuse quoted text the server compares as another type. 0.7.0 drops the
+/// quotes of a compared value and reads it as an `i64`, an `f64`, a `bool`,
+/// else text, with Rust's `parse` (`coerce_literal`, checked live). Text that
+/// becomes a number still equals the same stored text, so `=` stays, except
+/// on digits past `i64`: the server rounds those and finds nothing.
+fn keeps_its_type(op: Cmp, text: &str) -> Result<(), StudioError> {
+    let reason = if text.parse::<bool>().is_ok() {
+        format!(
+            "NodeDB reads '{text}' as a boolean, even in quotes, so it never matches text. To match a boolean, remove the quotes."
+        )
+    } else if op != Cmp::Eq && text.parse::<f64>().is_ok() {
+        format!(
+            "NodeDB reads '{text}' as a number, even in quotes, so `{}` skips fields that hold other text. To compare numbers, remove the quotes.",
+            op.symbol()
+        )
+    } else if text.parse::<i64>().is_err() && text.parse::<i128>().is_ok() {
+        format!(
+            "NodeDB rounds '{text}', even in quotes, so `=` finds nothing. Filter on another field."
+        )
+    } else {
+        return Ok(());
+    };
+    Err(StudioError::Refused { reason })
 }
 
 #[cfg(test)]
@@ -259,6 +287,39 @@ mod tests {
         let exact = filtered("a.uid = 9007199254740991").expect("writes");
         assert_eq!(exact.params[1], Value::Integer(9_007_199_254_740_991));
         assert!(filtered("a.uid = '1234567890123456789'").is_ok());
+    }
+
+    #[test]
+    fn quoted_text_the_server_would_retype_is_refused() {
+        for c in [
+            "a.v <> '5'",
+            "a.v > '100'",
+            "a.v < '+5'",
+            "a.v >= '1e3'",
+            "a.v <> 'Nan'",
+            "a.v <= 'inf'",
+            "a.v = '99999999999999999999'",
+            "a.v = 'true'",
+            "a.v <> 'false'",
+        ] {
+            let sent = filtered(c);
+            assert!(
+                matches!(sent, Err(StudioError::Refused { .. })),
+                "{c}: {sent:?}"
+            );
+        }
+        assert!(written("MATCH (a {v: 'true'})-->(b) RETURN a", 5).is_err());
+        for c in [
+            "a.v = '42'",
+            "a.v = '1.1'",
+            "a.v = 'Nan'",
+            "a.v = 'True'",
+            "a.v <> ' 5'",
+            "a.v <> '5a'",
+            "a.v > '2026-01-01'",
+        ] {
+            assert!(filtered(c).is_ok(), "{c}");
+        }
     }
 
     #[test]

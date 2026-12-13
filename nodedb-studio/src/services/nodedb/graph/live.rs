@@ -253,6 +253,40 @@ async fn live_graph_a_missing_graph_is_an_error_not_an_empty_result() {
     assert!(listed.iter().all(|b| b.name != name));
 }
 
+/// `v` on three records: a text, a whole number an `f64` rounds, and a
+/// boolean. Each has one edge to `end`.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_graph_a_filter_finds_what_was_typed() {
+    let svc = live().await;
+    let name = "studio_probe_g_filter";
+    let c = svc.client(None).expect("a client");
+    for sql in [
+        format!("DROP COLLECTION IF EXISTS {name}"),
+        format!("CREATE COLLECTION {name}"),
+        format!("INSERT INTO {name} (id, v) VALUES ('text', '42')"),
+        format!("INSERT INTO {name} (id, v) VALUES ('big', 1234567890123456789)"),
+        format!("INSERT INTO {name} (id, v) VALUES ('007', true)"),
+        format!("GRAPH INSERT EDGE IN '{name}' FROM 'text' TO 'end' TYPE 'R'"),
+        format!("GRAPH INSERT EDGE IN '{name}' FROM 'big' TO 'end' TYPE 'R'"),
+        format!("GRAPH INSERT EDGE IN '{name}' FROM '007' TO 'end' TYPE 'R'"),
+        format!("GRAPH INSERT EDGE IN '{name}' FROM 'end' TO '7' TYPE 'R'"),
+    ] {
+        c.query(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    for (filter, want) in [
+        ("a.v = '42'", &["text|R|end"][..]),
+        ("a.v = 42", &["text|R|end"]),
+        ("a.v = '1234567890123456789'", &["big|R|end"]),
+        ("a.v = true", &["007|R|end"]),
+    ] {
+        let query = format!("MATCH (a)-->(b) WHERE {filter} RETURN a");
+        let found = svc.run_cypher(name, &query, 50).await;
+        let found = found.unwrap_or_else(|e| panic!("{filter}: {e}"));
+        assert_eq!(edges(&found), want, "{filter}");
+    }
+}
+
 /// The client writes a bound value into the statement as a literal, so the
 /// server's parser still reads it. A record that holds each text proves the
 /// parser takes it whole: the query finds that record and no other.
