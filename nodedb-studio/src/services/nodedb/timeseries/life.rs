@@ -243,6 +243,16 @@ async fn rollup_rows(c: &NativeClient, collection: &str) -> Result<Vec<RollupRow
     Ok(rollups_of(collection, &all))
 }
 
+/// A partition length from its milliseconds. The server prints 0 for every
+/// interval that is not a fixed length: month, year, unbounded and auto.
+fn partition_length(ms: u64) -> String {
+    if ms == 0 {
+        "Not a fixed length".to_string()
+    } else {
+        duration_text(ms)
+    }
+}
+
 /// The partition length of `collection`'s first written partition. NodeDB
 /// 0.7.0 lists no partition until rows are flushed to one.
 async fn partition_of(c: &NativeClient, collection: &str) -> Result<Option<String>, StudioError> {
@@ -253,7 +263,7 @@ async fn partition_of(c: &NativeClient, collection: &str) -> Result<Option<Strin
         text.parse::<u64>()
             .map_err(|_| malformed(format!("a partition is `{text}` ms long")))
     })?;
-    Ok(lengths.first().map(|ms| duration_text(*ms)))
+    Ok(lengths.first().map(|ms| partition_length(*ms)))
 }
 
 /// The lifecycle of `collection` in `database`, the database `c` reads.
@@ -410,6 +420,14 @@ mod tests {
         ] {
             assert_eq!(duration_text(ms), text, "{ms}");
         }
+    }
+
+    /// `SHOW PARTITIONS FOR` prints 0 ms for a month, a year, an unbounded
+    /// and an auto interval alike (`as_millis().unwrap_or(0)`).
+    #[test]
+    fn a_partition_of_no_fixed_length_says_so() {
+        assert_eq!(partition_length(0), "Not a fixed length");
+        assert_eq!(partition_length(86_400_000), "1d");
     }
 
     /// A server year is 365 days. A length below whole days has no form.
