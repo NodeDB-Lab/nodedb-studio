@@ -217,6 +217,11 @@ impl ExplorerData for MockConnectionService {
         }
         let profile = self.profile(collection)?;
         let schema = mock::collection_schema(collection).ok_or_else(|| not_found(collection))?;
+        let mut value = value;
+        if let (Some(id), Some(key), Value::Object(m)) = (id, &schema.id_field, &mut value) {
+            m.entry(key.clone())
+                .or_insert_with(|| Value::String(id.to_string()));
+        }
         if let Some(v) = violations(profile.enforces_schema(), &schema.fields, &value).first() {
             return Err(StudioError::Rejected {
                 reason: format!("`{}` {}", v.field, v.message),
