@@ -32,6 +32,12 @@ fn summary(run: &RunState) -> Element {
                 "Failed"
             }
         },
+        RunState::Ended(_) => rsx! {
+            span { class: "result-status",
+                Ico { icon: Icon::Info, size: 16 }
+                "Ran on an ended session"
+            }
+        },
         RunState::Done(run) => {
             let r = &run.result;
             let rows = thousands(r.total_rows as u64);
@@ -52,7 +58,7 @@ pub fn ResultsPanel() -> Element {
     let tab = ws.read().active().cloned();
     let page = tab.as_ref().and_then(|t| match &t.run {
         RunState::Done(run) => Some(run.result.clone()),
-        RunState::Idle | RunState::Running | RunState::Failed(_) => None,
+        RunState::Idle | RunState::Running | RunState::Failed(_) | RunState::Ended(_) => None,
     });
     let extra = tab
         .as_ref()
@@ -114,6 +120,14 @@ fn RowsView(tab: QueryTab) -> Element {
             div { class: "result-error",
                 div { class: "callout err", role: "alert",
                     Ico { icon: Icon::CircleAlert, size: 16 }
+                    span { "{msg}" }
+                }
+            }
+        },
+        RunState::Ended(msg) => rsx! {
+            div { class: "result-error",
+                div { class: "callout info", role: "status",
+                    Ico { icon: Icon::Info, size: 16 }
                     span { "{msg}" }
                 }
             }
@@ -206,6 +220,7 @@ fn MessagesView(tab: QueryTab) -> Element {
             .map(|m| (m.level, m.text.clone()))
             .collect(),
         RunState::Failed(msg) => vec![(MessageLevel::Warning, msg.clone())],
+        RunState::Ended(msg) => vec![(MessageLevel::Info, msg.clone())],
         RunState::Idle | RunState::Running => Vec::new(),
     };
     let failed = matches!(tab.run, RunState::Failed(_));

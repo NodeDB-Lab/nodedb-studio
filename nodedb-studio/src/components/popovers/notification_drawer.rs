@@ -82,7 +82,8 @@ pub fn NotificationDrawer() -> Element {
         let backend = backend.clone();
         move || {
             let backend = backend.clone();
-            let stamp = Stamp::now();
+            // The feed belongs to the session: a database pick keeps it.
+            let stamp = Stamp::session();
             spawn_forever(async move {
                 let result = backend.mark_all_read().await;
                 if !stamp.live() {
@@ -99,7 +100,8 @@ pub fn NotificationDrawer() -> Element {
         let backend = backend.clone();
         move |id: String| {
             let backend = backend.clone();
-            let stamp = Stamp::now();
+            // The feed belongs to the session: a database pick keeps it.
+            let stamp = Stamp::session();
             spawn_forever(async move {
                 let result: Result<(), StudioError> = backend.mark_read(&id).await;
                 if !stamp.live() {

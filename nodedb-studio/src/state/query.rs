@@ -73,6 +73,9 @@ pub enum RunState {
     Running,
     Done(Box<QueryRun>),
     Failed(String),
+    /// The statement ran on a session that has ended. Says how it ended;
+    /// its rows are not shown.
+    Ended(String),
 }
 
 /// The last plan of a tab's statement.

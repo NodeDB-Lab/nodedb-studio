@@ -1,7 +1,11 @@
 //! The page's writes. Each runs under `spawn_forever` and touches root
-//! state only, so it finishes when the user leaves the page mid-run. What
-//! lands after the scope ended is dropped: see `Stamp`. A counter bump is
-//! never dropped: it only makes readers read again.
+//! state only, so it finishes when the user leaves the page mid-run.
+//!
+//! A tab names its own database, and a database pick keeps the session: a
+//! result that lands after a pick is still true for its tab. So the tasks
+//! check the session, not the scope. After a session change a statement
+//! still says that it ran and how it ended. A counter bump always happens:
+//! it only makes readers read again.
 
 use std::rc::Rc;
 
@@ -10,7 +14,7 @@ use dioxus::prelude::*;
 
 use crate::models::workbench::query_plan::ExplainMode;
 use crate::models::workbench::saved_query::SaveQuery;
-use crate::models::workbench::{QueryRequest, QueryRun, TxAccess};
+use crate::models::workbench::{QueryMessage, QueryRequest, QueryRun, TxAccess};
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::connection::Stamp;
@@ -21,8 +25,8 @@ use crate::state::query::{PlanState, QueryTab, QueryWorkspace, ResultsView, RunS
 pub struct Env {
     pub ws: Signal<QueryWorkspace>,
     pub tx: TxEpoch,
-    /// The scope of the page that built this.
-    pub stamp: Stamp,
+    /// The session of the page that built this.
+    pub session: Stamp,
 }
 
 impl Env {
@@ -30,7 +34,7 @@ impl Env {
         Self {
             ws,
             tx,
-            stamp: Stamp::now(),
+            session: Stamp::session(),
         }
     }
 
@@ -90,19 +94,38 @@ pub async fn run(env: Env, backend: Rc<dyn Backend>, id: u32, request: QueryRequ
     land_run(env, id, out);
 }
 
-/// Keep a run's outcome in tab `id`, unless its scope ended.
+/// Keep a run's outcome in tab `id`. After a session change, keep only how
+/// it ended: its rows belong to that session.
 fn land_run(env: Env, id: u32, out: Result<QueryRun, StudioError>) {
     env.bump_tx();
-    if !env.stamp.live() {
-        return;
-    }
+    let live = env.session.live();
     let mut ws = env.ws;
     if let Some(tab) = ws.write().tab_mut(id) {
-        tab.run = match out {
-            Ok(run) => RunState::Done(Box::new(run)),
-            Err(e) => RunState::Failed(e.to_string()),
+        tab.run = match (out, live) {
+            (Ok(run), true) => RunState::Done(Box::new(run)),
+            (Err(e), true) => RunState::Failed(e.to_string()),
+            (Ok(run), false) => RunState::Ended(ran_before(&run.messages)),
+            (Err(e), false) => RunState::Failed(failed_before(&e)),
         };
     }
+}
+
+/// What a statement on an ended session did.
+fn ran_before(messages: &[QueryMessage]) -> String {
+    let said: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
+    let said = match said.is_empty() {
+        true => String::new(),
+        false => format!(" It reported: {}.", said.join("; ")),
+    };
+    format!(
+        "This statement ran on a session that has ended.{said} Its rows are not shown. \
+         Running it again runs it on this session."
+    )
+}
+
+/// The error of a statement on an ended session.
+fn failed_before(e: &StudioError) -> String {
+    format!("This statement failed on a session that has ended: {e}")
 }
 
 /// Plan `request` in tab `id`. Analyze runs the statement, so the
@@ -122,13 +145,16 @@ pub async fn explain(
     }
     let out = backend.explain(&request, mode).await;
     env.bump_tx();
-    if !env.stamp.live() {
-        return;
-    }
+    let live = env.session.live();
     if let Some(tab) = ws.write().tab_mut(id) {
-        tab.plan = match out {
-            Ok(plan) => PlanState::Ready(Box::new(plan)),
-            Err(e) => PlanState::Failed(e.to_string()),
+        tab.plan = match (out, live) {
+            (Ok(plan), true) => PlanState::Ready(Box::new(plan)),
+            (Err(e), true) => PlanState::Failed(e.to_string()),
+            (Ok(_), false) => PlanState::Failed(format!(
+                "{} ran on a session that has ended. Its plan is not shown.",
+                mode.label()
+            )),
+            (Err(e), false) => PlanState::Failed(failed_before(&e)),
         };
     }
 }
@@ -141,6 +167,16 @@ pub enum TxOp {
     Rollback,
 }
 
+impl TxOp {
+    fn label(self) -> &'static str {
+        match self {
+            TxOp::Begin(_) => "Begin",
+            TxOp::Commit => "Commit",
+            TxOp::Rollback => "Rollback",
+        }
+    }
+}
+
 pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
     let mut ws = env.ws;
     let out = match op {
@@ -149,10 +185,15 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
         TxOp::Rollback => backend.rollback_transaction().await,
     };
     env.bump_tx();
-    if !env.stamp.live() {
-        return;
-    }
-    ws.write().notice = out.err().map(|e| e.to_string());
+    ws.write().notice = match (out, env.session.live()) {
+        (Ok(_), true) => None,
+        (Err(e), true) => Some(e.to_string()),
+        (Ok(_), false) => Some(format!("{} ran on a session that has ended.", op.label())),
+        (Err(e), false) => Some(format!(
+            "{} failed on a session that has ended: {e}",
+            op.label()
+        )),
+    };
 }
 
 /// Store tab `id` as a saved query. `save.id` names the query to version,
@@ -161,7 +202,8 @@ pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) 
     let mut ws = env.ws;
     let out = backend.save_query(&save).await;
     ws.write().library_epoch += 1;
-    if !env.stamp.live() {
+    // The library belongs to the session: its ids mean nothing on another.
+    if !env.session.live() {
         return;
     }
     match out {
@@ -181,7 +223,8 @@ pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
     let mut ws = env.ws;
     let out = backend.delete_saved_query(&id).await;
     ws.write().library_epoch += 1;
-    if !env.stamp.live() {
+    // The library belongs to the session: its ids mean nothing on another.
+    if !env.session.live() {
         return;
     }
     match out {
@@ -198,7 +241,8 @@ pub async fn create_folder(env: Env, backend: Rc<dyn Backend>, name: String) {
     let mut ws = env.ws;
     let out = backend.create_query_folder(&name).await;
     ws.write().library_epoch += 1;
-    if !env.stamp.live() {
+    // The library belongs to the session: its ids mean nothing on another.
+    if !env.session.live() {
         return;
     }
     ws.write().notice = out.err().map(|e| e.to_string());
@@ -264,39 +308,72 @@ mod tests {
     use dioxus::core::provide_root_context;
 
     use super::*;
-    use crate::state::connection::ScopeEpoch;
+    use crate::models::workbench::{MessageLevel, QueryMessage};
+    use crate::state::connection::{ScopeEpoch, SessionId};
 
-    /// A run that answers after the scope ended leaves the tab as the new
-    /// studio left it. One that answers in its scope lands. Both move the
-    /// transaction counter: the statement can change the transaction.
+    /// An UPDATE that changed 3 rows.
+    fn updated() -> QueryRun {
+        QueryRun {
+            result: Default::default(),
+            messages: vec![QueryMessage {
+                level: MessageLevel::Info,
+                text: "UPDATE: 3 rows affected".into(),
+            }],
+            tx: Default::default(),
+        }
+    }
+
+    /// A database pick keeps the session, and the tab names its own
+    /// database: its result lands. After a session change the tab says the
+    /// statement ran and how it ended, without its rows, so no one runs it
+    /// twice. Every landing moves the transaction counter.
     #[test]
-    fn a_run_that_lands_after_the_scope_ended_is_dropped() {
+    fn a_late_run_lands_by_session() {
         let mut dom = VirtualDom::new(|| rsx! {});
         dom.rebuild_in_place();
         dom.in_scope(ScopeId::ROOT, || {
             let mut epoch = Signal::new(0u64);
+            let mut session = Signal::new(1u64);
             provide_root_context(ScopeEpoch(epoch));
+            provide_root_context(SessionId(session));
             let mut ws = Signal::new(QueryWorkspace::default());
             let tx = TxEpoch(Signal::new(0));
             let id = ws.write().new_tab("main");
             let run_state = move || ws.peek().active().map(|t| t.run.clone());
             let tx_now = move || *tx.0.peek();
+            let mut new_studio = move |new_session: bool| {
+                if new_session {
+                    *session.write() += 1;
+                }
+                *epoch.write() += 1;
+                ws.write().enter_scope(None);
+            };
 
-            // The run starts, then the studio mounts again.
             let env = Env::new(ws, tx);
-            if let Some(tab) = ws.write().tab_mut(id) {
-                tab.run = RunState::Running;
-            }
-            *epoch.write() += 1;
-            ws.write().enter_scope(None);
-            land_run(env, id, Err(StudioError::NotConnected));
-            assert_eq!(run_state(), Some(RunState::Idle));
+            new_studio(false);
+            land_run(env, id, Ok(updated()));
+            assert!(matches!(run_state(), Some(RunState::Done(_))));
             assert_eq!(tx_now(), 1);
 
             let env = Env::new(ws, tx);
-            land_run(env, id, Err(StudioError::NotConnected));
-            assert!(matches!(run_state(), Some(RunState::Failed(_))));
+            new_studio(true);
+            land_run(env, id, Ok(updated()));
+            assert!(
+                matches!(run_state(), Some(RunState::Ended(t)) if t.contains("3 rows affected")),
+                "{:?}",
+                run_state()
+            );
             assert_eq!(tx_now(), 2);
+
+            let env = Env::new(ws, tx);
+            new_studio(true);
+            land_run(env, id, Err(StudioError::NotConnected));
+            assert!(
+                matches!(run_state(), Some(RunState::Failed(t)) if t.contains("ended")),
+                "{:?}",
+                run_state()
+            );
+            assert_eq!(tx_now(), 3);
         });
     }
 }

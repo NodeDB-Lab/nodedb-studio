@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 
 use crate::services::backend::Backend;
 use crate::state::connection::{
-    ActiveConnection, ConnectError, SessionId, apply_connect, may_disconnect,
+    ActiveConnection, ConnectError, SessionId, Stamp, apply_connect, may_disconnect,
 };
 use crate::state::connections_registry::Credentials;
 use crate::state::ui::ManagerOpen;
@@ -71,12 +71,12 @@ impl Connector {
     /// stays, and the error bar says to commit or roll back first.
     pub fn disconnect(&self) {
         let me = self.clone();
-        let asked_in = *me.session.0.peek();
+        let stamp = Stamp::of(me.session.0);
         spawn_forever(async move {
             let (mut active, mut error) = (me.active, me.error);
             let verdict = may_disconnect(me.backend.transaction().await);
             // Another session opened meanwhile: this one is already gone.
-            if *me.session.0.peek() != asked_in {
+            if !stamp.live() {
                 return;
             }
             let refused = verdict.is_err();

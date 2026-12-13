@@ -148,9 +148,9 @@ pub struct SessionId(pub Signal<u64>);
 #[derive(Clone, Copy)]
 pub struct ScopeEpoch(pub Signal<u64>);
 
-/// The scope a task started in. A task drops what it would do after an
-/// await, a write to root state or a move of the router, once that scope
-/// ended: the result belongs to a session or database no longer on screen.
+/// The scope, or the session, a task started in. Once it ended, a task
+/// drops a write that would show its result as current. It never drops a
+/// counter bump, which only makes readers read again.
 #[derive(Clone, Copy)]
 pub struct Stamp {
     epoch: Signal<u64>,
@@ -158,9 +158,17 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// The scope on screen now.
+    /// The scope on screen now: the session plus the database.
     pub fn now() -> Self {
-        let epoch = consume_context::<ScopeEpoch>().0;
+        Self::of(consume_context::<ScopeEpoch>().0)
+    }
+
+    /// The backend session now. A database pick keeps it.
+    pub fn session() -> Self {
+        Self::of(consume_context::<SessionId>().0)
+    }
+
+    pub fn of(epoch: Signal<u64>) -> Self {
         Self {
             epoch,
             at: *epoch.peek(),
