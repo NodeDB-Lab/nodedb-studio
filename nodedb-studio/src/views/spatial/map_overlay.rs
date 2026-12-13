@@ -189,15 +189,20 @@ pub fn Controls(setup: SpatialSetup, source: GeoSource) -> Element {
                         let (setup, own) = (setup.clone(), source.extent);
                         move |_| {
                             let mut m = map_ui.write();
-                            let hidden = m.hidden.clone();
-                            m.frame = setup
+                            // A server that reports no extent: frame what
+                            // the last read returned.
+                            let frame = setup
                                 .sources
                                 .iter()
-                                .filter(|s| !hidden.contains(&s.source.key()))
-                                .filter_map(|s| s.extent)
+                                .filter(|s| !m.hidden.contains(&s.source.key()))
+                                .filter_map(|s| {
+                                    let read = || m.shown.as_ref()?.page(&s.source)?.extent();
+                                    s.extent.or_else(read)
+                                })
                                 .reduce(Bbox::union)
                                 .or(own)
                                 .map(|b| b.grown(0.12));
+                            m.frame = frame;
                         }
                     },
                     Ico { icon: Icon::Maximize, size: 18 }
@@ -282,7 +287,7 @@ pub fn Caption(source: GeoSource, hover: Signal<Option<(f64, f64)>>) -> Element 
                     }
                     if undrawn > 0 {
                         span { class: "sep", "·" }
-                        "{thousands(undrawn)} not drawn: Studio draws points and polygons"
+                        span { title: "Studio draws points and polygons.", "{thousands(undrawn)} not drawn" }
                     }
                 }
                 if moved {

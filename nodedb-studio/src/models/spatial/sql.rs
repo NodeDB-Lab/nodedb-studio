@@ -35,19 +35,24 @@ impl AnalysisRequest {
     /// The complete statement. Longitude comes before latitude in every
     /// point, and the radius is metres.
     pub fn sql(&self) -> String {
-        let (id, label, from) = (&self.id_field, &self.label_field, &self.source.collection);
+        let (id, from) = (&self.id_field, &self.source.collection);
+        let names = if self.label_field == *id {
+            id.clone()
+        } else {
+            format!("{id}, {}", self.label_field)
+        };
         let geom = &self.source.field;
         let limit = self.limit;
         match &self.query {
             Query::Nearby { lon, lat, radius_m } => {
                 let point = format!("ST_Point({}, {})", n(*lon), n(*lat));
                 format!(
-                    "SELECT {id}, {label},\n  ST_Distance({geom},\n    {point}\n  ) AS distance_m\nFROM {from}\nWHERE ST_DWithin(\n  {geom},\n  {point},\n  {}\n)\nORDER BY distance_m\nLIMIT {limit};",
+                    "SELECT {names},\n  ST_Distance({geom},\n    {point}\n  ) AS distance_m\nFROM {from}\nWHERE ST_DWithin(\n  {geom},\n  {point},\n  {}\n)\nORDER BY distance_m\nLIMIT {limit};",
                     n(*radius_m)
                 )
             }
             Query::Area(rings) => format!(
-                "SELECT {id}, {label},\n  ST_X({geom}) AS lon,\n  ST_Y({geom}) AS lat\nFROM {from}\nWHERE {}(\n  {geom},\n  {}\n)\nORDER BY {id}\nLIMIT {limit};",
+                "SELECT {names},\n  ST_X({geom}) AS lon,\n  ST_Y({geom}) AS lat\nFROM {from}\nWHERE {}(\n  {geom},\n  {}\n)\nORDER BY {id}\nLIMIT {limit};",
                 self.op.function(),
                 Self::area_sql(rings, self.srid)
             ),
@@ -125,6 +130,15 @@ mod tests {
 
     fn ok() -> Availability {
         Availability::Supported
+    }
+
+    #[test]
+    fn a_label_that_is_the_key_is_read_once() {
+        let mut req = AnalysisForm::default()
+            .check(&source(), &ok())
+            .expect("valid");
+        req.label_field = req.id_field.clone();
+        assert!(req.sql().starts_with("SELECT feature_id,\n"));
     }
 
     #[test]
