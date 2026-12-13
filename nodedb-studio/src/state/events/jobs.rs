@@ -83,7 +83,7 @@ impl JobsUi {
     ) {
         self.notice = Some(match result {
             Ok(job) if enabled && catch_up => Notice::ok(format!(
-                "Enabled {}. NodeDB can run it once at once: it does when its schedule matched a minute since it last ran or was created. Then it runs on its schedule.",
+                "Enabled {}. NodeDB can run it once at once: it does when its schedule matched a minute since it last ran or was created, and since NodeDB last started. Then it runs on its schedule.",
                 job.name
             )),
             Ok(job) if enabled => Notice::ok(format!(
@@ -252,6 +252,8 @@ mod tests {
             .map(|n| n.text.clone())
             .unwrap_or_default();
         assert!(text.contains("NodeDB can run it once at once"), "{text}");
+        // The marker is in memory: a restart forgets the minutes before it.
+        assert!(text.contains("since NodeDB last started"), "{text}");
         ui.enabled_set(true, false, Ok(job()));
         let text = ui
             .notice

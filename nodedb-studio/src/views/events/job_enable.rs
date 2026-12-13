@@ -21,7 +21,7 @@ pub fn EnableConfirm(id: String, name: String) -> Element {
             div { class: "stack",
                 strong { "Enable {name}?" }
                 span {
-                    "NodeDB can run {name} once as soon as it is enabled: it does when its schedule matched any minute since it last ran or was created, minutes while it was disabled included. Then it runs on its schedule."
+                    "NodeDB can run {name} once as soon as it is enabled: it does when its schedule matched any minute since it last ran or was created, and since NodeDB last started, minutes while it was disabled included. Then it runs on its schedule."
                 }
                 div { class: "row",
                     button {
