@@ -17,7 +17,7 @@ use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::{Notice, TAIL_LIMIT};
+use crate::state::events::feeds::{Notice, TAIL_LIMIT, TailBusy};
 use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::feed_tasks;
@@ -92,7 +92,18 @@ pub fn since_label(start: TailStart, opened_at: &str) -> String {
 }
 
 /// What the status line says about the tail.
-pub fn status_label(running: bool, stopped_with_events: bool, paused: bool, held: usize) -> String {
+pub fn status_label(
+    busy: Option<TailBusy>,
+    running: bool,
+    stopped_with_events: bool,
+    paused: bool,
+    held: usize,
+) -> String {
+    match busy {
+        Some(TailBusy::Opening) => return "Opening…".to_string(),
+        Some(TailBusy::Stopping) => return "Stopping…".to_string(),
+        None => {}
+    }
     match (running, paused) {
         (true, false) => "Receiving…".to_string(),
         (true, true) => format!("Display paused · {held} new"),
@@ -214,8 +225,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         .filter(|id| events.iter().any(|e| &e.id == id))
         .or_else(|| events.first().map(|e| e.id.clone()));
     let running = own_tail && tail.running();
-    let opening = ui.read().opening;
+    let busy = ui.read().busy;
     let label = status_label(
+        busy,
         running,
         own_tail && !tail.shown.is_empty(),
         own_tail && tail.paused,
@@ -264,7 +276,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                     onclick: {
                         let backend = backend.clone();
                         move |_| {
-                            if !feed_tasks::claim_start(ui) { return; }
+                            if !feed_tasks::claim(ui, TailBusy::Stopping) { return; }
                             let backend = backend.clone();
                             spawn_forever(async move { feed_tasks::stop_claimed(ui, backend).await });
                         }
@@ -275,14 +287,14 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             } else {
                 button {
                     class: "btn",
-                    disabled: selected.is_none() || opening,
+                    disabled: selected.is_none() || busy.is_some(),
                     title: "Open a Studio session on {feed_name}, starting after the newest change",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
-                            if !feed_tasks::claim_start(ui) { return; }
+                            if !feed_tasks::claim(ui, TailBusy::Opening) { return; }
                             let backend = backend.clone();
                             spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Now).await });
                         }
@@ -292,14 +304,14 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 }
                 button {
                     class: "btn",
-                    disabled: selected.is_none() || opening,
+                    disabled: selected.is_none() || busy.is_some(),
                     title: "Open a Studio session on {feed_name}, starting at the oldest change the server still holds",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
-                            if !feed_tasks::claim_start(ui) { return; }
+                            if !feed_tasks::claim(ui, TailBusy::Opening) { return; }
                             let backend = backend.clone();
                             spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Oldest).await });
                         }
@@ -549,9 +561,16 @@ mod tests {
 
     #[test]
     fn the_status_names_every_tail_state() {
-        assert_eq!(status_label(true, true, false, 0), "Receiving…");
-        assert_eq!(status_label(true, true, true, 4), "Display paused · 4 new");
-        assert_eq!(status_label(false, true, false, 0), "Tail stopped");
-        assert_eq!(status_label(false, false, false, 0), "Not tailing");
+        assert_eq!(status_label(None, true, true, false, 0), "Receiving…");
+        assert_eq!(
+            status_label(None, true, true, true, 4),
+            "Display paused · 4 new"
+        );
+        assert_eq!(status_label(None, false, true, false, 0), "Tail stopped");
+        assert_eq!(status_label(None, false, false, false, 0), "Not tailing");
+        let opening = Some(TailBusy::Opening);
+        assert_eq!(status_label(opening, false, true, false, 0), "Opening…");
+        let stopping = Some(TailBusy::Stopping);
+        assert_eq!(status_label(stopping, false, true, false, 0), "Stopping…");
     }
 }

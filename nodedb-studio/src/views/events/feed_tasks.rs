@@ -12,7 +12,7 @@ use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::connection::Stamp;
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::{EditorMode, FeedsUi, Notice};
+use crate::state::events::feeds::{EditorMode, FeedsUi, Notice, TailBusy};
 
 /// Seconds since the epoch, UTC.
 fn now_secs() -> i64 {
@@ -42,14 +42,20 @@ pub async fn select(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
     }
 }
 
-/// Mark a tail as opening, unless one already is. Call in the click
-/// handler, before the task spawns: two opens share one group.
-pub fn claim_start(mut ui: Signal<FeedsUi>) -> bool {
-    !std::mem::replace(&mut ui.write().opening, true)
+/// Mark the tail busy with `what`, unless it already is. Call in the click
+/// handler, before the task spawns: two opens, or a close and an open, act
+/// on one group name.
+pub fn claim(mut ui: Signal<FeedsUi>, what: TailBusy) -> bool {
+    let mut w = ui.write();
+    let free = w.busy.is_none();
+    if free {
+        w.busy = Some(what);
+    }
+    free
 }
 
 /// Open a Studio observation session on `feed`, reading from `start`, and
-/// start the tail. Ends the opening `claim_start` marked.
+/// start the tail. Ends the claim `claim` marked.
 pub async fn start_tail(
     mut ui: Signal<FeedsUi>,
     backend: Rc<dyn Backend>,
@@ -85,14 +91,14 @@ pub async fn start_tail(
             ui.write().notice = Some(Notice::err(format!("Could not start the tail: {e}")));
         }
     }
-    ui.write().opening = false;
+    ui.write().busy = None;
 }
 
-/// Stop the tail for a click that won `claim_start`, and end the claim
+/// Stop the tail for a click that won `claim`, and end the claim
 /// once the close is done: the next open makes a group of the same name.
 pub async fn stop_claimed(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>) {
     stop_tail(ui, backend).await;
-    ui.write().opening = false;
+    ui.write().busy = None;
 }
 
 /// Close Studio's session. The feed keeps delivering.
@@ -314,14 +320,20 @@ mod tests {
             .in_scope(ScopeId::APP, consume_context::<EventsUi>)
             .feeds;
         for feed in ["feed_01", "no_such_feed"] {
-            assert!(dom.in_runtime(|| claim_start(ui)), "the first start");
-            assert!(!dom.in_runtime(|| claim_start(ui)), "a second start");
+            assert!(
+                dom.in_runtime(|| claim(ui, TailBusy::Opening)),
+                "the first start"
+            );
+            assert!(
+                !dom.in_runtime(|| claim(ui, TailBusy::Opening)),
+                "a second start"
+            );
             let backend = backend.clone();
             dom.in_runtime(|| {
                 spawn_forever(start_tail(ui, backend, feed.into(), TailStart::Now));
             });
             let _ = tokio::time::timeout(Duration::from_millis(50), dom.wait_for_work()).await;
-            assert!(!ui.peek().opening, "{feed}: the open ended");
+            assert_eq!(ui.peek().busy, None, "{feed}: the open ended");
         }
     }
 
@@ -346,13 +358,16 @@ mod tests {
         let ui = dom
             .in_scope(ScopeId::APP, consume_context::<EventsUi>)
             .feeds;
-        assert!(dom.in_runtime(|| claim_start(ui)), "the stop");
+        assert!(dom.in_runtime(|| claim(ui, TailBusy::Stopping)), "the stop");
         dom.in_runtime(|| {
             spawn_forever(stop_claimed(ui, backend));
         });
         let _ = tokio::time::timeout(Duration::from_millis(10), dom.wait_for_work()).await;
         assert!(ui.peek().tail.session.is_none(), "the tail stopped");
-        assert!(!dom.in_runtime(|| claim_start(ui)), "a start meanwhile");
+        assert!(
+            !dom.in_runtime(|| claim(ui, TailBusy::Opening)),
+            "a start meanwhile"
+        );
         let _ = tokio::time::timeout(Duration::from_millis(200), async {
             loop {
                 dom.wait_for_work().await;
@@ -360,7 +375,7 @@ mod tests {
         })
         .await;
         assert!(
-            dom.in_runtime(|| claim_start(ui)),
+            dom.in_runtime(|| claim(ui, TailBusy::Opening)),
             "a start after the close"
         );
     }

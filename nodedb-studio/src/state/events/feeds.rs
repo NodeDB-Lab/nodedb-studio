@@ -29,6 +29,13 @@ impl FeedTab {
     }
 }
 
+/// What a claimed tail click is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailBusy {
+    Opening,
+    Stopping,
+}
+
 /// Studio's observation of one feed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tail {
@@ -219,8 +226,9 @@ pub struct FeedsUi {
     /// Delivery attempts of the selected event only.
     pub attempts_for_event: bool,
     pub tail: Tail,
-    /// A tail is opening: Start waits. Two opens share one group.
-    pub opening: bool,
+    /// A tail is opening or stopping: Start waits. Two opens, or a close
+    /// and an open, act on one group name.
+    pub busy: Option<TailBusy>,
     pub editor: Option<FeedEditor>,
     /// Delete feed is waiting for its confirmation.
     pub confirm_delete: bool,
