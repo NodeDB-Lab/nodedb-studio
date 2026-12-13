@@ -233,11 +233,16 @@ mod tests {
         ))
         .await
         .expect("indexes");
-        c.query(&format!(
-            "INSERT INTO {P}doc (id, name, loc) VALUES ('a', 'Alpha', ST_Point(10, 50))"
-        ))
-        .await
-        .expect("inserts");
+        // A native geometry, then GeoJSON stored as an object and as text.
+        for row in [
+            "(id, name, loc) VALUES ('a', 'Alpha', ST_Point(10, 50))",
+            "{ id: 'obj', name: 'Object', loc: { type: 'Point', coordinates: [10.001, 50.0] } }",
+            r#"{ id: 'str', name: 'Text', loc: '{"type":"Point","coordinates":[10.002,50.0]}' }"#,
+        ] {
+            c.query(&format!("INSERT INTO {P}doc {row}"))
+                .await
+                .expect("inserts");
+        }
     }
 
     async fn source(svc: &NodeDbConnectionService, name: &str, field: &str) -> GeoSource {
@@ -388,7 +393,12 @@ mod tests {
             .spatial_viewport(&view("doc", "loc", around, 10))
             .await
             .expect("viewport");
-        assert_eq!(page_ids(&doc), ["a"]);
+        assert_eq!(page_ids(&doc), ["a", "obj", "str"], "GeoJSON draws too");
+        assert_eq!(doc.layers[0].undrawn, 0);
+        let obj = doc.layers[0].features.iter().find(|f| f.id == "obj");
+        let obj = obj.expect("obj");
+        assert_eq!(obj.shape, Shape::Point(10.001, 50.0));
+        assert!(obj.props.iter().all(|(k, _)| k != "loc"), "{:?}", obj.props);
         let col = svc
             .spatial_viewport(&view("col", "geom", around, 10))
             .await

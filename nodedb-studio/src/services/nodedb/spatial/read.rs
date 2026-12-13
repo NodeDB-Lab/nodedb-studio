@@ -7,9 +7,13 @@
 //! geometry is 4326, and NodeDB 0.7.0 refuses it against a source in
 //! another SRID (checked live).
 
+use std::borrow::Cow;
+
 use nodedb_client::QueryResult;
 use nodedb_types::Value;
-use nodedb_types::geometry::{Position, SridGeometry};
+use nodedb_types::geometry::{
+    Position, SridGeometry, decode_stored_geojson, stored_geojson_object,
+};
 
 use crate::models::collection::Profile;
 use crate::models::graph::value_text;
@@ -259,23 +263,23 @@ pub(super) fn analysis_statements(
 }
 
 /// The geometry of `field` in `record`, or why it has no place on a map.
+/// A document keeps GeoJSON as it was written, an object or text, and the
+/// server indexes and measures it as a geometry (checked live).
 fn geometry_of<'a>(
     collection: &str,
     record: &'a Record,
     field: &str,
-) -> Result<&'a SridGeometry, StudioError> {
+) -> Result<Cow<'a, SridGeometry>, StudioError> {
     let at = format!("{collection}/{} {field}", record.id);
     let g = match record.get(field) {
-        Some(Value::Geometry(g)) => g,
+        Some(Value::Geometry(g)) => Some(Cow::Borrowed(g)),
         None | Some(Value::Null) => {
             return Err(unsupported(format!("{at}: it holds no geometry.")));
         }
-        Some(_) => {
-            return Err(unsupported(format!(
-                "{at}: it holds a value that is not a geometry."
-            )));
-        }
-    };
+        Some(Value::String(text)) => decode_stored_geojson(text.as_bytes()).ok().map(Cow::Owned),
+        Some(other) => stored_geojson_object(other).ok().map(Cow::Owned),
+    }
+    .ok_or_else(|| unsupported(format!("{at}: it holds a value that is not a geometry.")))?;
     if g.srid.code() != WGS84 {
         return Err(unsupported(format!(
             "{at}: it is in SRID {}, and Studio draws SRID 4326 only.",
@@ -306,19 +310,19 @@ pub(super) fn feature_of(
     label: Option<&str>,
     record: &Record,
 ) -> Result<Feature, StudioError> {
-    let g = geometry_of(&meta.collection, record, field)?.geometry();
-    let shape = Shape::of_geometry(g).ok_or_else(|| {
+    let g = geometry_of(&meta.collection, record, field)?;
+    let shape = Shape::of_geometry(g.geometry()).ok_or_else(|| {
         unsupported(format!(
             "{}/{} {field}: it is a {}, and Studio draws points and polygons only.",
             meta.collection,
             record.id,
-            g.geometry_type()
+            g.geometry().geometry_type()
         ))
     })?;
     let mut props: Vec<(String, String)> = match &record.value {
         Value::Object(map) => map
             .iter()
-            .filter(|(_, v)| !matches!(v, Value::Geometry(_)))
+            .filter(|(k, v)| *k != field && !matches!(v, Value::Geometry(_)))
             .map(|(k, v)| (k.clone(), value_text(v)))
             .collect(),
         _ => Vec::new(),
@@ -413,7 +417,7 @@ pub(super) fn analysis_of(
             Ok(ResultRow {
                 id: r.id.clone(),
                 cells,
-                at: middle(g),
+                at: middle(&g),
             })
         })
         .collect::<Result<Vec<_>, StudioError>>()?;
@@ -848,8 +852,34 @@ mod tests {
         let f = feature_of(&m, "geom", Some("name"), &untitled).expect("feature");
         assert_eq!(f.title, "b", "no name: the key");
 
+        // A document stores GeoJSON as it was written: an object, or text.
+        let json = |kind: &str, at: Vec<f64>| {
+            Value::Object(
+                [
+                    ("type".to_string(), Value::String(kind.into())),
+                    (
+                        "coordinates".to_string(),
+                        Value::Array(at.into_iter().map(Value::Float).collect()),
+                    ),
+                ]
+                .into(),
+            )
+        };
+        let text = r#"{"type":"Point","coordinates":[10.0,50.0]}"#;
+        for stored in [json("Point", vec![10.0, 50.0]), Value::String(text.into())] {
+            let r = record("g", vec![("geom", stored)]);
+            let f = feature_of(&m, "geom", None, &r).expect("feature");
+            assert_eq!(f.shape, Shape::Point(10.0, 50.0));
+            assert!(f.props.is_empty(), "{:?}", f.props);
+        }
+        let merc = r#"{"type":"Point","coordinates":[1.0,2.0],"crs":{"type":"name","properties":{"name":"EPSG:3857"}}}"#;
+
         for (value, says) in [
             (Value::Null, "no geometry"),
+            (Value::String(merc.into()), "SRID 3857"),
+            (json("Point", vec![]), "EMPTY"),
+            (json("City", vec![1.0, 2.0]), "not a geometry"),
+            (Value::Integer(5), "not a geometry"),
             (Value::String("POINT(1 2)".into()), "not a geometry"),
             (geo(3857, Geometry::point(1e6, 6e6)), "SRID 3857"),
             (geo(4326, Geometry::empty_point()), "EMPTY"),
