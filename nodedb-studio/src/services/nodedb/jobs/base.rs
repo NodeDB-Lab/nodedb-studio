@@ -570,6 +570,9 @@ mod tests {
         )
         .await;
         let job = listed(&svc, name).await.expect("listed in default");
+        // A job created only in default.
+        seed_disabled(&svc, "jb7_solo").await;
+        listed(&svc, "jb7_solo").await.expect("listed in default");
         let view = svc
             .materialized_views()
             .await
@@ -579,11 +582,11 @@ mod tests {
             .expect("a view in default");
         svc.select_database("jb7_db2").await.expect("switches");
         // The other database lists neither default's job nor its view.
-        let _ = run(&svc, &format!("DROP SCHEDULE IF EXISTS {name}")).await;
         assert!(
-            listed(&svc, name).await.is_none(),
+            listed(&svc, "jb7_solo").await.is_none(),
             "schedules are per database"
         );
+        let _ = run(&svc, &format!("DROP SCHEDULE IF EXISTS {name}")).await;
         let views = svc.materialized_views().await.expect("views");
         assert!(
             views.iter().all(|v| v.name != "jb7_mv"),
