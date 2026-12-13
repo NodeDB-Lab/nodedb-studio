@@ -373,24 +373,34 @@ fn shipped_sources() -> Vec<(String, String)> {
 fn printable_secrets(text: &str) -> Vec<String> {
     const NAMES: &[&str] = &["password", "passphrase", "secret", "api_key"];
     let mut found = Vec::new();
-    let (mut derives, mut inside) = (false, None);
+    // `open`: a derive list that goes on over the next lines.
+    let (mut derives, mut open, mut inside) = (false, false, None);
     for line in text.lines() {
         let code = code_part(line).trim();
-        if let Some(name) = &inside {
-            let (field, kind) = code.split_once(':').unwrap_or_default();
-            let field = field.rsplit(' ').next().unwrap_or_default();
-            if NAMES.contains(&field) && kind.contains("String") {
+        if inside.is_none() {
+            if open || code.starts_with("#[derive(") {
+                derives = (open && derives) || code.contains("Debug");
+                open = !code.contains(")]");
+                continue;
+            }
+            let head = ["struct ", "enum "].iter().find_map(|k| code.split_once(k));
+            if let Some((_, rest)) = head.filter(|_| derives && code.contains('{')) {
+                let name = rest.split([' ', '<']).next().unwrap_or_default();
+                inside = Some(name.to_string());
+            }
+            // Another attribute or a comment can stand between.
+            derives &= code.is_empty() || code.starts_with("#[");
+        }
+        let Some(name) = &inside else { continue };
+        for part in code.split([',', '{', '}']) {
+            let (field, kind) = part.split_once(':').unwrap_or_default();
+            let field = field.trim().rsplit(' ').next().unwrap_or_default();
+            if kind.contains("String") && NAMES.iter().any(|n| field.ends_with(n)) {
                 found.push(format!("{name}.{field}"));
             }
-            if line == "}" {
-                (derives, inside) = (false, None);
-            }
-        } else if code.starts_with("#[derive(") {
-            derives = code.contains("Debug");
-        } else if let Some((_, rest)) = code.split_once("struct ") {
-            let name = rest.split([' ', '<', '(', ';']).next().unwrap_or_default();
-            inside = (derives && code.ends_with('{')).then(|| name.to_string());
-            derives = false;
+        }
+        if line.ends_with('}') && !line.starts_with(' ') {
+            inside = None;
         }
     }
     found
@@ -404,6 +414,10 @@ fn no_type_that_derives_debug_holds_a_secret_as_text() {
     let leaks = "#[derive(Clone, Debug)]\nstruct A {\n    pub password: Option<String>,\n}\n";
     let safe = "#[derive(Debug)]\nstruct B {\n    password: Secret,\n}\nstruct C {\n    secret: String,\n}\n";
     assert_eq!(printable_secrets(leaks), ["A.password"]);
+    let more = "#[derive(\n    Clone,\n    Debug,\n)]\nenum E {\n    V { new_password: String },\n}\n#[derive(Debug)]\npub struct G { pub api_key: String }\n";
+    assert_eq!(printable_secrets(more), ["E.new_password", "G.api_key"]);
+    let after = "#[derive(Debug)]\nenum F {\n    A,\n}\nstruct H {\n    password: String,\n}\n";
+    assert!(printable_secrets(after).is_empty());
     assert!(printable_secrets(safe).is_empty());
 
     let found: Vec<String> = shipped_sources()
@@ -431,7 +445,10 @@ fn only_the_designer_builds_a_create_collection() {
         .filter(|(rel, _)| rel != "models/designer/ddl.rs" && !rel.starts_with("data/mock/"))
         .flat_map(|(rel, text)| {
             text.lines()
-                .filter(|l| code_part(l).contains("\"CREATE COLLECTION"))
+                .filter(|l| {
+                    let words: Vec<&str> = code_part(l).split_whitespace().collect();
+                    words.join(" ").contains("\"CREATE COLLECTION")
+                })
                 .map(move |l| format!("{rel}: {}", l.trim()))
         })
         .collect();
