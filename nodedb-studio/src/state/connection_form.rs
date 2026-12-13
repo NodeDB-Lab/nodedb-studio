@@ -7,7 +7,7 @@
 
 use crate::models::connections::{
     AuthMethod, ConnectionDraft, ConnectionKind, ConnectionTarget, ConnectionTest,
-    DEFAULT_ORIGIN_PORT, TlsConfig, host_leak, pem_leak,
+    DEFAULT_ORIGIN_PORT, TlsConfig, host_leak, pem_leak, url_leak,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
@@ -30,6 +30,8 @@ pub enum Field {
     LitePath,
     Username,
     Secret,
+    Database,
+    ServerName,
 }
 
 /// One check that failed, with the line shown under the field.
@@ -173,6 +175,8 @@ impl ConnectionForm {
         if purpose == Purpose::Save {
             if name.is_empty() {
                 fail(Field::Name, "Enter a name.");
+            } else if let Some(m) = url_leak(name) {
+                fail(Field::Name, m);
             } else if taken.iter().any(|t| t.trim() == name) {
                 fail(Field::Name, "A connection with this name exists.");
             }
@@ -197,10 +201,20 @@ impl ConnectionForm {
                 if self.parsed_port().is_none() {
                     fail(Field::Port, "Enter a port from 1 to 65535.");
                 }
+                if let Some(m) = url_leak(&self.database) {
+                    fail(Field::Database, m);
+                }
+                if self.tls_required
+                    && let Some(m) = host_leak(&self.server_name)
+                {
+                    fail(Field::ServerName, m);
+                }
                 match self.auth {
                     AuthMethod::UserPassword => {
                         if self.username.trim().is_empty() {
                             fail(Field::Username, "Enter a user name.");
+                        } else if let Some(m) = url_leak(&self.username) {
+                            fail(Field::Username, m);
                         }
                     }
                     AuthMethod::Token => {
@@ -457,6 +471,34 @@ mod tests {
         };
         let errors = f.errors(Purpose::Save, &[]);
         assert!(errors.iter().any(|e| e.field == Field::Host));
+    }
+
+    #[test]
+    fn a_url_in_a_plain_field_is_an_error() {
+        let f = ConnectionForm {
+            name: "x".into(),
+            database: "pg://u:pw@h".into(),
+            tls_required: true,
+            server_name: "u:pw@h".into(),
+            ..filled()
+        };
+        let fields: Vec<_> = f
+            .errors(Purpose::Save, &[])
+            .iter()
+            .map(|e| e.field)
+            .collect();
+        assert!(fields.contains(&Field::Database) && fields.contains(&Field::ServerName));
+        let f = ConnectionForm {
+            name: "https://x".into(),
+            username: "a://b".into(),
+            ..filled()
+        };
+        let fields: Vec<_> = f
+            .errors(Purpose::Save, &[])
+            .iter()
+            .map(|e| e.field)
+            .collect();
+        assert!(fields.contains(&Field::Name) && fields.contains(&Field::Username));
     }
 
     #[test]

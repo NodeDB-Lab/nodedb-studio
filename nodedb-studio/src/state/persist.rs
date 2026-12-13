@@ -176,7 +176,12 @@ fn write_to(path: &Path, json: &str) -> Result<(), PersistError> {
         std::fs::create_dir_all(dir).map_err(write_err)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(write_err)?;
+    // Flush the bytes before the rename: a power loss must not leave an
+    // empty file under the final name.
+    let mut file = std::fs::File::create(&tmp).map_err(write_err)?;
+    std::io::Write::write_all(&mut file, json.as_bytes()).map_err(write_err)?;
+    file.sync_all().map_err(write_err)?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(write_err)
 }
 

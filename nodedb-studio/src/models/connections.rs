@@ -122,6 +122,12 @@ pub fn pem_leak(text: &str) -> Option<&'static str> {
         .then_some("Enter the path of the file, not what the file holds.")
 }
 
+/// Why a name, a database or a user name cannot be a URL with a login in it.
+pub fn url_leak(text: &str) -> Option<&'static str> {
+    text.contains("://")
+        .then_some("This is not a place for a URL. The file that holds it keeps no password.")
+}
+
 impl ConnectionDraft {
     /// Why the draft cannot be saved: a field holds what could be a secret
     /// typed in the wrong place. The saved file holds none.
@@ -136,7 +142,13 @@ impl ConnectionDraft {
             &self.tls.client_cert,
             &self.tls.client_key,
         ];
-        target.or_else(|| tls.into_iter().find_map(|t| pem_leak(t)))
+        let plain = [&self.name, &self.database, &self.username]
+            .into_iter()
+            .find_map(|t| url_leak(t));
+        target
+            .or(plain)
+            .or_else(|| host_leak(&self.tls.server_name))
+            .or_else(|| tls.into_iter().find_map(|t| pem_leak(t)))
     }
 }
 

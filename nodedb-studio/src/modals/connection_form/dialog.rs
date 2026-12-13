@@ -138,7 +138,7 @@ pub fn ConnectionDialog() -> Element {
                     ConnectionKind::Origin => rsx! {
                         OriginFields { errors: errors.clone() }
                         AuthFields { errors: errors.clone() }
-                        TlsFields {}
+                        TlsFields { errors: errors.clone() }
                     },
                     ConnectionKind::Lite => rsx! { LiteFields { errors: errors.clone() } },
                 }
