@@ -87,13 +87,10 @@ impl Status {
         Ok((mib * 1024.0 * 1024.0).round() as u64)
     }
 
-    fn metric(&self) -> Result<Metric, StudioError> {
-        let name = self.text("metric")?;
-        Metric::from_name(name).ok_or_else(|| {
-            malformed(format!(
-                "the vector index status reports the metric `{name}`, which Studio does not know"
-            ))
-        })
+    /// `None` for a name Studio does not know: the server's metric list
+    /// can grow.
+    fn metric(&self) -> Result<Option<Metric>, StudioError> {
+        Ok(Metric::from_name(self.text("metric")?))
     }
 }
 
@@ -219,7 +216,7 @@ fn target_of(
         None => declared,
     };
     let metric = match (status, &index) {
-        (Some(s), Some(_)) => Some(s.metric()?),
+        (Some(s), Some(_)) => s.metric()?,
         (Some(_), None) | (None, _) => None,
     };
     let population = status.map(|s| s.num("live_count")).transpose()?;
@@ -548,10 +545,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_metric_is_an_error() {
+    /// The server's metric list can grow: a name Studio does not know
+    /// leaves the metric unreported and the rest of the list intact.
+    fn an_unknown_metric_is_not_reported() {
         let rows = with("metric", "warp");
         let rows: Vec<(&str, &str)> = rows.iter().map(|(p, v)| (*p, v.as_str())).collect();
-        let e = target_of(
+        let t = target_of(
             "c",
             &schema(&[]),
             "id",
@@ -559,8 +558,8 @@ mod tests {
             Some("ix".into()),
             Some(&status(&rows)),
         )
-        .expect_err("unknown");
-        assert!(e.to_string().contains("warp"), "{e}");
+        .expect("unknown metric");
+        assert_eq!((t.metric, t.dimensions), (None, Some(3)));
     }
 
     #[test]
