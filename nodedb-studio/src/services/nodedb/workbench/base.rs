@@ -369,7 +369,10 @@ impl WorkbenchData for NodeDbConnectionService {
     }
 
     async fn transaction(&self) -> Result<TxState, StudioError> {
-        self.tx_checked().await
+        // No server call: a read the view drops mid-call would close the
+        // connection, and the server would roll the transaction back. A
+        // statement, COMMIT or ROLLBACK checks an idle connection first.
+        self.tx_state()
     }
 
     async fn begin_transaction(&self, access: TxAccess) -> Result<TxState, StudioError> {

@@ -151,8 +151,8 @@ fn may_run(control: Option<&Control>, database: &str, tx: Option<&Tx>) -> Result
 
 impl NodeDbConnectionService {
     /// Whether the session holds an open transaction. No server call: a
-    /// transaction the server already closed reads open until a statement
-    /// or `tx_checked` finds the loss.
+    /// transaction the server already closed reads open until a statement,
+    /// a COMMIT or a ROLLBACK finds the loss.
     pub(in crate::services::nodedb) fn tx_open(&self) -> bool {
         self.session
             .borrow()
@@ -165,41 +165,6 @@ impl NodeDbConnectionService {
         let session = self.session.borrow();
         let session = session.as_ref().ok_or(StudioError::NotConnected)?;
         Ok(session.tx.as_ref().map_or(TxState::Idle, Tx::state))
-    }
-
-    /// The session's transaction, checked with the server when its
-    /// connection sat idle. A connection the server closed ends the
-    /// transaction: this call reports the loss, and later calls read Idle.
-    pub(in crate::services::nodedb) async fn tx_checked(&self) -> Result<TxState, StudioError> {
-        let (mut lease, id) = {
-            let mut session = self.session.borrow_mut();
-            let s = session.as_mut().ok_or(StudioError::NotConnected)?;
-            let Some(tx) = s.tx.as_ref() else {
-                return Ok(TxState::Idle);
-            };
-            let (state, id, database) = (tx.state(), tx.id, tx.database.clone());
-            if !s.conns.get(&database).is_some_and(|c| c.idle()) {
-                return Ok(state);
-            }
-            // A statement runs on it, so it is in use.
-            let Some(lease) = self.checkout(s, &database) else {
-                return Ok(state);
-            };
-            (lease, id)
-        };
-        match probe(lease.conn()?).await {
-            Ok(read_only) => lease.put_back(|tx| {
-                if let Some(tx) = tx.as_mut().filter(|tx| tx.id == id) {
-                    tx.failed = read_only.is_none();
-                    tx.read_only = read_only.unwrap_or(tx.read_only);
-                }
-                Ok(())
-            }),
-            Err(Gone(detail)) => {
-                lease.end();
-                Err(lost(detail))
-            }
-        }
     }
 
     /// Run one statement on `database` and return the transaction state
@@ -505,20 +470,6 @@ mod tests {
         Instant::now()
             .checked_sub(IDLE_PROBE_AFTER * 2)
             .expect("the clock runs long enough")
-    }
-
-    #[tokio::test]
-    async fn the_state_read_asks_the_server_only_after_idle() {
-        let active = TxState::Active {
-            access: TxAccess::ReadWrite,
-            statements: 0,
-        };
-        // Used just now: no probe, so no network.
-        let svc = holding(Some(tx()), Instant::now());
-        assert_eq!(svc.tx_checked().await.expect("reads"), active);
-        // Idle, but a statement holds the connection: it is in use.
-        let svc = holding(Some(tx()), long_ago());
-        assert_eq!(svc.tx_checked().await.expect("reads"), active);
     }
 
     /// One statement at a time on a database's connection, in a
@@ -1155,6 +1106,40 @@ mod tests {
             assert!(outside(&svc, t).await.is_empty());
         }
 
+        /// The view drops the badge read when it leaves the page. The read
+        /// asks the server nothing, so the transaction and its connection
+        /// stay, and the next statement runs inside it.
+        #[tokio::test]
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_a_cancelled_state_read_keeps_the_transaction() {
+            use std::future::Future;
+            use std::task::Poll;
+            let svc = live().await;
+            let t = "hd7_tx_cancel";
+            seed(&svc, t).await;
+            let insert = |id: &str| q(&format!("INSERT INTO {t} (id, n) VALUES ('{id}', 1)"));
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins");
+            svc.run_query(&insert("a")).await.expect("inserts");
+            if let Some(s) = svc.session.borrow_mut().as_mut() {
+                for c in s.conns.values_mut() {
+                    c.used = super::long_ago();
+                }
+            }
+            {
+                let mut read = std::pin::pin!(svc.transaction());
+                // Polled once, then dropped.
+                let _ = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
+            }
+            let next = svc.run_query(&insert("b")).await.expect("runs inside");
+            assert_eq!(next.tx, active(2));
+            assert!(next.messages.iter().all(|m| m.text != SETTINGS_RESET));
+            assert!(outside(&svc, t).await.is_empty(), "nothing ran outside");
+            svc.commit_transaction().await.expect("commits");
+            assert_eq!(outside(&svc, t).await, ["a", "b"]);
+        }
+
         #[tokio::test]
         #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
         async fn live_tx_a_lost_connection_ends_the_transaction() {
@@ -1167,8 +1152,11 @@ mod tests {
                 .expect("begins");
             svc.run_query(&insert("a")).await.expect("inserts");
             kill_pinned(&svc, true).await;
-            // The badge read finds the loss and reports it once.
-            let lost = svc.transaction().await.expect_err("the loss is reported");
+            // The next statement finds the loss, reports it, and does not run.
+            let lost = svc
+                .run_query(&insert("x"))
+                .await
+                .expect_err("the loss is reported");
             assert!(matches!(lost, StudioError::Connection(_)), "{lost:?}");
             assert_eq!(svc.transaction().await.expect("state"), TxState::Idle);
             assert!(outside(&svc, t).await.is_empty());
