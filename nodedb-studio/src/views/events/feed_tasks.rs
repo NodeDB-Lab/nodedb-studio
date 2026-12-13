@@ -198,11 +198,11 @@ pub async fn delete(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
 }
 
 /// Close this studio's tail when the studio closes: on a database pick, a
-/// connect, a disconnect or a quit. The backend drops the tail's group on
-/// the session and database that opened it. Call once, in `Studio`.
-// ponytail: at a quit the close never runs, and the group stays on the
-// server until a later open cleans it. A synchronous close at exit lifts
-// that.
+/// connect or a disconnect. The backend drops the tail's group on the
+/// session and database that opened it. Call once, in `Studio`.
+// ponytail: at a quit the close never runs. The group stays on the server
+// until a later run on this machine opens a tail on the feed and drops it.
+// A synchronous close at exit lifts that.
 pub fn use_tail_cleanup() {
     let ui = use_context::<EventsUi>().feeds;
     let backend = use_context::<Rc<dyn Backend>>();
