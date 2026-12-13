@@ -48,23 +48,28 @@ fn routed(sql: &str) -> Option<&'static str> {
 
 /// The first `n` words and quoted names of `stmt`, upper-cased, each with
 /// the byte offset where it ends. Whitespace and comments between them are
-/// skipped, and the list stops at anything else. Every delimiter is ASCII,
-/// so the byte scan never splits a character.
+/// skipped, and the list stops at anything else. Whitespace is what the
+/// server trims: any Unicode space, a no-break space included.
 fn leading(stmt: &str, n: usize) -> Vec<(usize, String)> {
     let bytes = stmt.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii();
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
     let mut out = Vec::new();
     let mut at = 0;
-    while at < bytes.len() && out.len() < n {
-        let rest = &bytes[at..];
-        let len = match rest[0] {
-            c if c.is_ascii_whitespace() => 1,
-            b'"' => rest[1..]
-                .iter()
-                .position(|&b| b == b'"')
-                .map_or(rest.len(), |i| i + 2),
-            c if word(c) => rest.iter().position(|&b| !word(b)).unwrap_or(rest.len()),
-            _ => match comment_len(rest) {
+    while out.len() < n {
+        let rest = &stmt[at..];
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        if first.is_whitespace() {
+            at += first.len_utf8();
+            continue;
+        }
+        let len = match first {
+            '"' => rest[1..].find('"').map_or(rest.len(), |i| i + 2),
+            c if word(c) => rest
+                .find(|c: char| c.is_whitespace() || !word(c))
+                .unwrap_or(rest.len()),
+            _ => match comment_len(&bytes[at..]) {
                 0 => break,
                 n => {
                     at += n;
@@ -72,9 +77,7 @@ fn leading(stmt: &str, n: usize) -> Vec<(usize, String)> {
                 }
             },
         };
-        if !rest[0].is_ascii_whitespace() {
-            out.push((at + len, stmt[at..at + len].to_ascii_uppercase()));
-        }
+        out.push((at + len, rest[..len].to_ascii_uppercase()));
         at += len;
     }
     out
@@ -201,6 +204,19 @@ pub(in crate::services::nodedb) fn withheld(sql: &str, error: NodeDbError) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server trims a no-break space, so the statement reaches the user
+    /// parser. Between the first words the server reads plain SQL.
+    #[test]
+    fn a_no_break_space_is_whitespace_as_it_is_for_the_server() {
+        let led = "\u{a0}ALTER USER bob SET PASSWORD 'hunter2'";
+        assert!(bears_secret(led));
+        assert!(!redacted(led).contains("hunter2"));
+        assert!(check_secrets(led).is_ok());
+        let split = "ALTER\u{a0}USER bob SET PASSWORD 'hunter2'";
+        assert!(!redacted(split).contains("hunter2"));
+        assert!(check_secrets(split).is_err());
+    }
 
     #[test]
     fn only_a_user_or_credential_statement_is_redacted_or_refused() {
