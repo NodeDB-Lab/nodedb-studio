@@ -158,7 +158,7 @@ fn drop_rollup(l: &Lifecycle, name: &str, blocked: &mut Vec<String>) -> ReviewIt
 fn late(p: &LatePolicy) -> ReviewItem {
     ReviewItem {
         title: "Change late-data policy".to_string(),
-        sql: "-- NodeDB 0.6.2 has no statement for a late-data policy.".to_string(),
+        sql: "-- NodeDB has no statement for a collection's late-data policy.".to_string(),
         impact: vec![
             format!(
                 "Writes up to {} days late {}.",

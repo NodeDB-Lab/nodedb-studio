@@ -1,15 +1,16 @@
 //! The rollup being defined: its draft, and the checks that decide whether it
 //! can become a definition.
 //!
-//! NodeDB 0.6.2 accepts a rollup over a column that does not exist, a text
-//! column, or a zero bucket, and stores NULLs. So every column is checked
-//! here against the collection's described fields, before anything is sent.
+//! Every column is checked here against the collection's described fields,
+//! so the form names the field at fault before anything is sent. NodeDB
+//! 0.7.0 refuses a missing or a text column too, and still accepts a zero
+//! bucket (`BUCKET '0h'`, checked live).
 
 use crate::models::timeseries::lifecycle::Lifecycle;
 use crate::models::timeseries::rollup::{REFRESH_EVERY, RefreshPolicy, RollupFn, RollupOutput};
 use crate::models::timeseries::{Bucket, ddl, is_identifier};
 
-/// A rollup the user is defining. It reads the raw collection: NodeDB 0.6.2
+/// A rollup the user is defining. It reads the raw collection: NodeDB 0.7.0
 /// builds no rollup from another rollup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollupDraft {
@@ -106,7 +107,7 @@ impl RollupDraft {
                     DraftField::Outputs,
                     format!("{} needs a column.", f.label()),
                 )),
-                // A stored count(col) counts NULL rows too on NodeDB 0.6.2.
+                // A stored count(col) counts NULL rows too on NodeDB 0.7.0.
                 (Some(c), RollupFn::Count) => out.push(bad(
                     DraftField::Outputs,
                     format!("COUNT({c}) would count rows where {c} is NULL. Store COUNT(*)."),

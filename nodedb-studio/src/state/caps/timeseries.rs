@@ -31,9 +31,10 @@ impl TimeseriesCaps {
         }
     }
 
-    /// NodeDB 0.6: no backfill job, no refresh history, no late-data policy,
-    /// no wired archive. The chart shows an empty bucket as a gap.
-    pub fn nodedb_0_6() -> Self {
+    /// NodeDB 0.7.0: no backfill statement, no refresh history, no
+    /// late-data policy on a collection, no archive state. The chart shows
+    /// an empty bucket as a gap.
+    pub fn nodedb_0_7() -> Self {
         Self {
             backfill: false,
             rollup_runs: false,
@@ -101,8 +102,8 @@ mod tests {
     }
 
     #[test]
-    fn nodedb_0_6_hides_what_it_has_no_source_for() {
-        let c = on(TimeseriesCaps::nodedb_0_6());
+    fn nodedb_0_7_hides_what_it_has_no_source_for() {
+        let c = on(TimeseriesCaps::nodedb_0_7());
         assert!(!offers_backfill(Some(&c)));
         assert!(!offers_rollup_runs(Some(&c)));
         assert!(!offers_late_policy(Some(&c)));

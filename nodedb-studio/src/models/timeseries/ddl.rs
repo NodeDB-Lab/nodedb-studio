@@ -1,7 +1,7 @@
 //! The lifecycle statements Studio sends, and shows before it sends them.
 //! One text for the review, the mock, and the server.
 //!
-//! Every statement here exists on NodeDB 0.6.2. The callers check names
+//! Every statement here exists on NodeDB 0.7.0. The callers check names
 //! (`is_identifier`) and pass only closed values: a bucket from `Bucket`, a
 //! refresh from `REFRESH_EVERY` or a fixed policy, a whole number of days.
 //! Nothing here quotes free text.
@@ -44,7 +44,8 @@ pub fn refresh_rollup(name: &str) -> String {
 }
 
 /// A policy with one raw tier. Studio never writes `WITH (retention=...)` on
-/// a collection: NodeDB 0.6.2 accepts it and enforces nothing.
+/// a collection: NodeDB 0.6.2 accepted it and enforced nothing, and whether
+/// 0.7.0 enforces it is unconfirmed.
 pub fn create_retention(policy: &str, collection: &str, raw_keep: Retention) -> String {
     format!(
         "CREATE RETENTION POLICY {policy} ON {collection} (RAW RETAIN '{}')",

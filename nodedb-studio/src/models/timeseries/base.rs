@@ -324,9 +324,8 @@ pub fn sql_literal(text: &str) -> String {
 /// filter value as `$3` on. One text for the preview and the server. The
 /// caller passes names it checked: they are written as given.
 ///
-/// NodeDB 0.6.2 answers this one shape correctly. It ignores an alias on an
-/// aggregate, so none is written: the server names the column `avg(v)`. The
-/// row count `count(*)` rides along to tell a bucket of NULLs from no bucket.
+/// No alias is written: NodeDB names the column `avg(v)`. The row count
+/// `count(*)` rides along to tell a bucket of NULLs from no bucket.
 pub fn chart_sql(
     collection: &str,
     time: &str,

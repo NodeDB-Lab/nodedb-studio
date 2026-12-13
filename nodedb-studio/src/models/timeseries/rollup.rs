@@ -40,8 +40,8 @@ impl RefreshPolicy {
 }
 
 /// An aggregate a rollup stores. Studio never derives an average from a
-/// stored sum and count: a NodeDB 0.6.2 rollup's `count(col)` counts rows
-/// whose value is NULL, which its `sum` skips.
+/// stored sum and count: a NodeDB 0.7.0 rollup's `count(col)` counts rows
+/// whose value is NULL, which its `sum` skips (checked live).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RollupFn {
     Sum,

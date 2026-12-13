@@ -6,7 +6,7 @@
 //! and read `None` until the server reports them.
 //!
 //! Raw retention is a retention policy. A policy and a rollup are created
-//! and dropped, never edited: NodeDB 0.6.2 has no statement that changes
+//! and dropped, never edited: NodeDB 0.7.0 has no statement that changes
 //! one's retention, outputs, or grouping.
 
 use crate::models::timeseries::is_identifier;
