@@ -252,12 +252,9 @@ pub fn JobDetails(
                         let (backend, id) = (backend.clone(), job_for_edit.as_ref().map(|j| j.id.clone()));
                         move |_| {
                             let Some(id) = id.clone() else { return };
-                            if catch_up && !enabled {
-                                ui.write().confirm_enable = Some(id);
-                                return;
-                            }
+                            let Some(to) = ui.write().toggle(&id, enabled, catch_up) else { return };
                             let backend = backend.clone();
-                            spawn_forever(async move { job_tasks::set_enabled(ui, backend, id, !enabled, catch_up).await });
+                            spawn_forever(async move { job_tasks::set_enabled(ui, backend, id, to, catch_up).await });
                         }
                     },
                     if enabled {

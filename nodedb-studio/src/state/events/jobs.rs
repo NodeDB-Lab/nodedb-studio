@@ -96,6 +96,17 @@ impl JobsUi {
         self.epoch += 1;
     }
 
+    /// What a click on Enable or Disable of job `id` sends: the state to
+    /// set, or `None` when Enable waits for a confirm. `catch_up` as in
+    /// `enabled_set`: then Enable records `id` in `confirm_enable`.
+    pub fn toggle(&mut self, id: &str, enabled: bool, catch_up: bool) -> Option<bool> {
+        if catch_up && !enabled {
+            self.confirm_enable = Some(id.to_string());
+            return None;
+        }
+        Some(!enabled)
+    }
+
     /// The job the details show, from the `listed` jobs: the selected one,
     /// else the first. None while drafting, and none while an edit's job is
     /// not listed: an action must not land on another job.
@@ -252,5 +263,18 @@ mod tests {
         let idle = JobsUi::default();
         assert_eq!(idle.shown(&others), others.first().map(|j| j.id.clone()));
         assert_eq!(idle.gone(&others), None);
+    }
+
+    /// On NodeDB, Enable sends nothing until it is confirmed. Disable, and
+    /// Enable on the mock, send at once.
+    #[test]
+    fn enable_on_nodedb_waits_for_a_confirm() {
+        let mut ui = JobsUi::default();
+        assert_eq!(ui.toggle("a", false, true), None);
+        assert_eq!(ui.confirm_enable.as_deref(), Some("a"));
+        let mut ui = JobsUi::default();
+        assert_eq!(ui.toggle("a", true, true), Some(false));
+        assert_eq!(ui.toggle("a", false, false), Some(true));
+        assert_eq!(ui.confirm_enable, None);
     }
 }
