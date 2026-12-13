@@ -14,7 +14,7 @@ use crate::services::backend::Backend;
 use crate::state::designer::{DesignerState, Inspector, InspectorTab};
 use crate::views::designer::card::index_icon;
 use crate::views::designer::ddl_view::Ddl;
-use crate::views::designer::properties::{InspectorHead, InspectorTabs, change_of_index, use_tab};
+use crate::views::designer::properties::{InspectorHead, InspectorTabs, staged_index, use_tab};
 use crate::views::designer::tasks;
 
 fn metric_of(label: &str) -> VectorMetric {
@@ -357,10 +357,12 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
 pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingChange>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let state = use_context::<Signal<DesignerState>>();
-    let Some(index) = schema.index(&name).cloned() else {
+    // The catalog can hold an index of the same name. An edit starts from
+    // what is staged.
+    let (change_id, index) = staged_index(&pending, &name).unzip();
+    let Some(index) = index.or_else(|| schema.index(&name).cloned()) else {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
-    let change_id = change_of_index(&pending, &name).map(|c| c.id.clone());
     let (error, staging) = {
         let s = state.read();
         (s.form_error.clone(), s.staging)
@@ -471,15 +473,16 @@ mod tests {
     use super::*;
     use crate::models::collection::Attached;
     use crate::models::designer::new::NewCollection;
-    use crate::models::schema::FieldType;
+    use crate::models::designer::{DesignIndex, ObjectState};
+    use crate::models::schema::{FieldType, IndexKind};
     use crate::services::nodedb::NodeDbConnectionService;
     use crate::state::caps::designer::DesignerCaps;
     use crate::state::connection::ActiveConnection;
     use crate::state::gates::test_caps;
 
-    fn render(caps: DesignerCaps, applied: bool) -> String {
+    fn render(caps: DesignerCaps, applied: bool, pending: Vec<PendingChange>) -> String {
         #[derive(Clone, PartialEq)]
-        struct Seed(DesignerCaps, bool);
+        struct Seed(DesignerCaps, bool, Vec<PendingChange>);
         fn app(seed: Seed) -> Element {
             let mut caps = test_caps();
             caps.designer_caps = seed.0;
@@ -505,18 +508,23 @@ mod tests {
             let mut form = NewCollection::blank("default");
             form.name = "a".into();
             form.add_field("body", FieldType::String { max: None }, false, false);
+            let mut other = form.clone();
+            other.name = "b".into();
+            let other = other.to_design().applied();
             form.set_attached(Attached::FullText, true);
             let mut c = form.to_design();
             if seed.1 {
                 c = c.applied();
             }
             let schema = DesignSchema {
-                collections: vec![c],
+                collections: vec![c, other],
                 ..DesignSchema::default()
             };
-            rsx! { IndexInspector { name: "idx_a_body", schema, pending: vec![] } }
+            // As the page draws it.
+            let schema = schema.with_pending(&seed.2);
+            rsx! { IndexInspector { name: "idx_a_body", schema, pending: seed.2 } }
         }
-        let mut dom = VirtualDom::new_with_props(app, Seed(caps, applied));
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, applied, pending));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -526,13 +534,38 @@ mod tests {
     #[test]
     fn an_index_that_exists_on_a_server_shows_no_statement() {
         let real = DesignerCaps::nodedb_0_7();
-        let html = render(real, true);
+        let html = render(real, true, vec![]);
         assert!(html.contains("Applied to database"), "{html}");
         assert!(!html.contains("DDL") && !html.contains("CREATE"), "{html}");
-        let html = render(real, false);
+        let html = render(real, false, vec![]);
         assert!(html.contains("Not applied to database"), "{html}");
         assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
-        let html = render(DesignerCaps::all(), true);
+        let html = render(DesignerCaps::all(), true, vec![]);
         assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
+    }
+
+    /// The catalog can hold an index of the staged one's name: another
+    /// session made it, or an apply lost its answer. A rename starts from
+    /// what Properties shows, and the catalog does not list UNIQUE.
+    #[test]
+    fn a_staged_index_shows_itself_not_the_one_of_its_name() {
+        let staged = PendingChange {
+            id: "chg-1".into(),
+            kind: ChangeKind::CreateIndex(DesignIndex {
+                name: "idx_a_body".into(),
+                collection: "b".into(),
+                kind: IndexKind::Secondary,
+                unique: Some(true),
+                fields: vec!["body".into()],
+                vector: None,
+                declared: None,
+                state: ObjectState::Draft,
+            }),
+        };
+        let html = render(DesignerCaps::nodedb_0_7(), true, vec![staged]);
+        assert!(html.contains("Unique index"), "{html}");
+        assert!(html.contains("Not applied to database"), "{html}");
+        assert!(html.contains("Discard draft"), "{html}");
+        assert!(html.contains("CREATE UNIQUE INDEX"), "{html}");
     }
 }

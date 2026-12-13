@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize};
 use crate::models::designer::change::{ChangeKind, PendingChange};
-use crate::models::designer::{DesignSchema, ObjectState};
+use crate::models::designer::{DesignIndex, DesignSchema, ObjectState};
 use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{DesignerState, Inspector, InspectorTab, Target};
 use crate::state::gates::use_caps;
@@ -63,11 +63,12 @@ pub fn InspectorTabs(active: InspectorTab, ddl: bool) -> Element {
     }
 }
 
-/// The staged change that creates index `name`, if one does.
-pub fn change_of_index<'a>(pending: &'a [PendingChange], name: &str) -> Option<&'a PendingChange> {
-    pending
-        .iter()
-        .find(|p| matches!(&p.kind, ChangeKind::CreateIndex(i) if i.name == name))
+/// The staged index `name`, with the id of its change.
+pub fn staged_index(pending: &[PendingChange], name: &str) -> Option<(String, DesignIndex)> {
+    pending.iter().find_map(|p| match &p.kind {
+        ChangeKind::CreateIndex(i) => (i.name == name).then(|| (p.id.clone(), i.clone())),
+        ChangeKind::CreateCollection(_) | ChangeKind::AddReference(_) => None,
+    })
 }
 
 #[component]
