@@ -18,11 +18,13 @@ use nodedb_types::protocol::AuthMethod as WireAuth;
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
+use crate::services::nodedb::designer::DesignKey;
 use crate::services::nodedb::feeds::tail::Tail;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
 use crate::state::dashboards::Dashboards;
+use crate::state::staged_changes::StagedChanges;
 use crate::state::workbench_records::WorkbenchRecords;
 
 /// The backend that talks to a NodeDB server.
@@ -61,6 +63,9 @@ pub struct NodeDbConnectionService {
     /// orders the close's DROP and the open's CREATE of a group by its own
     /// lock, not by the order Studio sends them.
     pub(super) closing: RefCell<HashSet<String>>,
+    /// The Designer's staged changes.
+    // ponytail: memory only, like `libraries`.
+    pub(super) designs: RefCell<HashMap<DesignKey, StagedChanges>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.

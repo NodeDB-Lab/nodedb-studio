@@ -18,7 +18,7 @@ use crate::services::nodedb::explorer::arrays::no_array_source;
 use crate::services::nodedb::sql::quoted;
 
 /// `SHOW COLLECTIONS` reports an array with this `partition_strategy`.
-const ARRAY_STRATEGY: &str = "array";
+pub(in crate::services::nodedb) const ARRAY_STRATEGY: &str = "array";
 
 fn malformed(reason: String) -> StudioError {
     StudioError::MalformedRows { reason }
@@ -90,7 +90,10 @@ pub(in crate::services::nodedb) fn decode_indexes(
 }
 
 /// The capabilities a collection's indexes attach.
-fn attached_of(indexes: &[IndexRow], collection: &str) -> Vec<Attached> {
+pub(in crate::services::nodedb) fn attached_of(
+    indexes: &[IndexRow],
+    collection: &str,
+) -> Vec<Attached> {
     let has = |kind: &str| {
         indexes
             .iter()
@@ -113,7 +116,7 @@ fn attached_of(indexes: &[IndexRow], collection: &str) -> Vec<Attached> {
 /// (`ColumnType::from_declared_type`), so every spelling the server accepts
 /// maps. A type with no Studio counterpart reads as `Json` (any value). The
 /// server reports no geometry SRID, so it reads as `None`.
-fn parse_type(raw: &str) -> FieldType {
+pub(in crate::services::nodedb) fn parse_type(raw: &str) -> FieldType {
     let Some(ty) = ColumnType::from_declared_type(raw) else {
         return FieldType::Json;
     };
@@ -175,7 +178,7 @@ fn cell_format(ty: FieldType, is_id: bool) -> CellFormat {
     }
 }
 
-fn index_kind(kind: &str) -> IndexKind {
+pub(in crate::services::nodedb) fn index_kind(kind: &str) -> IndexKind {
     match kind {
         "vector" => IndexKind::Vector,
         "fulltext" => IndexKind::FullText,

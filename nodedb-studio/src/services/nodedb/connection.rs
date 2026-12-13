@@ -39,13 +39,13 @@ struct Probe {
 }
 
 /// Who the server says the session is.
-struct Identity {
+pub(super) struct Identity {
     user: String,
     /// The tenant the user belongs to. Two tenants can each have a user of
     /// the same name.
     tenant_id: String,
     /// The role line: `superuser`, or the roles the user holds.
-    role: String,
+    pub(super) role: String,
     /// A superuser or a tenant admin. Only they may list databases.
     admin: bool,
 }
@@ -95,7 +95,7 @@ fn database_name(saved: &str) -> String {
     }
 }
 
-async fn identity_of(client: &NativeClient) -> Result<Identity, StudioError> {
+pub(super) async fn identity_of(client: &NativeClient) -> Result<Identity, StudioError> {
     let table = to_table(&client.query("SHOW SESSION").await?);
     let rows = decode_rows(
         &table,
