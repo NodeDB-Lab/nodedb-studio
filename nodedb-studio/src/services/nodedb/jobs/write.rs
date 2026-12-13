@@ -242,6 +242,8 @@ mod tests {
             "BEGIN UPSERT INTO t (id) VALUES ('a'); END; DELETE FROM orders WHERE id = 'x'",
             "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- note\nDELETE FROM orders",
             "UPSERT INTO t (id) VALUES ('a'); DELETE FROM orders",
+            // The server reads END inside a dollar quote and splits after it.
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END x $$ end $$; DELETE FROM orders",
         ] {
             let mut f = form();
             f.sql = Some(body.into());

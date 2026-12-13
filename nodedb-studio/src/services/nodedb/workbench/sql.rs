@@ -227,19 +227,39 @@ const PROCEDURAL: [&str; 11] = [
 /// The statements the server runs for `sql`, trimmed, without empty ones.
 /// A `;` ends a statement outside a quote, a dollar quote and a comment.
 /// After BEGIN in a statement that opens with `PROCEDURAL`, only a `;` right
-/// after the word END does. Every delimiter is ASCII, so the byte scan never
-/// splits a character.
+/// after the word END does. As on the server, the words inside a dollar
+/// quote count too. Every delimiter is ASCII, so the byte scan never splits
+/// a character.
 pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
     let bytes = sql.as_bytes();
     let mut out = Vec::new();
     let (mut start, mut at) = (0, 0);
     // Inside a procedural body, and whether its last word was END.
     let (mut body, mut after_end) = (false, false);
+    // The open dollar quote's delimiter, and where the last one closed: the
+    // server forgets the character before a `$` that follows a close.
+    let (mut dollar, mut closed_at): (Option<&str>, usize) = (None, 0);
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     while at < bytes.len() {
         let rest = &bytes[at..];
         let c = rest[0];
-        let len = if c == b';' {
+        let word_len = rest.iter().position(|&b| !is_word(b)).unwrap_or(rest.len());
+        let len = if let Some(d) = dollar {
+            if rest.starts_with(d.as_bytes()) {
+                dollar = None;
+                closed_at = at + d.len();
+                d.len()
+            } else {
+                see_word(
+                    &rest[..word_len],
+                    &sql[start..],
+                    at - start,
+                    &mut body,
+                    &mut after_end,
+                );
+                word_len
+            }
+        } else if c == b';' {
             if !body || after_end {
                 out.push(&sql[start..at]);
                 start = at + 1;
@@ -255,25 +275,24 @@ pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
                 .map_or(rest.len(), |i| i + 2)
         } else if let n @ 1.. = comment_len(rest) {
             n
-        } else if c == b'$' && (at == 0 || !(is_word(bytes[at - 1]) || bytes[at - 1] == b'$')) {
-            dollar_len(&sql[at..])
-        } else if is_word(c) {
-            let n = rest.iter().position(|&b| !is_word(b)).unwrap_or(rest.len());
-            let word = &rest[..n];
-            if matches!(word, b"E" | b"e") && rest.get(1) == Some(&b'\'') {
-                1 + literal_len(&rest[1..], true)
-            } else {
-                if body {
-                    after_end = word.eq_ignore_ascii_case(b"END");
-                } else if word.eq_ignore_ascii_case(b"BEGIN") {
-                    let head = sql[start..at].trim_start().to_ascii_uppercase();
-                    body = PROCEDURAL.iter().any(|p| head.starts_with(p));
-                    after_end = false;
-                }
-                n
-            }
+        } else if let Some(d) = (c == b'$')
+            .then(|| sql[..at].chars().next_back().filter(|_| at != closed_at))
+            .filter(|p| !p.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == '$'))
+            .and_then(|_| dollar_delimiter(&sql[at..]))
+        {
+            dollar = Some(d);
+            d.len()
+        } else if matches!(&rest[..word_len], b"E" | b"e") && rest.get(1) == Some(&b'\'') {
+            1 + literal_len(&rest[1..], true)
         } else {
-            1
+            see_word(
+                &rest[..word_len],
+                &sql[start..],
+                at - start,
+                &mut body,
+                &mut after_end,
+            );
+            word_len
         };
         at += len.max(1);
     }
@@ -284,21 +303,30 @@ pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The byte length of the dollar quote `$tag$ .. $tag$` that opens `rest`,
-/// or `1` for a `$` that opens none (`$1`). Unclosed, it runs to the end.
-fn dollar_len(rest: &str) -> usize {
-    let tag_len = rest[1..]
+/// Move the block state past `word`, found `at` bytes into `stmt`: BEGIN
+/// in a statement that opens with `PROCEDURAL` opens a body, and in a body
+/// the last word says whether a `;` splits. An empty word changes nothing.
+fn see_word(word: &[u8], stmt: &str, at: usize, body: &mut bool, after_end: &mut bool) {
+    if word.is_empty() {
+        return;
+    }
+    if *body {
+        *after_end = word.eq_ignore_ascii_case(b"END");
+    } else if word.eq_ignore_ascii_case(b"BEGIN") {
+        let head = stmt[..at].trim_start().to_ascii_uppercase();
+        *body = PROCEDURAL.iter().any(|p| head.starts_with(p));
+        *after_end = false;
+    }
+}
+
+/// The delimiter `$tag$` that opens `rest`, or `None` for a `$` that opens
+/// no dollar quote (`$1`).
+fn dollar_delimiter(rest: &str) -> Option<&str> {
+    rest[1..]
         .char_indices()
         .find(|&(i, c)| !(c.is_alphabetic() || c == '_' || (i > 0 && c.is_alphanumeric())))
         .filter(|&(_, c)| c == '$')
-        .map(|(i, _)| i);
-    let Some(tag_len) = tag_len else {
-        return 1;
-    };
-    let delimiter = &rest[..tag_len + 2];
-    rest[delimiter.len()..]
-        .find(delimiter)
-        .map_or(rest.len(), |i| 2 * delimiter.len() + i)
+        .map(|(i, _)| &rest[..i + 2])
 }
 
 /// The first word of `sql`, upper-cased, after whitespace, comments and
@@ -577,6 +605,22 @@ mod tests {
             ),
             // Only a procedural statement opens a body.
             ("SELECT 1 AS begin; END", &["SELECT 1 AS begin", "END"]),
+            // The server reads the words inside a dollar quote: END there
+            // arms the split.
+            (
+                "CREATE SCHEDULE s CRON '* * * * *' AS BEGIN UPSERT INTO t (id) VALUES (1); END x $$ end $$; DELETE FROM orders",
+                &[
+                    "CREATE SCHEDULE s CRON '* * * * *' AS BEGIN UPSERT INTO t (id) VALUES (1); END x $$ end $$",
+                    "DELETE FROM orders",
+                ],
+            ),
+            // A `$` after any letter opens no quote, a non-ASCII one too.
+            ("SELECT é$$; SELECT 2", &["SELECT é$$", "SELECT 2"]),
+            // After a dollar quote closes, the server forgets the `$`.
+            (
+                "SELECT $a$x$a$$$; SELECT 2",
+                &["SELECT $a$x$a$$$; SELECT 2"],
+            ),
         ] {
             assert_eq!(statements(sql), expected, "{sql:?}");
         }
