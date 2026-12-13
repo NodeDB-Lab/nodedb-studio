@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use crate::components::modal::Modal;
 use crate::services::backend::Backend;
 use crate::state::connection::Stamp;
-use crate::state::explorer::RecordsEpoch;
+use crate::state::explorer::{RecordView, RecordsEpoch};
 use crate::state::gates::{shows_revisions, use_caps};
 use crate::state::record_editor::{DeleteRequest, DeleteTarget, EditorError};
 use crate::state::ui::ModalKind;
@@ -34,6 +34,7 @@ pub fn ConfirmDelete() -> Element {
     let mut modal = use_context::<Signal<Option<ModalKind>>>();
     let backend = use_context::<Rc<dyn Backend>>();
     let epoch = use_context::<RecordsEpoch>();
+    let mut view = use_context::<Signal<RecordView>>();
     use_drop(move || request.set(None));
     let show_revisions = shows_revisions(use_caps().as_ref());
 
@@ -75,6 +76,12 @@ pub fn ConfirmDelete() -> Element {
                 }
                 match result {
                     Ok(()) => {
+                        // Else the details panel reads the removed record.
+                        if let DeleteTarget::Record { id, .. } = &current.target
+                            && view.peek().record.as_ref() == Some(id)
+                        {
+                            view.write().record = None;
+                        }
                         modal.set(None);
                     }
                     Err(e) => {

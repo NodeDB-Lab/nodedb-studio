@@ -212,7 +212,7 @@ pub fn TopicsTab() -> Element {
                             MessagesPanel { topic: t }
                         } else {
                             div { class: "toolbar nowrap summary-bar",
-                                span { class: "summary-text",
+                                span { class: "summary-text whole",
                                     "This server reads a topic only through a consumer group, so Studio does not list its messages."
                                 }
                                 div { class: "toolbar-spacer" }

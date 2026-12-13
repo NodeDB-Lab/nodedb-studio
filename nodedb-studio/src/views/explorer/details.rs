@@ -356,11 +356,7 @@ fn KvDetails(
         nodedb_types::Value::Bytes(b) => format!("<{} bytes>", b.len()),
         other => pretty(other, &[]),
     };
-    let size = record
-        .get("size")
-        .and_then(|v| v.as_i64())
-        .map(bytes_label)
-        .unwrap_or_default();
+    let size = record.get("size").and_then(|v| v.as_i64()).map(bytes_label);
     let ttl = ttl_label(record.get("ttl").and_then(|v| v.as_i64()));
     let badge = if kind == "json" {
         "JSON".to_string()
@@ -371,11 +367,15 @@ fn KvDetails(
         div { class: "inspector",
             div { class: "inspector-head",
                 h3 { class: "inspector-title mono", "{record.id}" }
-                span { class: "badge blue", "{badge}" }
+                if !badge.is_empty() {
+                    span { class: "badge blue", "{badge}" }
+                }
             }
             JsonView { text: text.clone() }
             div { class: "kv kv-compact",
-                div { class: "kv-row", span { "Size" } span { "{size}" } }
+                if let Some(size) = size {
+                    div { class: "kv-row", span { "Size" } span { "{size}" } }
+                }
                 div { class: "kv-row", span { "TTL" } span { "{ttl}" } }
             }
             div { class: "stack-actions",

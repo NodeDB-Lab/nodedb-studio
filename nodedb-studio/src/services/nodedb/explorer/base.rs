@@ -210,14 +210,18 @@ pub(in crate::services::nodedb) fn schema_of(
             ))
         },
     )?;
-    // A schemaless collection reports only `id` and `document`: no declared fields.
+    // A schemaless collection declares no fields. It reports `id`, then each
+    // field that inserts wrote, as `any`, or `document` when it is empty.
     let declared = profile != Profile::Document;
     let synthetic_id = matches!(profile, Profile::KeyValue | Profile::Timeseries);
     let mut schema = CollectionSchema::new(collection);
+    let mut seen: Vec<&String> = Vec::new();
     for (name, raw, nullable, pk) in &rows {
         if name.starts_with("__") || !declared {
             if *pk {
                 schema.id_field = Some(name.clone());
+            } else if raw == "any" {
+                seen.push(name);
             }
             continue;
         }
@@ -256,6 +260,11 @@ pub(in crate::services::nodedb) fn schema_of(
                 field: id.clone(),
                 format: CellFormat::Id,
             })
+            .chain(seen.iter().map(|name| ColumnSpec {
+                header: name.to_string(),
+                field: name.to_string(),
+                format: CellFormat::Preview,
+            }))
             .collect()
     };
     schema.filter_fields = schema
@@ -620,6 +629,19 @@ mod tests {
         let s = schema_of("c", Profile::Document, &d, &[]).expect("schema");
         assert!(s.fields.is_empty() && !s.typed_headers);
         assert_eq!(s.columns.len(), 1);
+
+        let d = table(
+            DESCRIBE,
+            &[
+                &["id", "TEXT", "false", "true"],
+                &["city", "any", "true", "false"],
+                &["__storage", "document_schemaless", "false", "false"],
+            ],
+        );
+        let s = schema_of("c", Profile::Document, &d, &[]).expect("schema");
+        assert!(s.fields.is_empty());
+        let shown: Vec<&str> = s.columns.iter().map(|c| c.field.as_str()).collect();
+        assert_eq!(shown, ["id", "city"]);
 
         let t = table(
             DESCRIBE,
