@@ -82,6 +82,11 @@ impl RollupDraft {
                 DraftField::Name,
                 "Name the rollup with lowercase letters, digits, and underscores.",
             ));
+        } else if name.starts_with("_policy_") {
+            out.push(bad(
+                DraftField::Name,
+                "Names that start with `_policy_` belong to retention policy tiers.",
+            ));
         } else if l.inputs().iter().any(|n| n == name) {
             out.push(bad(
                 DraftField::Name,
@@ -221,6 +226,17 @@ mod tests {
         let mut p = crate::models::timeseries::lifecycle::RetentionDraft::new(&lifecycle());
         p.name = "Sales_Retention".into();
         assert!(p.issue().is_some());
+    }
+
+    /// Studio takes a rollup named `_policy_<p>_tier<n>` for a retention
+    /// policy's tier, so a user's rollup cannot take such a name.
+    #[test]
+    fn a_policy_tier_name_is_refused() {
+        let mut d = draft();
+        d.name = "_policy_x_tier1".into();
+        assert_eq!(fields(&d), [DraftField::Name]);
+        d.name = "_policy_mine".into();
+        assert_eq!(fields(&d), [DraftField::Name]);
     }
 
     #[test]
