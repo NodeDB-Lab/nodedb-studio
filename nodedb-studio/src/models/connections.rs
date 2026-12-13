@@ -271,7 +271,7 @@ pub struct ConnectionEvent {
 }
 
 /// The ports Origin servers listen on by default, for the dialog's first value.
-pub const DEFAULT_ORIGIN_PORT: u16 = 7432;
+pub const DEFAULT_ORIGIN_PORT: u16 = nodedb_types::protocol::DEFAULT_NATIVE_PORT;
 
 #[cfg(test)]
 mod tests {
