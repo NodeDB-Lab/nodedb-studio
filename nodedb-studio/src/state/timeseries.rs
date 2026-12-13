@@ -287,6 +287,8 @@ pub struct LifeUi {
     pub notice: Option<Notice>,
     /// Counts applied changes and queued refreshes, so reads repeat.
     pub epoch: u32,
+    /// A rollup refresh is waiting for the server. One runs at a time.
+    pub refreshing: bool,
 }
 
 /// The state of a dry run.

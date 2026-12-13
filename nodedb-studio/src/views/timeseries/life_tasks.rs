@@ -98,8 +98,12 @@ pub async fn refresh_now(
     collection: String,
     rollup: String,
 ) {
+    if std::mem::replace(&mut life.write().refreshing, true) {
+        return;
+    }
     let result = backend.refresh_rollup(&collection, &rollup).await;
     let mut w = life.write();
+    w.refreshing = false;
     match result {
         Ok(receipt) => {
             w.epoch += 1;
@@ -132,6 +136,26 @@ mod tests {
             .build()
             .expect("a runtime")
             .block_on(fut)
+    }
+
+    /// A click while a refresh runs sends nothing. The flag clears when
+    /// the server answers.
+    #[test]
+    fn a_refresh_runs_once_at_a_time() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let backend: Rc<dyn Backend> = Rc::new(MockConnectionService::ready());
+            let mut life = Signal::new(LifeUi::default());
+            let run =
+                move || refresh_now(life, backend.clone(), "sales".into(), "sales_hourly".into());
+            life.write().refreshing = true;
+            block_on(run());
+            assert_eq!((life.peek().epoch, life.peek().notice.is_none()), (0, true));
+            life.write().refreshing = false;
+            block_on(run());
+            assert_eq!((life.peek().epoch, life.peek().refreshing), (1, false));
+        });
     }
 
     /// A change queued while the review sheet is open was never reviewed:

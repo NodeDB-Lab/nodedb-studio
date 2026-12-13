@@ -334,6 +334,7 @@ pub fn LifecycleTab() -> Element {
                                 tier: selected_tier(&l.tiers(), ui.selected.as_deref()).clone(),
                                 tab: ui.tab,
                                 runs,
+                                refreshing: ui.refreshing,
                                 on_tab: move |t| life.write().tab = t,
                                 on_refresh: {
                                     let (backend, coll, name) = (backend.clone(), coll.clone(), tier_name.clone());

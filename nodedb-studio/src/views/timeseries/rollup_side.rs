@@ -21,6 +21,8 @@ pub fn RollupBody(
     tab: RollupTab,
     runs: Vec<RollupRun>,
     on_tab: EventHandler<RollupTab>,
+    /// A refresh is waiting for the server.
+    refreshing: bool,
     on_refresh: EventHandler<()>,
     on_drop: EventHandler<()>,
     on_explore: EventHandler<()>,
@@ -126,10 +128,10 @@ pub fn RollupBody(
             div { class: "ts-rollup-actions",
                 button {
                     class: "btn primary",
-                    disabled: blocked.is_some(),
+                    disabled: blocked.is_some() || refreshing,
                     title: blocked.clone().unwrap_or_else(|| "Fold the rows the rollup has not folded yet.".to_string()),
                     onclick: move |_| on_refresh.call(()),
-                    "Refresh now"
+                    if refreshing { "Refreshing…" } else { "Refresh now" }
                 }
                 button {
                     class: "btn",
