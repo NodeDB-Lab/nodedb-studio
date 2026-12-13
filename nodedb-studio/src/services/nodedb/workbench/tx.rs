@@ -178,6 +178,7 @@ impl NodeDbConnectionService {
     ) -> Result<Ran, StudioError> {
         // 0.7.0 reads a closing `;` into the value of SET, SHOW and RESET:
         // `SET x = 'a';` stores `a';`.
+        let _running = self.running_statement();
         let sql = sql.trim_end().trim_end_matches(';').trim_end();
         check_secrets(sql)?;
         // The server runs each statement of the text in turn. Studio moves its
@@ -269,6 +270,7 @@ impl NodeDbConnectionService {
         database: &str,
         sql: &str,
     ) -> Result<Ran, StudioError> {
+        let _running = self.running_statement();
         let mut lease = self
             .take(database, |_, tx| match tx {
                 Some(_) => Err(StudioError::TransactionOpen),
@@ -339,6 +341,7 @@ impl NodeDbConnectionService {
         &self,
         commit: bool,
     ) -> Result<Ran, StudioError> {
+        let _running = self.running_statement();
         let (database, id) = {
             let session = self.session.borrow();
             let s = session.as_ref().ok_or(StudioError::NotConnected)?;
@@ -561,6 +564,73 @@ mod tests {
         );
         let select = svc.select_database("other").await;
         assert!(select.is_err() && !saving(&select), "{select:?}");
+    }
+
+    /// While a statement or a plan the session sent is unanswered, a connect
+    /// and a database switch are refused. Once it ends, a connect goes ahead.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_running_statement() {
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        use crate::models::workbench::QueryRequest;
+        use crate::models::workbench::console::Protocol;
+        use crate::models::workbench::query_plan::ExplainMode;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        let running = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("statement is still running"));
+        let query = QueryRequest {
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+            database: String::new(),
+            page: 0,
+            page_size: 10,
+        };
+        let calls: [Pin<Box<dyn Future<Output = ()> + '_>>; 3] = [
+            Box::pin(async {
+                let _ = svc.run_query(&query).await;
+            }),
+            Box::pin(async {
+                let _ = svc.console_run(Protocol::Sql, "", "SELECT 1").await;
+            }),
+            Box::pin(async {
+                let _ = svc.explain(&query, ExplainMode::Explain).await;
+            }),
+        ];
+        for mut call in calls {
+            let first = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+            assert!(first.is_pending());
+            let connect = svc.connect("anything", &creds).await.map(|_| ());
+            let select = svc.select_database("other").await;
+            assert!(
+                running(&connect) && running(&select),
+                "{connect:?} {select:?}"
+            );
+            drop(call);
+            let connect = svc.connect("anything", &creds).await.map(|_| ());
+            assert!(
+                matches!(connect, Err(StudioError::NotConnected)),
+                "{connect:?}"
+            );
+        }
+        // A plan with no answer ends at its limit and lets go of its guard.
+        let plan = svc.explain(&query, ExplainMode::Explain).await;
+        assert!(
+            matches!(&plan, Err(e) if e.to_string().contains("no plan within")),
+            "{plan:?}"
+        );
+        assert_eq!(svc.running.get(), 0);
+        // Once the guard drops, a database switch goes ahead.
+        let svc = holding(None, Instant::now());
+        let held = svc.running_statement();
+        let select = svc.select_database("other").await;
+        assert!(running(&select), "{select:?}");
+        drop(held);
+        let select = svc.select_database("other").await;
+        assert!(select.is_err() && !running(&select), "{select:?}");
     }
 
     /// A closed connection takes its transaction with it, and the next

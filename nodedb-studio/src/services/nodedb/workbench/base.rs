@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use async_trait::async_trait;
-use nodedb_client::{NodeDb, QueryResult};
+use nodedb_client::{NodeDb, NodeDbError, QueryResult};
 use nodedb_types::Value;
 
 use crate::models::collection::Profile;
@@ -24,6 +24,7 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
+use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 use crate::services::nodedb::workbench::secret::{bears_secret, no_plan, redacted};
 use crate::services::nodedb::workbench::sql::{is_plain_read, statements};
 use crate::services::workbench_data::WorkbenchData;
@@ -308,10 +309,23 @@ impl WorkbenchData for NodeDbConnectionService {
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
         let client = self.client(Some(&request.database))?;
+        let _running = self.running_statement();
         // The server matches `EXPLAIN ` in upper case only.
-        let result = client
-            .execute_sql(&format!("EXPLAIN {sql}"), &values)
-            .await?;
+        let text = format!("EXPLAIN {sql}");
+        let explain = client.execute_sql(&text, &values);
+        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
+        let Ok(result) = tokio::time::timeout(limit, explain).await else {
+            // The pool's ping has no time limit: the next call on this
+            // database would wait behind the stuck one.
+            if let Some(s) = self.session.borrow_mut().as_mut() {
+                let database = s.database_or_default(&request.database);
+                s.drop_client(&database);
+            }
+            return Err(StudioError::Connection(
+                NodeDbError::sync_connection_failed(format!("no plan within {STATEMENT_LIMIT:?}")),
+            ));
+        };
+        let result = result?;
         let plan = decode_rows(&to_table(&result), &["plan"], |r| {
             Ok(r.field("plan")?.to_string())
         })?;

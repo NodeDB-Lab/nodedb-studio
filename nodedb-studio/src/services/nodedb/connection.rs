@@ -166,9 +166,7 @@ impl ConnectionService for NodeDbConnectionService {
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
         }
-        if self.writes.get() > 0 {
-            return Err(saving());
-        }
+        self.idle()?;
         let entry = self
             .saved
             .borrow()
@@ -233,13 +231,12 @@ impl ConnectionService for NodeDbConnectionService {
         // tenant, so a reconnect finds them.
         session.connection = name.to_string();
         session.tenant_id = tenant_id;
-        // A BEGIN or a save can have started while the server answered.
+        // A BEGIN, a save or a statement can have started while the server
+        // answered.
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
         }
-        if self.writes.get() > 0 {
-            return Err(saving());
-        }
+        self.idle()?;
         *self.session.borrow_mut() = Some(session);
         Ok(ActiveConnection {
             name: name.to_string(),
@@ -390,16 +387,12 @@ impl ConnectionService for NodeDbConnectionService {
     }
 
     async fn select_database(&self, name: &str) -> Result<(), StudioError> {
-        if self.writes.get() > 0 {
-            return Err(saving());
-        }
+        self.idle()?;
         if !self.databases().await?.iter().any(|d| d == name) {
             return Err(StudioError::UnknownDatabase(name.to_string()));
         }
-        // A save can have started while the server answered.
-        if self.writes.get() > 0 {
-            return Err(saving());
-        }
+        // A save or a statement can have started while the server answered.
+        self.idle()?;
         let mut session = self.session.borrow_mut();
         let session = session.as_mut().ok_or(StudioError::NotConnected)?;
         session.database = name.to_string();
@@ -407,13 +400,26 @@ impl ConnectionService for NodeDbConnectionService {
     }
 }
 
-/// A switch while a save runs: the save could land on the new connection
-/// or database.
-fn saving() -> StudioError {
-    StudioError::Refused {
-        reason: "A save is still running. Studio did not switch, so the save reaches the \
-                 database it started on. Switch again when it finishes."
-            .to_string(),
+impl NodeDbConnectionService {
+    /// Refuses a switch while a save, a statement or a plan the session sent
+    /// is unanswered. A save could land on the new connection or database,
+    /// and a late answer would show under it.
+    // ponytail: a statement that hangs blocks a switch until its time limit
+    // (`STATEMENT_LIMIT`). A cancel that ends the statement on the server
+    // lifts that.
+    fn idle(&self) -> Result<(), StudioError> {
+        let reason = if self.writes.get() > 0 {
+            "A save is still running. Studio did not switch, so the save reaches the \
+             database it started on. Switch again when it finishes."
+        } else if self.running.get() > 0 {
+            "A statement is still running. Studio did not switch, so its answer shows \
+             under the connection and database it ran on. Switch again when it finishes."
+        } else {
+            return Ok(());
+        };
+        Err(StudioError::Refused {
+            reason: reason.to_string(),
+        })
     }
 }
 

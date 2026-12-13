@@ -242,7 +242,7 @@ impl NodeDbConnectionService {
         Ok(self.writing())
     }
 
-    /// `write` for at most `write_limit`. The pool has no request time limit, and
+    /// `write` for at most `answer_limit`. The pool has no request time limit, and
     /// a write that never returns would hold its guard, and refuse every
     /// BEGIN, until Studio restarts. Past the limit the write is dropped with
     /// its guard, and its outcome is unknown: it can have landed. Its
@@ -254,7 +254,7 @@ impl NodeDbConnectionService {
         &self,
         write: impl Future<Output = Result<T, StudioError>>,
     ) -> Result<T, StudioError> {
-        let limit = self.write_limit.get().unwrap_or(STATEMENT_LIMIT);
+        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
         let answer = tokio::time::timeout(limit, write).await;
         answer.unwrap_or_else(|_| {
             if let Some(session) = self.session.borrow_mut().as_mut() {
@@ -271,6 +271,14 @@ impl NodeDbConnectionService {
     pub(in crate::services::nodedb) fn writing(&self) -> WriteGuard<'_> {
         self.writes.set(self.writes.get() + 1);
         WriteGuard(&self.writes)
+    }
+
+    /// Counts a workbench statement or plan in flight until the guard
+    /// drops. While one runs, a connect and a database switch are refused,
+    /// so its answer shows under the session it ran in.
+    pub(in crate::services::nodedb) fn running_statement(&self) -> WriteGuard<'_> {
+        self.running.set(self.running.get() + 1);
+        WriteGuard(&self.running)
     }
 
     pub(in crate::services::nodedb) async fn write_record(
@@ -1338,11 +1346,13 @@ mod tests {
     }
 
     /// A switch that waits on the server when a save starts is refused,
-    /// and the save lands in the database it started on.
+    /// and the save lands in the database it started on. A switch while a
+    /// statement runs is refused too.
     #[tokio::test]
     #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
     async fn live_explorer_a_save_keeps_its_database_through_a_switch() {
         use crate::services::connection_service::ConnectionService;
+        use crate::services::workbench_data::WorkbenchData;
         use std::future::Future;
         use std::task::Poll;
         let svc = live().await;
@@ -1380,6 +1390,29 @@ mod tests {
             .await
             .expect("reads");
         assert!(elsewhere.rows.is_empty(), "{:?}", elsewhere.rows);
+        // A statement the Query view sent holds the session the same way.
+        let query = crate::models::workbench::QueryRequest {
+            sql: format!("SELECT id FROM {t}"),
+            params: Vec::new(),
+            database: String::new(),
+            page: 0,
+            page_size: 10,
+        };
+        let mut run = std::pin::pin!(svc.run_query(&query));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the statement waits on the server");
+        let switched = svc.select_database(db2).await;
+        assert!(
+            matches!(&switched, Err(StudioError::Refused { reason }) if reason.contains("statement")),
+            "{switched:?}"
+        );
+        let page = run.await.expect("runs");
+        assert_eq!(
+            page.result.total_rows, 1,
+            "the row of the database it ran on"
+        );
+        let database = svc.session.borrow().as_ref().map(|s| s.database.clone());
+        assert_eq!(database.as_deref(), Some("default"));
     }
 
     /// 0.7.0 takes record writes to a materialized view, and the next

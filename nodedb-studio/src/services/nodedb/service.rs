@@ -43,9 +43,11 @@ pub struct NodeDbConnectionService {
     libraries: RefCell<HashMap<LibraryKey, WorkbenchRecords>>,
     /// Explorer writes in flight (`explorer::records::WriteGuard`).
     pub(super) writes: Cell<u32>,
-    /// How long a write waits for its answer. Unset is `STATEMENT_LIMIT`.
-    /// Tests shorten it.
-    pub(super) write_limit: Cell<Option<Duration>>,
+    /// Workbench statements and plans in flight (`running_statement`).
+    pub(super) running: Cell<u32>,
+    /// How long a write or a plan waits for its answer. Unset is
+    /// `STATEMENT_LIMIT`. Tests shorten it.
+    pub(super) answer_limit: Cell<Option<Duration>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
@@ -283,7 +285,7 @@ pub(super) async fn live() -> NodeDbConnectionService {
 }
 
 /// A service whose session points at a server that takes a connection and
-/// never answers, and whose writes wait 50 ms. Keep the listener alive.
+/// never answers, and whose writes and plans wait 50 ms. Keep the listener alive.
 #[cfg(test)]
 pub(super) fn silent() -> (std::net::TcpListener, NodeDbConnectionService) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -301,7 +303,7 @@ pub(super) fn silent() -> (std::net::TcpListener, NodeDbConnectionService) {
         "0.7.0".into(),
         "alice",
     ));
-    svc.write_limit.set(Some(Duration::from_millis(50)));
+    svc.answer_limit.set(Some(Duration::from_millis(50)));
     (listener, svc)
 }
 
