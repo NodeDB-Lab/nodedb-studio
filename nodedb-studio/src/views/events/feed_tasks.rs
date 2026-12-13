@@ -49,9 +49,10 @@ pub async fn start_tail(
     feed: String,
     start: TailStart,
 ) {
+    // Before any await: a stamp taken after the studio closed looks live.
+    let stamp = Stamp::now();
     // The previous session, if any, ends first: one tail at a time.
     stop_tail(ui, backend.clone()).await;
-    let stamp = Stamp::now();
     let opened_at = clock_second(now_secs(), 0);
     match backend.open_feed_session(&feed, start).await {
         // The studio closed while the tail opened, and its cleanup found no
