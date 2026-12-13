@@ -114,7 +114,14 @@ pub fn ConnectionDialog() -> Element {
             let backend = backend.clone();
             let connector = connector.clone();
             spawn_forever(async move {
-                save_task(env, backend, connector, (id, draft, creds, replacing), connect).await;
+                save_task(
+                    env,
+                    backend,
+                    connector,
+                    (id, draft, creds, replacing),
+                    connect,
+                )
+                .await;
             });
         }
     };

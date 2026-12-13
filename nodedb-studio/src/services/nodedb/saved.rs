@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::admin::password::Secret;
 use crate::models::connections::{AuthMethod, ConnStatus, ConnectionDraft, ConnectionTarget};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -51,26 +52,22 @@ fn entry_key(entry: &SavedConnection) -> Option<String> {
 
 // The real keychain. Each call can block, and macOS can wait on a dialog:
 // run them off the UI thread.
-fn os_get(service: &str, key: &str) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(service, key).map_err(|e| e.to_string())?;
-    match entry.get_password() {
+fn os_get(service: &str, key: &str) -> Result<Option<String>, keyring::Error> {
+    match keyring::Entry::new(service, key)?.get_password() {
         Ok(secret) => Ok(Some(secret)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
     }
 }
 
-fn os_set(service: &str, key: &str, secret: &str) -> Result<(), String> {
-    keyring::Entry::new(service, key)
-        .and_then(|e| e.set_password(secret))
-        .map_err(|e| e.to_string())
+fn os_set(service: &str, key: &str, secret: &str) -> Result<(), keyring::Error> {
+    keyring::Entry::new(service, key)?.set_password(secret)
 }
 
-fn os_delete(service: &str, key: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(service, key).map_err(|e| e.to_string())?;
-    match entry.delete_credential() {
+fn os_delete(service: &str, key: &str) -> Result<(), keyring::Error> {
+    match keyring::Entry::new(service, key)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
     }
 }
 
@@ -82,27 +79,35 @@ pub(super) enum Vault {
     Fake(std::sync::Arc<Fake>),
 }
 
-/// An in-memory keychain, by account. `refuse` makes every call fail, as a
-/// locked or missing keychain does.
+/// An in-memory keychain, by account. `refuse` makes every call fail as a
+/// locked keychain does. `missing` fails as a computer with no keychain
+/// service does.
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct Fake {
     pub items: std::sync::Mutex<std::collections::HashMap<String, String>>,
     pub refuse: std::sync::atomic::AtomicBool,
+    pub missing: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
 impl Fake {
-    fn check(&self) -> Result<(), String> {
-        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("the keychain is locked".to_string());
+    fn check(&self) -> Result<(), keyring::Error> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.missing.load(SeqCst) {
+            return Err(keyring::Error::NoDefaultStore);
+        }
+        if self.refuse.load(SeqCst) {
+            return Err(keyring::Error::NoStorageAccess(
+                "the keychain is locked".into(),
+            ));
         }
         Ok(())
     }
 }
 
 impl Vault {
-    fn get(&self, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, key: &str) -> Result<Option<String>, keyring::Error> {
         match self {
             Vault::Os => os_get(SERVICE, key),
             #[cfg(test)]
@@ -112,7 +117,7 @@ impl Vault {
         }
     }
 
-    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+    fn set(&self, key: &str, secret: &str) -> Result<(), keyring::Error> {
         match self {
             Vault::Os => os_set(SERVICE, key, secret),
             #[cfg(test)]
@@ -124,7 +129,7 @@ impl Vault {
         }
     }
 
-    fn delete(&self, key: &str) -> Result<(), String> {
+    fn delete(&self, key: &str) -> Result<(), keyring::Error> {
         match self {
             Vault::Os => os_delete(SERVICE, key),
             #[cfg(test)]
@@ -169,17 +174,31 @@ fn unreadable(e: PersistError) -> StudioError {
     }
 }
 
-fn keychain_refused(what: &str, why: &str, way_out: &str) -> StudioError {
+/// The keychain's own words for `e`, and the way out. The crate starts its
+/// store once per process and keeps the error, so with no Secret Service a
+/// retry cannot work: the way out is to start one and restart Studio.
+fn keychain_why(e: &keyring::Error, way_out: &str) -> String {
+    match e {
+        keyring::Error::NoDefaultStore => "No keychain service is running. Start a Secret Service \
+             (GNOME Keyring or KWallet) and restart Studio, or uncheck Save in keychain."
+            .to_string(),
+        // The crate's error text names the failure, never the secret.
+        other => format!("The keychain refused: {other}. {way_out}"),
+    }
+}
+
+fn keychain_refused(prefix: &str, e: &keyring::Error, way_out: &str) -> StudioError {
     StudioError::Refused {
-        reason: format!("The keychain refused to {what}: {why}. {way_out}"),
+        reason: format!("{prefix}{}", keychain_why(e, way_out)),
     }
 }
 
 /// What a save does to the keychain.
+// No `Debug` over a secret: `Secret` redacts its own.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Plan {
     /// The account and the secret to store.
-    set: Option<(String, String)>,
+    set: Option<(String, Secret)>,
     /// An account to empty before the file is written. Fatal on error: the
     /// user unchecked the box and expects the secret gone.
     release_now: Option<String>,
@@ -198,7 +217,7 @@ fn plan(
 ) -> Plan {
     let new_key = entry_key(new);
     let set = match (&new_key, typed) {
-        (Some(k), Some(s)) if new.keychain => Some((k.clone(), s.to_string())),
+        (Some(k), Some(s)) if new.keychain => Some((k.clone(), Secret::new(s))),
         _ => None,
     };
     let in_use = |k: &str| {
@@ -230,18 +249,18 @@ fn plan(
 
 /// Keychain first, then the file. Runs off the UI thread.
 fn commit(vault: &Vault, dir: &Path, plan: &Plan, file: &File) -> Result<(), StudioError> {
-    let off = "Uncheck \"Save in keychain\" to save without it. Nothing was saved.";
+    let off = "Uncheck \"Save in keychain\" to save without it.";
     if let Some((key, secret)) = &plan.set {
         vault
-            .set(key, secret)
-            .map_err(|e| keychain_refused("store the secret", &e, off))?;
+            .set(key, secret.expose())
+            .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
     }
     if let Some(key) = &plan.release_now {
         vault.delete(key).map_err(|e| {
             keychain_refused(
-                "remove the stored secret",
+                "The connection was not saved. ",
                 &e,
-                "Nothing was saved. Try again once the keychain answers.",
+                "Try again once the keychain answers.",
             )
         })?;
     }
@@ -467,9 +486,9 @@ impl NodeDbConnectionService {
         let vault = persist.vault.clone();
         blocking(move || vault.get(&key)).await?.map_err(|e| {
             keychain_refused(
-                "give Studio the stored secret",
+                "",
                 &e,
-                "Unlock the keychain and connect again, or edit the connection and enter it.",
+                "Unlock the keychain and connect again, or edit the connection and enter the password.",
             )
         })
     }
@@ -793,6 +812,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_computer_with_no_keychain_service_gets_the_way_out() {
+        let (svc, fake, _dir) = service("no-service");
+        fake.missing.store(true, Ordering::SeqCst);
+        let err = svc
+            .save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect_err("no keychain");
+        let text = err.to_string();
+        assert!(text.contains("The connection was not saved."), "{text}");
+        assert!(
+            text.contains("restart Studio, or uncheck Save in keychain"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_plan_prints_no_secret() {
+        let p = Plan {
+            set: Some(("k".into(), Secret::new("hunter2"))),
+            ..Plan::default()
+        };
+        assert!(!format!("{p:?}").contains("hunter2"));
+    }
+
+    #[tokio::test]
     async fn a_refused_release_saves_nothing() {
         let (svc, fake, dir) = service("refuse-release");
         svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
@@ -950,7 +994,7 @@ mod tests {
         let new = list(true, "db.example");
         assert_eq!(
             plan(Some(&old), &new, &[], Some("s")).set,
-            Some((k.clone(), "s".into()))
+            Some((k.clone(), Secret::new("s")))
         );
         assert_eq!(plan(Some(&old), &new, &[], None), Plan::default());
         let off = list(false, "db.example");
