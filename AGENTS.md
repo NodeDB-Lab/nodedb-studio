@@ -96,6 +96,8 @@ of auth kind, user name, host, port and whether TLS is required
 (`services/nodedb/saved.rs`). Every write reads the file again and changes one entry, so
 two Studio windows keep each other's entries. A file that
 cannot be parsed is never overwritten: the list errors until the user fixes it.
+macOS asks for the login keychain password after every rebuild, because an
+unsigned build gets a new signature each time. Use a throwaway login there.
 `NodeDbConnectionService::default()` has no disk and no keychain, and the tests
 use it. `PersistMode::Off` also gives the memory-only service.
 
