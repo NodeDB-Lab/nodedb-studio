@@ -62,6 +62,8 @@ async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
             modal.set(None);
         }
         Err(e) => {
+            // An error or an unknown outcome: the list reads again.
+            epoch += 1;
             if let Some(open) = editor.write().as_mut() {
                 open.busy = false;
                 open.error = Some(EditorError::from(&e));
@@ -255,5 +257,41 @@ pub fn RecordEditorDialog() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::core::RuntimeGuard;
+
+    use super::*;
+    use crate::models::collection::Profile;
+    use crate::models::schema::CollectionSchema;
+    use crate::services::nodedb::NodeDbConnectionService;
+
+    /// A save that fails, or whose outcome is unknown, reads the list again.
+    #[tokio::test]
+    async fn a_failed_save_reads_the_records_again() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let _runtime = RuntimeGuard::new(dom.runtime());
+        let ed = RecordEditor::insert("t", Profile::Document, CollectionSchema::new("t"));
+        let root = ScopeId::ROOT;
+        let env = SaveEnv {
+            editor: Signal::new_in_scope(Some(ed.clone()), root),
+            modal: Signal::new_in_scope(None, root),
+            epoch: Signal::new_in_scope(0, root),
+            view: Signal::new_in_scope(RecordView::default(), root),
+        };
+        // No session: the insert fails before anything reaches a network.
+        let backend: Rc<dyn Backend> = Rc::new(NodeDbConnectionService::default());
+        save_task(env, backend, ed).await;
+        assert!(
+            env.editor
+                .peek()
+                .as_ref()
+                .is_some_and(|e| e.error.is_some())
+        );
+        assert_eq!(*env.epoch.peek(), 1);
     }
 }
