@@ -238,7 +238,8 @@ pub(in crate::services::nodedb) fn schema_of(
         schema.fields.push(SchemaField {
             name: name.clone(),
             ty: parse_type(raw),
-            required: !nullable,
+            // The server fills a field that has a default.
+            required: !nullable && !raw.split_whitespace().any(|w| w == "DEFAULT"),
             reference: None,
             time_key: raw.split_whitespace().any(|w| w == "TIME_KEY"),
         });
@@ -645,6 +646,24 @@ mod tests {
         assert!(s.fields.is_empty());
         let shown: Vec<&str> = s.columns.iter().map(|c| c.field.as_str()).collect();
         assert_eq!(shown, ["id", "city"]);
+
+        let d = table(
+            DESCRIBE,
+            &[
+                &[
+                    "id",
+                    "TEXT PRIMARY KEY DEFAULT gen_uuid_v7()",
+                    "false",
+                    "true",
+                ],
+                &["n", "INT NOT NULL DEFAULT 5", "false", "false"],
+                &["m", "INT NOT NULL", "false", "false"],
+                &["__storage", "document_strict", "false", "false"],
+            ],
+        );
+        let s = schema_of("c", Profile::DocumentStrict, &d, &[]).expect("schema");
+        let asked: Vec<bool> = s.fields.iter().map(|f| f.required).collect();
+        assert_eq!(asked, [false, false, true], "a default is not asked for");
 
         let t = table(
             DESCRIBE,
