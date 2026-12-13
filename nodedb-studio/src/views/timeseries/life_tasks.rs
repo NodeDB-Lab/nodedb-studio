@@ -9,10 +9,11 @@ use crate::services::backend::Backend;
 use crate::state::timeseries::{LifeSheet, LifeUi, Notice};
 
 /// Open the review of the pending changes and read it. The review is bound
-/// to the catalog revision it reads.
+/// to the catalog revision it reads and to the changes it read.
 pub async fn open_review(mut life: Signal<LifeUi>, backend: Rc<dyn Backend>, collection: String) {
     let changes = life.peek().pending.clone();
     life.write().sheet = Some(LifeSheet::Review {
+        changes: changes.clone(),
         review: None,
         busy: true,
         error: None,
@@ -25,11 +26,13 @@ pub async fn open_review(mut life: Signal<LifeUi>, backend: Rc<dyn Backend>, col
     }
     w.sheet = Some(match result {
         Ok(review) => LifeSheet::Review {
+            changes,
             review: Some(review),
             busy: false,
             error: None,
         },
         Err(e) => LifeSheet::Review {
+            changes,
             review: None,
             busy: false,
             error: Some(e.to_string()),
@@ -37,27 +40,35 @@ pub async fn open_review(mut life: Signal<LifeUi>, backend: Rc<dyn Backend>, col
     });
 }
 
-/// Apply the pending changes under the revision the review read. On any
-/// error the lifecycle and the review are read again: a refusal means the
-/// catalog moved, and a failure part way leaves some changes applied.
+/// Apply the changes the open review read, under the revision it read. On
+/// any error the lifecycle and the review are read again: a refusal means
+/// the catalog moved, and a failure part way leaves some changes applied.
 pub async fn apply(
     mut life: Signal<LifeUi>,
     backend: Rc<dyn Backend>,
     collection: String,
     reviewed: u64,
 ) {
-    let changes = life.peek().pending.clone();
-    if let Some(LifeSheet::Review { busy, error, .. }) = life.write().sheet.as_mut() {
-        *busy = true;
-        *error = None;
-    }
+    let changes = match life.write().sheet.as_mut() {
+        Some(LifeSheet::Review {
+            changes,
+            busy,
+            error,
+            ..
+        }) => {
+            *busy = true;
+            *error = None;
+            changes.clone()
+        }
+        _ => return,
+    };
     let result = backend
         .apply_lifecycle(&collection, &changes, reviewed)
         .await;
     match result {
         Ok(receipt) => {
             let mut w = life.write();
-            w.pending.clear();
+            w.pending.retain(|c| !changes.contains(c));
             w.sheet = None;
             w.epoch += 1;
             let plural = if receipt.applied == 1 { "" } else { "s" };
@@ -104,5 +115,53 @@ pub async fn refresh_now(
             w.epoch += 1;
             w.notice = Some(Notice::err(e.to_string()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::timeseries::lifecycle::LifecycleChange;
+    use crate::services::MockConnectionService;
+
+    /// Run a task to its end inside the Dioxus scope. The mock answers at
+    /// once.
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime")
+            .block_on(fut)
+    }
+
+    /// A change queued while the review sheet is open was never reviewed:
+    /// Apply leaves it pending and sends only what the review read.
+    #[test]
+    fn apply_sends_only_the_changes_the_review_read() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let backend: Rc<dyn Backend> = Rc::new(MockConnectionService::ready());
+            let reviewed = LifecycleChange::DropRollup("sales_daily".into());
+            let later = LifecycleChange::DropRetention("sales_retention".into());
+            let mut life = Signal::new(LifeUi::default());
+            life.write().pending = vec![reviewed];
+            block_on(open_review(life, backend.clone(), "sales".into()));
+            let revision = match &life.peek().sheet {
+                Some(LifeSheet::Review {
+                    review: Some(r), ..
+                }) => r.revision,
+                other => panic!("no review: {other:?}"),
+            };
+            life.write().pending.push(later.clone());
+            block_on(apply(life, backend.clone(), "sales".into(), revision));
+            let after = block_on(backend.lifecycle("sales")).expect("lifecycle");
+            assert!(
+                after.rollup("sales_daily").is_none(),
+                "the reviewed change ran"
+            );
+            assert_eq!(after.policy.as_deref(), Some("sales_retention"));
+            assert_eq!(life.peek().pending, [later], "the other stays pending");
+        });
     }
 }

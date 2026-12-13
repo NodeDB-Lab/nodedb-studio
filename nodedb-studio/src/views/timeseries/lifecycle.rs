@@ -361,7 +361,7 @@ pub fn LifecycleTab() -> Element {
                             }
                         }
                         if let Some(sheet) = ui.sheet.clone() {
-                            LifeSheets { sheet, l: l.clone(), collection: coll.clone(), pending: ui.pending.len() }
+                            LifeSheets { sheet, l: l.clone(), collection: coll.clone() }
                         }
                     }
                 }

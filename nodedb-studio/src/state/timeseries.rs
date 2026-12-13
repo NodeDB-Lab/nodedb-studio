@@ -230,6 +230,9 @@ pub enum LifeSheet {
     Rollup(RollupDraft),
     Late(LatePolicy),
     Review {
+        /// The changes this review read: the only ones Apply sends. A
+        /// change queued while the sheet is open waits for the next review.
+        changes: Vec<LifecycleChange>,
         review: Option<ChangeReview>,
         busy: bool,
         error: Option<String>,

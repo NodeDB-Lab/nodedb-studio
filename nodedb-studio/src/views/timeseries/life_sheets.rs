@@ -22,7 +22,7 @@ use crate::views::timeseries::life_retention::RetentionInput;
 use crate::views::timeseries::life_review::ReviewSheet;
 
 #[component]
-pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: usize) -> Element {
+pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String) -> Element {
     let ts = use_context::<TimeseriesUi>();
     let mut life = ts.life;
     let close = use_callback(move |()| {
@@ -355,11 +355,12 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
             }
         }
         LifeSheet::Review {
+            changes,
             review,
             busy,
             error,
         } => rsx! {
-            ReviewSheet { review, busy, error, collection, pending }
+            ReviewSheet { review, busy, error, collection, pending: changes.len() }
         },
     }
 }
