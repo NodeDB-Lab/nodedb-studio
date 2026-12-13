@@ -146,7 +146,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                 div { class: "async-empty", "No principal matches these filters." }
             }
         }
-        div { class: "dt-footer", "{dir.principals.len()} principals{tenant_only(&dir)}" }
+        div { class: "dt-footer", "Principals: {dir.principals.len()}{tenant_only(&dir)}" }
     }
 }
 
@@ -252,6 +252,6 @@ pub fn RolesList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                 div { class: "async-empty", "No role matches the filter." }
             }
         }
-        div { class: "dt-footer", "{dir.roles.len()} roles{tenant_only(&dir)}" }
+        div { class: "dt-footer", "Roles: {dir.roles.len()}{tenant_only(&dir)}" }
     }
 }

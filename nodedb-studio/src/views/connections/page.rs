@@ -235,7 +235,7 @@ pub fn ConnectionManager() -> Element {
                                         },
                                     }
                                     div { class: "dt-footer",
-                                        "{list.len()} saved connections"
+                                        "Saved connections: {list.len()}"
                                     }
                                 }
                             }
