@@ -111,6 +111,9 @@ fn others_of(listed: &[String], user: &str, run: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a read or commit past its limit says.
+const ENDED: &str = "Studio ended this tail. Start the tail again.";
+
 /// The server accepted a write and its own listing does not show it.
 pub(in crate::services::nodedb) fn not_applied(what: &str) -> StudioError {
     StudioError::Server(NodeDbError::internal(format!(
@@ -199,13 +202,15 @@ impl NodeDbConnectionService {
     }
 
     /// Run `call` of tail `id` on its `client` within the control limit.
-    /// Past it the tail ends. Its client leaves the session too: the
+    /// Past it the tail ends, and the error says `after`. Its client leaves
+    /// the session too: the
     /// dropped call hands its stuck connection back to the client's pool,
     /// and the next caller would wait on it. No other client is dropped.
     async fn bounded<T>(
         &self,
         id: u64,
         client: &Rc<NativeClient>,
+        after: &str,
         call: impl Future<Output = Result<T, StudioError>>,
     ) -> Result<T, StudioError> {
         let limit = self.answer_limit.get().unwrap_or(CONTROL_LIMIT);
@@ -215,9 +220,7 @@ impl NodeDbConnectionService {
                 session.drop_this_client(client);
             }
             Err(StudioError::Refused {
-                reason: format!(
-                    "The server did not answer within {limit:?}, and Studio ended this tail. Start the tail again."
-                ),
+                reason: format!("The server did not answer within {limit:?}. {after}"),
             })
         })
     }
@@ -331,7 +334,7 @@ impl NodeDbConnectionService {
         let (feed, group, client) = self.tail_of(session)?;
         let sql = format!("SELECT * FROM STREAM {feed} CONSUMER GROUP {group} LIMIT {limit}");
         let read = self
-            .bounded(session.id, &client, async {
+            .bounded(session.id, &client, ENDED, async {
                 decode::events(&to_table(&client.query(&sql).await?))
             })
             .await?;
@@ -353,7 +356,7 @@ impl NodeDbConnectionService {
         // No write guard: the tail's own client takes the commit, so a
         // switch cannot redirect it.
         let (feed, group, client) = self.tail_of(session)?;
-        self.bounded(session.id, &client, async {
+        self.bounded(session.id, &client, ENDED, async {
             let due = self
                 .tails
                 .borrow()
@@ -387,7 +390,8 @@ impl NodeDbConnectionService {
             .borrow_mut()
             .remove(&session.id)
             .ok_or_else(gone)?;
-        self.bounded(session.id, &tail.client, async {
+        let after = "The tail is stopped. Its consumer group can stay on the server until Studio opens a tail on the feed again on this computer.";
+        self.bounded(session.id, &tail.client, after, async {
             drop_group(&tail.client, &tail.group, &tail.feed).await?;
             if groups_on(&tail.client, &tail.feed)
                 .await?
@@ -548,6 +552,10 @@ mod tests {
         };
         let (close, writes) = tokio::join!(svc.close_tail(&s), in_flight);
         assert_eq!(writes, 0, "a close leaves a switch free");
-        assert!(close.is_err());
+        let text = close.expect_err("no answer").to_string();
+        assert!(
+            text.contains("stopped") && !text.contains("Start the tail again"),
+            "a close after the user's own Stop: {text}"
+        );
     }
 }
