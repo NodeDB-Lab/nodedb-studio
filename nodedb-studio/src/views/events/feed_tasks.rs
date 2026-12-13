@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use crate::models::feeds::{DeliveryKind, TailStart};
 use crate::models::format::clock_second;
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
 use crate::state::connection::Stamp;
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::{EditorMode, FeedsUi, Notice};
@@ -66,7 +67,9 @@ pub async fn start_tail(
         // The studio closed while the tail opened, and its cleanup found no
         // tail: nothing would close this one.
         Ok(session) if !stamp.live() => {
-            let _ = backend.close_feed_session(&session).await;
+            if let Err(e) = backend.close_feed_session(&session).await {
+                tracing::warn!(group = %session.group, "a late tail did not close: {e}");
+            }
         }
         Ok(session) => {
             let mut w = ui.write();
@@ -184,8 +187,14 @@ pub async fn delete(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
         .then(|| ui.peek().tail.session.clone())
         .flatten();
     if let (Ok(()), Some(session)) = (&result, tail_session) {
-        // The feed is gone, and its Studio group with it.
-        let _ = backend.close_feed_session(&session).await;
+        // The feed is gone, and its Studio group with it. The backend can
+        // have forgotten the tail already: that refusal is no error.
+        match backend.close_feed_session(&session).await {
+            Ok(()) | Err(StudioError::Refused { .. }) => {}
+            Err(e) => {
+                tracing::warn!(group = %session.group, "a deleted feed's tail did not close: {e}")
+            }
+        }
     }
     let mut w = ui.write();
     match result {
@@ -219,7 +228,9 @@ pub fn use_tail_cleanup() {
         let session = ui.try_peek().ok().and_then(|u| u.tail.session.clone());
         if let Some(session) = session {
             spawn_forever(async move {
-                let _ = backend.close_feed_session(&session).await;
+                if let Err(e) = backend.close_feed_session(&session).await {
+                    tracing::warn!(group = %session.group, "a closed studio's tail did not close: {e}");
+                }
             });
         }
     });
