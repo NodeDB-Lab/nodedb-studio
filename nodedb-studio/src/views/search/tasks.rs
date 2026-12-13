@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use crate::models::designer::IndexChoice;
 use crate::routes::Route;
 use crate::services::backend::Backend;
 use crate::state::connection::Stamp;
-use crate::state::designer::{DesignerState, Target};
+use crate::state::designer::{DesignerState, Inspector, Target};
 use crate::state::workspace::Workspace;
 use crate::views::designer::open_index_form;
 
@@ -41,6 +42,9 @@ pub async fn open_new_index(
     match schema {
         Ok(schema) => {
             open_index_form(&mut designer, &mut layout, &schema, Some(&collection));
+            if let Inspector::NewIndex(form) = &mut designer.write().inspector {
+                form.edit(&schema, |f| f.choice = IndexChoice::FullText);
+            }
         }
         Err(_) => {
             // The Designer reads the same schema and shows the error there.

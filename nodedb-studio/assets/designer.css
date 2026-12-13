@@ -189,6 +189,7 @@
 .insp-form .inspector-actions { margin-top: 4px; padding-top: 0; }
 .inspector.insp-form { padding: 14px 16px 16px; }
 .inspector.insp-form > * { margin-left: 0; margin-right: 0; }
+.inspector.insp-form > .insp-head { padding: 0; }
 .muted { color: var(--text-tertiary); }
 .mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
 

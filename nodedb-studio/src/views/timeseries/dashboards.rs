@@ -133,7 +133,9 @@ pub fn DashboardsTab() -> Element {
                     d.pending_duplicate.clone(),
                 )
             };
-            if !(new || open || add || dup.is_some()) {
+            // A new dashboard takes its range from the server's clock, so it
+            // waits for the catalog, which holds it.
+            if !(new || open || add || dup.is_some()) || (new && catalog_read.read().is_none()) {
                 return;
             }
             let mut w = dash.write();
