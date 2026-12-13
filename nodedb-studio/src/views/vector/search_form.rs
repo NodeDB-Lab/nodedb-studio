@@ -45,6 +45,9 @@ pub fn QueryBody(
     let has = |f: IssueField| shown.iter().any(|i| i.field == f);
     let first_issue = issues.first().map(|i| i.message.clone());
     let ready = checked.is_ok() && !running;
+    // The beam width tunes an index. A field with no listed index has none
+    // to tune.
+    let tunable = target.index.is_some();
     let text_hint = match &provider {
         Some(name) => format!(
             "Text queries need {name} to embed them. This tab starts from a record or a vector."
@@ -186,16 +189,18 @@ pub fn QueryBody(
                     Ico { icon: Icon::Plus, size: 16 }
                     "Filter"
                 }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    "aria-expanded": "{s.advanced}",
-                    onclick: {
-                        let key = key.clone();
-                        move |_| edit(drafts, &key, |st| st.advanced = !st.advanced)
-                    },
-                    Ico { icon: if s.advanced { Icon::ChevronDown } else { Icon::ChevronRight }, size: 16 }
-                    "Advanced"
+                if tunable {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        "aria-expanded": "{s.advanced}",
+                        onclick: {
+                            let key = key.clone();
+                            move |_| edit(drafts, &key, |st| st.advanced = !st.advanced)
+                        },
+                        Ico { icon: if s.advanced { Icon::ChevronDown } else { Icon::ChevronRight }, size: 16 }
+                        "Advanced"
+                    }
                 }
                 div { class: "toolbar-spacer" }
                 if running {
@@ -263,7 +268,7 @@ pub fn QueryBody(
                     }
                 }
             }
-            if s.advanced {
+            if tunable && s.advanced {
                 div { class: "vec-advanced",
                     div { class: "field vec-ef",
                         label { r#for: "vec-ef", "Beam width (ef_search)" }

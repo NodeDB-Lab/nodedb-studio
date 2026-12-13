@@ -398,7 +398,13 @@ impl SearchForm {
             }
         };
 
-        let ef_search = match self.ef_search.trim() {
+        // The server refuses `ef_search` on a field with no index.
+        let ef_text = if target.index.is_some() {
+            self.ef_search.trim()
+        } else {
+            ""
+        };
+        let ef_search = match ef_text {
             "" => None,
             text => match text.parse::<u32>() {
                 Ok(e) if (1..=MAX_EF_SEARCH).contains(&e) && e >= top_k => Some(e),
@@ -583,6 +589,26 @@ mod tests {
             ..f
         };
         assert_eq!(f.check(&target()).expect("valid").ef_search, Some(64));
+    }
+
+    /// The server refuses `ef_search` on a field with no index, and the
+    /// form hides the box there: the request never carries one.
+    #[test]
+    fn no_listed_index_sends_no_beam_width() {
+        let t = VectorTarget {
+            index: None,
+            ..target()
+        };
+        let f = SearchForm {
+            ef_search: "64".into(),
+            ..form("art104")
+        };
+        assert_eq!(f.check(&t).expect("valid").ef_search, None);
+        let bad = SearchForm {
+            ef_search: "0".into(),
+            ..form("art104")
+        };
+        assert!(bad.check(&t).is_ok(), "a hidden box never blocks a search");
     }
 
     /// The names `SHOW VECTOR INDEX status` emits on 0.7.0: the server's
