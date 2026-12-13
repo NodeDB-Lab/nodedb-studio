@@ -41,7 +41,7 @@ pub fn IndexedFields(index: TextIndex) -> Element {
         div { class: "index-block",
             div { class: "index-head",
                 h4 { class: "inspector-section", "Indexed fields (Full-text)" }
-                OpenLink { route: Route::Designer {}, label: "Edit".to_string(), icon: Icon::Pencil, class: "btn sm".to_string() }
+                OpenLink { route: Route::Designer {}, label: "Open Designer".to_string(), icon: Icon::Workflow, class: "btn sm".to_string() }
             }
             table { class: "dt dt-compact",
                 thead { tr { th { "Field" } th { "Analyzer" } } }

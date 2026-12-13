@@ -72,12 +72,9 @@ pub fn SearchPage(tab: SearchTab) -> Element {
                     Ico { icon: Icon::Search, size: 24 }
                     h2 { "No searchable collection" }
                     p {
-                        "This database has no collection Search can read."
-                        if caps.designer {
-                            " Add a collection or an index in the Designer, and it appears here."
-                        }
+                        "This database has no collection Search can read. Add a collection or an index in the Designer, and it appears here."
                     }
-                    div { class: "actions", hidden: !caps.designer,
+                    div { class: "actions",
                         button {
                             class: "btn",
                             onclick: move |_| { nav.push(Route::Designer {}); },
