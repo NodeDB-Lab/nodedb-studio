@@ -57,6 +57,8 @@ pub fn Studio() -> Element {
         // A command of the last scope must not hold the prompt.
         console.write().busy = false;
     });
+    // No studio, no scope: a task that lands while disconnected is stale.
+    use_drop(move || *epoch.write() += 1);
 
     // The Explorer's selected collection, shared with the header breadcrumb.
     // Provided above the router so views inside it can consume it.

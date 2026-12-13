@@ -563,4 +563,19 @@ mod scope_tests {
         connect(&mut dom, CONNECTION, false).await;
         assert_rebuilt(&dom, old, old_admin, stamp, false);
     }
+
+    /// A task that lands while no studio is mounted finds its stamp stale.
+    #[tokio::test]
+    async fn a_disconnect_ends_the_scope() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let stamp = dom.in_scope(ScopeId::APP, Stamp::now);
+        let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
+        dom.in_runtime(|| active.set(None));
+        dom.render_immediate(&mut NoOpMutations);
+
+        let studio = in_studio::<Signal<Option<Selected>>>(&dom);
+        assert!(studio.is_none(), "the studio is still mounted");
+        assert!(!stamp.live(), "a task of the closed studio can still land");
+    }
 }
