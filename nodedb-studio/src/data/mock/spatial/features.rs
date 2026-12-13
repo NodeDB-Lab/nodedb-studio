@@ -91,6 +91,8 @@ pub fn spatial_viewport(
             source: source.clone(),
             features: inside.into_iter().take(request.limit as usize).collect(),
             matching,
+            undrawn: 0,
+            error: None,
         });
     }
     Ok(Viewport {

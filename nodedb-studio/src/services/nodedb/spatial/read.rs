@@ -9,6 +9,7 @@
 
 use nodedb_client::QueryResult;
 use nodedb_types::Value;
+use nodedb_types::geometry::{Position, SridGeometry};
 
 use crate::models::collection::Profile;
 use crate::models::graph::value_text;
@@ -257,8 +258,12 @@ pub(super) fn analysis_statements(
     Ok(paged(meta, &filter, &extra, &order, b, req.limit))
 }
 
-/// The drawable shape of `field` in `record`, or why there is none.
-fn shape_of(collection: &str, record: &Record, field: &str) -> Result<Shape, StudioError> {
+/// The geometry of `field` in `record`, or why it has no place on a map.
+fn geometry_of<'a>(
+    collection: &str,
+    record: &'a Record,
+    field: &str,
+) -> Result<&'a SridGeometry, StudioError> {
     let at = format!("{collection}/{} {field}", record.id);
     let g = match record.get(field) {
         Some(Value::Geometry(g)) => g,
@@ -282,27 +287,34 @@ fn shape_of(collection: &str, record: &Record, field: &str) -> Result<Shape, Stu
             "{at}: it is EMPTY, so it has no place on a map."
         )));
     }
-    Shape::of_geometry(g.geometry()).ok_or_else(|| {
-        unsupported(format!(
-            "{at}: it is a {}, and Studio draws points and polygons only.",
-            g.geometry().geometry_type()
-        ))
-    })
+    Ok(g)
 }
 
-/// One record as a feature of `field`, titled by its `label` field, or
-/// by its key when that holds nothing.
+/// The record's `label` field, or its key when that holds nothing.
+fn title_of(label: Option<&str>, record: &Record) -> String {
+    match label.and_then(|l| record.get(l)) {
+        None | Some(Value::Null) => record.id.clone(),
+        Some(v) => value_text(v),
+    }
+}
+
+/// One record as a feature of `field`. The one error is `Unsupported`: the
+/// record holds no shape Studio draws.
 pub(super) fn feature_of(
     meta: &Meta,
     field: &str,
     label: Option<&str>,
     record: &Record,
 ) -> Result<Feature, StudioError> {
-    let shape = shape_of(&meta.collection, record, field)?;
-    let title = match label.and_then(|l| record.get(l)) {
-        None | Some(Value::Null) => record.id.clone(),
-        Some(v) => value_text(v),
-    };
+    let g = geometry_of(&meta.collection, record, field)?.geometry();
+    let shape = Shape::of_geometry(g).ok_or_else(|| {
+        unsupported(format!(
+            "{}/{} {field}: it is a {}, and Studio draws points and polygons only.",
+            meta.collection,
+            record.id,
+            g.geometry_type()
+        ))
+    })?;
     let mut props: Vec<(String, String)> = match &record.value {
         Value::Object(map) => map
             .iter()
@@ -318,23 +330,27 @@ pub(super) fn feature_of(
     });
     Ok(Feature {
         id: record.id.clone(),
-        title,
+        title: title_of(label, record),
         props,
         shape,
     })
 }
 
-/// The features of a page, in the order the server sent them.
+/// The features of a page, in the order the server sent them, and how many
+/// rows hold a shape Studio does not draw.
 pub(super) fn features_of(
     meta: &Meta,
     field: &str,
     result: &QueryResult,
-) -> Result<Vec<Feature>, StudioError> {
+) -> Result<(Vec<Feature>, u64), StudioError> {
     let label = label_field(&meta.schema);
-    records_of(meta, result)?
+    let records = records_of(meta, result)?;
+    let features: Vec<Feature> = records
         .iter()
-        .map(|r| feature_of(meta, field, label, r))
-        .collect()
+        .filter_map(|r| feature_of(meta, field, label, r).ok())
+        .collect();
+    let undrawn = (records.len() - features.len()) as u64;
+    Ok((features, undrawn))
 }
 
 fn number(record: &Record, column: &str) -> Result<f64, StudioError> {
@@ -351,6 +367,20 @@ fn ordinate(record: &Record, column: &str) -> Result<String, StudioError> {
         Some(Value::Null) => Ok("NULL".to_string()),
         _ => Ok(number(record, column)?.to_string()),
     }
+}
+
+/// Where Show on map draws a row: the middle of its geometry's box.
+fn middle(g: &SridGeometry) -> (f64, f64) {
+    let mid = |axis: fn(Position) -> f64| {
+        let (lo, hi) = g
+            .positions()
+            .map(axis)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        (lo + hi) / 2.0
+    };
+    (mid(|p| p.x), mid(|p| p.y))
 }
 
 fn column(name: &str, numeric: bool) -> ResultColumn {
@@ -371,31 +401,19 @@ pub(super) fn analysis_of(
     let rows = records_of(meta, result)?
         .iter()
         .map(|r| {
-            let f = feature_of(meta, &req.source.field, Some(&req.label_field), r)?;
-            let mut cells = vec![f.id.clone(), f.title.clone()];
+            // Every geometry kind ranks, the ones the map does not draw too.
+            let g = geometry_of(&meta.collection, r, &req.source.field)?;
+            let mut cells = vec![r.id.clone(), title_of(Some(&req.label_field), r)];
             if nearby {
                 cells.push(format!("{:.1}", number(r, "distance_m")?));
             } else {
                 cells.push(ordinate(r, "lon")?);
                 cells.push(ordinate(r, "lat")?);
             }
-            // Where Show on map draws the row: a polygon at its box's middle.
-            let at = match (&f.shape, f.shape.bbox()) {
-                (Shape::Point(x, y), _) => (*x, *y),
-                (Shape::Polygon(_), Some(b)) => {
-                    ((b.west + b.east) / 2.0, (b.south + b.north) / 2.0)
-                }
-                (Shape::Polygon(_), None) => {
-                    return Err(unsupported(format!(
-                        "{}/{}: a polygon with no points.",
-                        meta.collection, f.id
-                    )));
-                }
-            };
             Ok(ResultRow {
-                id: f.id,
+                id: r.id.clone(),
                 cells,
-                at,
+                at: middle(g),
             })
         })
         .collect::<Result<Vec<_>, StudioError>>()?;
@@ -471,7 +489,7 @@ pub(super) fn validity_of(
 
 #[cfg(test)]
 mod tests {
-    use nodedb_types::geometry::{Geometry, Srid, SridGeometry};
+    use nodedb_types::geometry::{Geometry, Srid};
 
     use super::*;
     use crate::models::spatial::analyze::{AnalysisForm, AreaKind, Availability};
@@ -847,6 +865,34 @@ mod tests {
                 "{says}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn a_shape_studio_does_not_draw_is_counted_and_still_ranks() {
+        let m = pts();
+        let line = geo(
+            4326,
+            Geometry::line_string(vec![[10.0, 50.0], [12.0, 50.0], [12.0, 52.0]]),
+        );
+        let row = |id: &str, g: Value| vec![Value::String(id.into()), Value::Null, g];
+        let page = result(
+            &["id", "name", "geom"],
+            vec![
+                row("road", line.clone()),
+                row("a", geo(4326, Geometry::point(10.0, 50.0))),
+            ],
+        );
+        let (features, undrawn) = features_of(&m, "geom", &page).expect("a page");
+        assert_eq!(features.len(), 1);
+        assert_eq!((features[0].id.as_str(), undrawn), ("a", 1));
+
+        let mut near = row("road", line);
+        near.push(Value::Float(7.0));
+        let near = result(&["id", "name", "geom", "distance_m"], vec![near]);
+        let req = checked(AnalysisForm::default());
+        let out = analysis_of(&m, &req, &near, 1).expect("rows");
+        assert_eq!(out.rows[0].cells, ["road", "road", "7.0"]);
+        assert_eq!(out.rows[0].at, (11.0, 51.0), "its box's middle");
     }
 
     #[test]

@@ -150,12 +150,16 @@ pub struct LayerPage {
     pub features: Vec<Feature>,
     /// How many features the box holds, before the limit.
     pub matching: u64,
+    /// How many rows of this page hold a shape Studio does not draw.
+    pub undrawn: u64,
+    /// Why this source was not read. The other layers still hold theirs.
+    pub error: Option<String>,
 }
 
 impl LayerPage {
     /// Whether the limit cut features the box holds.
     pub fn capped(&self) -> bool {
-        self.matching > self.features.len() as u64
+        self.matching > self.features.len() as u64 + self.undrawn
     }
 }
 
@@ -282,12 +286,16 @@ mod tests {
 
     #[test]
     fn a_page_is_capped_when_the_box_holds_more() {
-        let page = LayerPage {
+        let mut page = LayerPage {
             source: SourceRef::new("places", "geometry"),
             features: Vec::new(),
             matching: 3,
+            undrawn: 2,
+            error: None,
         };
         assert!(page.capped());
+        page.undrawn = 3;
+        assert!(!page.capped(), "a skipped shape was read, not cut");
         assert_eq!(page.source.key(), "places.geometry");
     }
 }

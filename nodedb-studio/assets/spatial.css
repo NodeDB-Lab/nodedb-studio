@@ -194,7 +194,7 @@
   color: var(--text-primary);
   font-size: var(--fs-sm);
 }
-.sp-error { position: absolute; top: 30px; right: 12px; max-width: 460px; }
+.sp-error { position: absolute; top: 30px; right: 12px; max-width: 460px; max-height: 50%; overflow: auto; }
 .sp-caption {
   display: flex;
   align-items: center;

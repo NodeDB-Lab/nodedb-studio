@@ -7,7 +7,7 @@ use nodedb_client::{NativeClient, NodeDb, QueryResult};
 use crate::models::spatial::analyze::{AnalysisRequest, AnalysisResult};
 use crate::models::spatial::geo_ops::Validity;
 use crate::models::spatial::{
-    Feature, FeatureRef, LayerPage, RasterRequest, RasterSlice, SpatialSetup, Viewport,
+    Feature, FeatureRef, LayerPage, RasterRequest, RasterSlice, SourceRef, SpatialSetup, Viewport,
     ViewportRequest,
 };
 use crate::services::decode::decode_rows;
@@ -25,6 +25,26 @@ const ARRAY_STRATEGY: &str = "array";
 
 async fn run(c: &NativeClient, s: &Statement) -> Result<QueryResult, StudioError> {
     Ok(c.execute_sql(&s.sql, &s.params).await?)
+}
+
+/// One source's features in the box of `request`.
+async fn layer(
+    c: &NativeClient,
+    source: &SourceRef,
+    request: &ViewportRequest,
+) -> Result<LayerPage, StudioError> {
+    let meta = meta(c, &source.collection).await?;
+    let (page, count) =
+        read::viewport_statements(&meta, &source.field, request.bbox, request.limit)?;
+    let matching = count_of(&run(c, &count).await?)?;
+    let (features, undrawn) = read::features_of(&meta, &source.field, &run(c, &page).await?)?;
+    Ok(LayerPage {
+        source: source.clone(),
+        features,
+        matching,
+        undrawn,
+        error: None,
+    })
 }
 
 #[async_trait(?Send)]
@@ -63,15 +83,18 @@ impl SpatialData for NodeDbConnectionService {
         let c = self.client(None)?;
         let mut layers = Vec::with_capacity(request.sources.len());
         for source in &request.sources {
-            let meta = meta(&c, &source.collection).await?;
-            let (page, count) =
-                read::viewport_statements(&meta, &source.field, request.bbox, request.limit)?;
-            let matching = count_of(&run(&c, &count).await?)?;
-            let features = read::features_of(&meta, &source.field, &run(&c, &page).await?)?;
-            layers.push(LayerPage {
-                source: source.clone(),
-                features,
-                matching,
+            layers.push(match layer(&c, source, request).await {
+                Ok(page) => page,
+                // The server is gone for every source: the read fails whole,
+                // and the last result stays on the map.
+                Err(e @ StudioError::Connection(_)) => return Err(e),
+                Err(e) => LayerPage {
+                    source: source.clone(),
+                    features: Vec::new(),
+                    matching: 0,
+                    undrawn: 0,
+                    error: Some(e.to_string()),
+                },
             });
         }
         Ok(Viewport {
@@ -122,9 +145,9 @@ impl SpatialData for NodeDbConnectionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::spatial::GeoSource;
     use crate::models::spatial::analyze::{AnalysisForm, AreaKind, Availability, Operation};
     use crate::models::spatial::geo_ops::{Bbox, Shape};
-    use crate::models::spatial::{GeoSource, SourceRef};
     use crate::services::nodedb::service::live;
 
     #[tokio::test]
@@ -544,33 +567,45 @@ mod tests {
         assert_eq!(page_ids(&v), ["a"]);
     }
 
+    /// One source in another SRID and one that holds a line must not take
+    /// the good source's features with them.
     #[tokio::test]
     #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
-    async fn live_spatial_what_studio_cannot_draw_is_an_error_that_says_why() {
+    async fn live_spatial_one_bad_source_leaves_the_other_layers() {
         let svc = live().await;
         seed(&svc).await;
-        // A line in the box: named, not dropped from the page.
-        let line = svc
-            .spatial_viewport(&view(
-                "plain",
-                "geom",
-                Bbox::new(99.0, -41.0, 101.0, -39.0),
-                10,
-            ))
-            .await;
-        assert!(
-            matches!(&line, Err(StudioError::Unsupported { what }) if what.contains("LineString")),
-            "{line:?}"
+        let request = ViewportRequest {
+            sources: ["merc", "plain", "pts"]
+                .map(|n| SourceRef::new(&format!("{P}{n}"), "geom"))
+                .to_vec(),
+            bbox: Bbox::new(-180.0, -60.0, 180.0, 75.0),
+            limit: 10,
+        };
+        let v = svc.spatial_viewport(&request).await.expect("a viewport");
+        let [merc, plain, pts] = &v.layers[..] else {
+            panic!("{:?}", v.layers);
+        };
+        assert_eq!((pts.features.len(), pts.undrawn, &pts.error), (3, 0, &None));
+        // `a` and `bow` draw, `line` is counted, `none` holds no geometry.
+        assert_eq!(
+            (plain.features.len(), plain.undrawn, plain.matching),
+            (2, 1, 3)
         );
-        // A source in another SRID: the server refuses a 4326 query geometry.
+        assert!(!plain.capped() && plain.error.is_none());
+        assert!(merc.features.is_empty());
+        let why = merc.error.as_deref().unwrap_or_default();
+        assert!(why.contains("is SRID 3857"), "{why}");
+
+        // The line ranks in an analysis, at its box's middle.
+        let s = source(&svc, "plain", "geom").await;
+        let near = svc
+            .spatial_analyze(&nearby(&s, 100.0, -40.0, 100.0))
+            .await
+            .expect("runs");
+        assert_eq!(near.rows[0].cells, ["line", "Line", "0.0"]);
+        let (x, y) = near.rows[0].at;
+        assert!((x - 100.005).abs() < 1e-9 && (y + 40.005).abs() < 1e-9);
         let merc = source(&svc, "merc", "geom").await;
-        let v = svc
-            .spatial_viewport(&view("merc", "geom", Bbox::new(9.0, 49.0, 11.0, 51.0), 10))
-            .await;
-        assert!(
-            matches!(&v, Err(e) if e.to_string().contains("is SRID 3857")),
-            "{v:?}"
-        );
         let r = svc.spatial_analyze(&nearby(&merc, 10.0, 50.0, 100.0)).await;
         assert!(
             matches!(&r, Err(e) if e.to_string().contains("is SRID 3857")),

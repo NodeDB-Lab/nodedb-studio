@@ -241,6 +241,21 @@ impl MapUi {
         !self.hidden.contains(key)
     }
 
+    /// What the last read could not do: the read's own error, then the error
+    /// of each visible source by its name.
+    pub fn read_errors(&self) -> Vec<String> {
+        let stays = match self.shown {
+            Some(_) => " The last result stays on the map.",
+            None => "",
+        };
+        let whole = self.error.iter().map(|e| format!("{e}{stays}"));
+        let pages = self.shown.iter().flat_map(|v| &v.layers);
+        let layers = pages
+            .filter(|p| self.visible(&p.source.key()))
+            .filter_map(|p| Some(format!("{}: {}", p.source.key(), p.error.as_ref()?)));
+        whole.chain(layers).collect()
+    }
+
     /// Show or hide a layer.
     pub fn set_visible(&mut self, key: &str, visible: bool) {
         if visible {
@@ -431,6 +446,41 @@ impl SpatialUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::spatial::LayerPage;
+
+    #[test]
+    fn a_read_names_each_source_that_failed_and_claims_a_last_result_only_with_one() {
+        let mut m = MapUi {
+            error: Some("gone".into()),
+            ..MapUi::default()
+        };
+        assert_eq!(m.read_errors(), ["gone"]);
+        let page = |name: &str, error: Option<&str>| LayerPage {
+            source: SourceRef::new(name, "geom"),
+            features: Vec::new(),
+            matching: 0,
+            undrawn: 0,
+            error: error.map(str::to_string),
+        };
+        m.shown = Some(Viewport {
+            request: ViewportRequest {
+                sources: Vec::new(),
+                bbox: Bbox::new(0.0, 0.0, 1.0, 1.0),
+                limit: 1,
+            },
+            layers: vec![page("roads", Some("is SRID 3857")), page("pts", None)],
+        });
+        assert_eq!(
+            m.read_errors(),
+            [
+                "gone The last result stays on the map.",
+                "roads.geom: is SRID 3857"
+            ]
+        );
+        m.error = None;
+        m.set_visible("roads.geom", false);
+        assert!(m.read_errors().is_empty());
+    }
 
     #[test]
     fn a_rectangle_draft_has_a_ring_only_with_an_area() {
