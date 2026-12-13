@@ -133,6 +133,24 @@ fn synced(sql: &str, old: &[ParamBinding]) -> Vec<ParamBinding> {
 }
 
 impl QueryTab {
+    /// Drop the last run and plan, unless a statement is still running.
+    fn forget_results(&mut self) {
+        match self.run {
+            RunState::Running => {}
+            RunState::Idle | RunState::Done(_) | RunState::Failed(_) | RunState::Ended(_) => {
+                self.run = RunState::Idle;
+                self.page = 0;
+            }
+        }
+        match self.plan {
+            PlanState::Running => {}
+            PlanState::None | PlanState::Ready(_) | PlanState::Failed(_) => {
+                self.plan = PlanState::None;
+                self.selected_op = None;
+            }
+        }
+    }
+
     fn blank(id: u32, title: &str, sql: &str, database: &str) -> Self {
         let params = synced(sql, &[]);
         Self {
@@ -370,18 +388,16 @@ impl QueryWorkspace {
     }
 
     /// Start a scope on backend session `session`. Every tab's last run and
-    /// plan, and the last notice, came from the scope that ended and go. The
-    /// text, its parameters and its database binding stay. In a new session
+    /// plan, and the last notice, came from the scope that ended and go. A
+    /// statement still running stays Running: Run must not look free while
+    /// it runs. The text, its parameters and its database binding stay. In a new session
     /// the tabs also lose their saved query, as `unbind` does. A library is
     /// per connection, tenant and user, and its ids count per library: a
     /// Save would overwrite another library's query with the same id. A
     /// reconnect to the same library also unbinds, the safe direction.
     pub fn enter_scope(&mut self, session: u64) {
         for tab in &mut self.tabs {
-            tab.run = RunState::Idle;
-            tab.plan = PlanState::None;
-            tab.selected_op = None;
-            tab.page = 0;
+            tab.forget_results();
         }
         self.notice = None;
         if self.session != session {
@@ -433,6 +449,35 @@ mod tests {
             updated_at: 0,
             last_error: None,
         }
+    }
+
+    /// A statement still running when the scope changes stays Running in
+    /// its tab, its run and its plan both: Run must not look free while it
+    /// runs. A finished result goes.
+    #[test]
+    fn a_new_scope_keeps_a_running_statement() {
+        let mut ws = two();
+        let ids: Vec<u32> = ws.tabs().iter().map(|t| t.id).collect();
+        if let Some(tab) = ws.tab_mut(ids[0]) {
+            tab.run = RunState::Running;
+            tab.plan = PlanState::Running;
+        }
+        if let Some(tab) = ws.tab_mut(ids[1]) {
+            tab.run = RunState::Failed("old".into());
+        }
+        ws.enter_scope(1);
+        let states: Vec<(RunState, PlanState)> = ws
+            .tabs()
+            .iter()
+            .map(|t| (t.run.clone(), t.plan.clone()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (RunState::Running, PlanState::Running),
+                (RunState::Idle, PlanState::None)
+            ]
+        );
     }
 
     /// Saved-query ids count per library, and a library is per connection,

@@ -14,7 +14,6 @@ use crate::routes::Route;
 use crate::state::admin::AdminUi;
 use crate::state::cluster::ClusterUi;
 use crate::state::connection::{ScopeEpoch, SessionId};
-use crate::state::console::ConsoleState;
 use crate::state::designer::DesignerState;
 use crate::state::events::EventsUi;
 use crate::state::explorer::{RecordView, Selected, TransferNotice};
@@ -41,7 +40,6 @@ pub fn Studio() -> Element {
     let mut view = use_context::<Signal<RecordView>>();
     let mut notice = use_context::<TransferNotice>().0;
     let mut query = use_context::<Signal<QueryWorkspace>>();
-    let mut console = use_context::<Signal<ConsoleState>>();
     use_hook(move || {
         *epoch.write() += 1;
         let names_objects = match *modal.peek() {
@@ -54,8 +52,6 @@ pub fn Studio() -> Element {
         view.set(RecordView::default());
         notice.set(None);
         query.write().enter_scope(*session.peek());
-        // A command of the last scope must not hold the prompt.
-        console.write().busy = false;
     });
     // No studio, no scope: a task that lands while disconnected is stale.
     use_drop(move || *epoch.write() += 1);

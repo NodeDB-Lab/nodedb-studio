@@ -12,7 +12,6 @@ use dioxus::prelude::*;
 use crate::models::workbench::console::{ConsoleReply, Protocol};
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
-use crate::state::connection::Stamp;
 use crate::state::console::ConsoleState;
 use crate::state::query::TxEpoch;
 
@@ -31,22 +30,22 @@ async fn run(
     database: String,
     text: String,
     clear_prompt: bool,
-    stamp: Stamp,
 ) {
     let mut state = env.state;
     state.write().busy = true;
     let out = backend.console_run(protocol, &database, &text).await;
-    land(env, protocol, &text, clear_prompt, stamp, out);
+    land(env, protocol, &text, clear_prompt, out);
 }
 
-/// Record the outcome of `text`. `busy` belongs to the studio of `stamp`:
-/// a newer studio cleared it, and a command of its own may hold it now.
+/// Record the outcome of `text` and free the prompt. The Console refuses a
+/// second command while one runs, so this is the command that set `busy`.
+/// ponytail: a command that never answers keeps the Console busy until the
+/// server's statement limit ends it.
 fn land(
     env: Env,
     protocol: Protocol,
     text: &str,
     clear_prompt: bool,
-    stamp: Stamp,
     out: Result<ConsoleReply, StudioError>,
 ) {
     let mut epoch = env.tx.0;
@@ -54,9 +53,7 @@ fn land(
     epoch.set(next);
     let mut state = env.state;
     let mut s = state.write();
-    if stamp.live() {
-        s.busy = false;
-    }
+    s.busy = false;
     if clear_prompt && out.is_ok() && s.prompt == text {
         s.edit_prompt(String::new());
     }
@@ -77,8 +74,7 @@ pub fn start_prompt(env: Env, backend: Rc<dyn Backend>, session_db: &str) {
     if busy || text.trim().is_empty() {
         return;
     }
-    let stamp = Stamp::now();
-    spawn_forever(async move { run(env, backend, protocol, database, text, true, stamp).await });
+    spawn_forever(async move { run(env, backend, protocol, database, text, true).await });
 }
 
 /// Run an earlier command again, in its own protocol.
@@ -98,18 +94,14 @@ pub fn start_rerun(
         s.set_protocol(protocol);
         s.database.clone().unwrap_or_else(|| session_db.to_string())
     };
-    let stamp = Stamp::now();
-    spawn_forever(async move { run(env, backend, protocol, database, text, false, stamp).await });
+    spawn_forever(async move { run(env, backend, protocol, database, text, false).await });
 }
 
 #[cfg(test)]
 mod tests {
-    use dioxus::core::provide_root_context;
-
     use super::*;
     use crate::models::workbench::console::{ConsoleOutput, ConsoleReply};
     use crate::services::error::StudioError;
-    use crate::state::connection::ScopeEpoch;
 
     fn deleted() -> Result<ConsoleReply, StudioError> {
         Ok(ConsoleReply {
@@ -122,14 +114,13 @@ mod tests {
 
     /// A command that answers after the studio mounted again still enters
     /// the transcript and leaves the prompt, so Enter does not run it a
-    /// second time. `busy` belongs to the new studio and stays.
+    /// second time. It frees the prompt: the Console refuses a second command
+    /// while one runs, so the one that lands is the one that set `busy`.
     #[test]
     fn a_late_command_still_enters_the_transcript() {
         let mut dom = VirtualDom::new(|| rsx! {});
         dom.rebuild_in_place();
         dom.in_scope(ScopeId::ROOT, || {
-            let mut epoch = Signal::new(0u64);
-            provide_root_context(ScopeEpoch(epoch));
             let mut state = Signal::new(ConsoleState::default());
             let env = Env {
                 state,
@@ -137,15 +128,13 @@ mod tests {
             };
             let text = "DELETE FROM sc7_orders".to_string();
             state.write().edit_prompt(text.clone());
-            let stamp = Stamp::now();
-            *epoch.write() += 1;
             state.write().busy = true;
 
-            land(env, Protocol::default(), &text, true, stamp, deleted());
+            land(env, Protocol::default(), &text, true, deleted());
             let s = state.peek();
             assert_eq!(s.entries.len(), 1);
             assert_eq!(s.prompt, "");
-            assert!(s.busy);
+            assert!(!s.busy);
             assert_eq!(*env.tx.0.peek(), 1);
         });
     }
@@ -156,21 +145,13 @@ mod tests {
         let mut dom = VirtualDom::new(|| rsx! {});
         dom.rebuild_in_place();
         dom.in_scope(ScopeId::ROOT, || {
-            provide_root_context(ScopeEpoch(Signal::new(0)));
             let mut state = Signal::new(ConsoleState::default());
             let env = Env {
                 state,
                 tx: TxEpoch(Signal::new(0)),
             };
             state.write().edit_prompt("SELECT 2".into());
-            land(
-                env,
-                Protocol::default(),
-                "SELECT 1",
-                true,
-                Stamp::now(),
-                deleted(),
-            );
+            land(env, Protocol::default(), "SELECT 1", true, deleted());
             assert_eq!(state.peek().prompt, "SELECT 2");
             assert!(!state.peek().busy);
         });

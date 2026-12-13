@@ -521,7 +521,8 @@ mod scope_tests {
             *at_app::<Signal<RecordView>>(dom).peek(),
             RecordView::default()
         );
-        assert!(!at_app::<Signal<ConsoleState>>(dom).peek().busy);
+        // A command still running keeps the prompt: its reply frees it.
+        assert!(at_app::<Signal<ConsoleState>>(dom).peek().busy);
     }
 
     #[tokio::test]
