@@ -444,7 +444,7 @@ mod tests {
             label_field: "name".into(),
             srid: Some(4326),
             storage: "Columnar / Spatial".into(),
-            ordinates: "XY".into(),
+            ordinates: Some("XY".into()),
             geometry_count: Some(104),
             record_count: Some(104),
             extent: None,

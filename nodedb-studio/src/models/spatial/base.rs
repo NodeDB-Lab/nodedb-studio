@@ -53,7 +53,8 @@ pub struct GeoSource {
     /// The collection's storage profile, such as `Columnar / Spatial`.
     pub storage: String,
     /// The ordinates a geometry carries: `XY`, `XYZ`, `XYM`, `XYZM`.
-    pub ordinates: String,
+    /// `None` when the catalog does not report them.
+    pub ordinates: Option<String>,
     /// Records with a geometry, apart from records.
     pub geometry_count: Option<u64>,
     pub record_count: Option<u64>,

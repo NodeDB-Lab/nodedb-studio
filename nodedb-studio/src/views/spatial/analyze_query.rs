@@ -42,7 +42,10 @@ pub fn QueryBody(sql: Option<String>, source: GeoSource, key_id: String, open: b
                 .and_then(crs_unit)
                 .map_or_else(unknown, str::to_string),
         ),
-        ("Ordinates", source.ordinates.clone()),
+        (
+            "Ordinates",
+            source.ordinates.clone().unwrap_or_else(unknown),
+        ),
         ("Geometries", count(source.geometry_count)),
         ("Records", count(source.record_count)),
         (
