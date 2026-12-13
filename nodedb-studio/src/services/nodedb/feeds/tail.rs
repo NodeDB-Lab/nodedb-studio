@@ -272,7 +272,7 @@ impl NodeDbConnectionService {
                 .map(|s| s.user.clone())
                 .ok_or(StudioError::NotConnected)?;
             // Every step, and the tail later, runs on this client.
-            let (database, client) = self.here()?;
+            let (client, database) = self.here()?;
             let feed = scoped(id, &database, "change feed")?.to_string();
             if self.closing.borrow().contains(&feed) {
                 return Err(StudioError::Refused {

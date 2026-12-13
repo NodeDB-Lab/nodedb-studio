@@ -38,7 +38,7 @@ impl StreamsCaps {
     }
 
     /// A NodeDB 0.7.0 server over the native protocol.
-    pub const fn native() -> Self {
+    pub const fn nodedb_0_7() -> Self {
         Self {
             // LISTEN and NOTIFY exist on pgwire only. Native refuses them.
             listen: false,
@@ -114,7 +114,7 @@ mod tests {
 
     fn nodedb() -> Capabilities {
         Capabilities {
-            streams: StreamsCaps::native(),
+            streams: StreamsCaps::nodedb_0_7(),
             ..test_caps()
         }
     }
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn native_hides_what_it_cannot_serve() {
+    fn nodedb_0_7_hides_what_it_cannot_serve() {
         let c = nodedb();
         assert!(!events_tabs(Some(&c)).contains(&EventsTab::Notifications));
         assert_eq!(events_tabs(Some(&c)).len(), EventsTab::ALL.len() - 1);

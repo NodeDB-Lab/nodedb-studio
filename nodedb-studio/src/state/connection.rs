@@ -8,7 +8,6 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::services::error::StudioError;
-use crate::state::caps::streams::StreamsCaps;
 
 /// A single capability flag, used both as the struct fields below and as a
 /// key for the mockup's `data-cap` hide/show behavior and notification gating.
@@ -66,10 +65,13 @@ pub struct Capabilities {
     /// The server runs EXPLAIN ANALYZE: the Plan view's Analyze mode.
     #[serde(default = "yes")]
     pub explain_analyze: bool,
+    /// What the Scheduled jobs and Materialized views tabs can offer.
+    #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
+    pub jobs: crate::state::caps::jobs::JobsCaps,
     /// Change feeds, topics and notifications: the parts of each the
     /// server can serve.
-    #[serde(default = "StreamsCaps::all")]
-    pub streams: StreamsCaps,
+    #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
+    pub streams: crate::state::caps::streams::StreamsCaps,
 }
 
 fn yes() -> bool {
@@ -285,6 +287,7 @@ mod tests {
             config: true,
             credentials: true,
             explain_analyze: true,
+            jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
         }
     }

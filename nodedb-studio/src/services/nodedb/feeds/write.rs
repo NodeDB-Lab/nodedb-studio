@@ -5,8 +5,6 @@
 //! (consumer-group statements on that name then reach the topic). Studio
 //! checks each of these itself, and reads the stream back after a write.
 
-use std::rc::Rc;
-
 use nodedb_client::NativeClient;
 
 use crate::models::feeds::draft::{CheckStatus, FeedDraft, FeedPreview, PreviewCheck};
@@ -175,26 +173,11 @@ async fn stream_checks(
 }
 
 impl NodeDbConnectionService {
-    /// The session's database and its client, resolved once so that every
-    /// step of one operation runs on the same client.
-    pub(in crate::services::nodedb) fn here(
-        &self,
-    ) -> Result<(String, Rc<NativeClient>), StudioError> {
-        let database = self
-            .session
-            .borrow()
-            .as_ref()
-            .map(|s| s.database.clone())
-            .ok_or(StudioError::NotConnected)?;
-        let client = self.client(Some(&database))?;
-        Ok((database, client))
-    }
-
     /// The change feeds of the session's database, sorted by name.
     pub(in crate::services::nodedb) async fn stream_feeds(
         &self,
     ) -> Result<Vec<ChangeFeed>, StudioError> {
-        let (database, client) = self.here()?;
+        let (client, database) = self.here()?;
         decode::feeds(&table(&client, "SHOW CHANGE STREAMS").await?, &database)
     }
 
@@ -204,7 +187,7 @@ impl NodeDbConnectionService {
         &self,
         draft: &FeedDraft,
     ) -> Result<FeedPreview, StudioError> {
-        let (database, client) = self.here()?;
+        let (client, database) = self.here()?;
         Ok(FeedPreview {
             checks: stream_checks(&client, &database, draft).await?,
             schema: None,
@@ -220,7 +203,7 @@ impl NodeDbConnectionService {
     ) -> Result<ChangeFeed, StudioError> {
         let _write = self.outside_tx()?;
         self.limited(async {
-            let (database, client) = self.here()?;
+            let (client, database) = self.here()?;
             let statement = create_statement(draft)?;
             if let Some(issue) = draft.issues(&[], None).into_iter().next() {
                 return Err(StudioError::Rejected {
@@ -261,7 +244,7 @@ impl NodeDbConnectionService {
     ) -> Result<(), StudioError> {
         let _write = self.outside_tx()?;
         self.limited(async {
-            let (database, client) = self.here()?;
+            let (client, database) = self.here()?;
             let name = scoped(id, &database, "change feed")?;
             client.query(&format!("DROP CHANGE STREAM {name}")).await?;
             self.forget_tails(&client, name);

@@ -100,7 +100,7 @@ impl TopicData for NodeDbConnectionService {
     async fn create_topic(&self, form: &NewTopic) -> Result<Topic, StudioError> {
         let _write = self.outside_tx()?;
         self.limited(async {
-            let (database, client) = self.here()?;
+            let (client, database) = self.here()?;
             let statement = create_statement(form)?;
             let name = form.name.trim();
             if names(&client, "SHOW CHANGE STREAMS")
@@ -137,7 +137,7 @@ impl TopicData for NodeDbConnectionService {
     ) -> Result<TopicMessage, StudioError> {
         let _write = self.outside_tx()?;
         self.limited(async {
-            let (database, client) = self.here()?;
+            let (client, database) = self.here()?;
             let name = scoped(topic, &database, "topic")?;
             client.query(&publish_statement(name, draft)?).await?;
             Ok(TopicMessage {
