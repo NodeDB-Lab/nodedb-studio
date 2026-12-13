@@ -1,8 +1,15 @@
 //! Live Designer checks. Each test purges its own objects first and last,
 //! so a second run starts clean.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::time::Duration;
+
+use nodedb_client::native::pool::PoolConfig;
+
 use crate::models::collection::{Attached, Profile};
 use crate::models::designer::change::{ApplyReport, ChangeKind, ChangeReview, DryRun};
+use crate::models::designer::ddl::statements;
 use crate::models::designer::new::{
     Constraint, ConstraintKind, FIELD_TYPES, NewCollection, SchemaMode, Storage,
 };
@@ -13,8 +20,10 @@ use crate::models::schema::FieldType;
 use crate::services::designer_data::DesignerData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::designer::apply::{outcome, request, send};
 use crate::services::nodedb::explorer::records::table;
-use crate::services::nodedb::service::{live, live_as};
+use crate::services::nodedb::service::{Session, live, live_as};
+use crate::services::nodedb::workbench::conn::open;
 
 const TEXT: FieldType = FieldType::String { max: None };
 
@@ -330,45 +339,121 @@ async fn live_designer_an_apply_stops_at_the_first_error() {
     purge(&svc, &[first, gone, last]).await;
 }
 
-/// One change of several statements is not atomic. The report says what
-/// exists, and the next review sends nothing again.
-#[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
-async fn live_designer_a_change_that_stops_halfway_says_what_exists() {
-    let name = "studio_probe_ds_half";
-    let svc = live().await;
-    purge(&svc, &[name]).await;
+/// A collection with a check, a unique index and a full-text index.
+fn with_parts(name: &str, check: &str) -> ChangeKind {
     let mut f = form(name, Storage::Document, SchemaMode::Strict);
     f.add_field("body", TEXT, false, false);
+    f.add_field("code", TEXT, false, false);
     f.add_constraint(ConstraintKind::Check);
-    // Studio takes it, and the server does not.
     if let Some(Constraint::Check { expression, .. }) = f.constraints.last_mut() {
-        *expression = "body IN (SELECT body FROM nosuch GROUP BY body)".into();
+        *expression = check.into();
+    }
+    f.add_constraint(ConstraintKind::Unique);
+    if let Some(Constraint::Unique { fields, .. }) = f.constraints.last_mut() {
+        *fields = vec!["code".into()];
     }
     f.set_attached(Attached::FullText, true);
-    let id = stage(&svc, ChangeKind::CreateCollection(f)).await;
-    let report = apply(&svc).await;
-    assert!(report.applied.is_empty());
-    let (failed, why) = report.failed.expect("stopped");
-    assert_eq!(failed, id);
-    for says in [
-        format!("The database holds collection {name} now."),
-        format!("NodeDB did not create check chk_{name}_1"),
-        format!("Not sent: index idx_{name}_body."),
-    ] {
-        assert!(why.contains(&says), "{why}");
-    }
-    let r = review(&svc).await;
-    let DryRun::Failed { errors } = &r.dry_run else {
-        panic!("a taken name blocks: {r:?}");
+    ChangeKind::CreateCollection(f)
+}
+
+/// The index names the change makes.
+fn index_names(kind: &ChangeKind) -> Vec<String> {
+    let ChangeKind::CreateCollection(f) = kind else {
+        panic!("a collection");
     };
-    let lacks = format!("lacks check chk_{name}_1, index idx_{name}_body");
-    assert!(errors[0].contains(&lacks), "{errors:?}");
-    let again = svc.apply_changes(r.revision).await;
-    assert!(
-        matches!(again, Err(StudioError::Refused { .. })),
-        "{again:?}"
+    f.to_design().indexes.into_iter().map(|i| i.name).collect()
+}
+
+/// A statement in the middle that the server refuses when it runs: nothing
+/// of the change exists, and the same change applies once the cause is gone.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_a_change_the_server_refuses_leaves_nothing() {
+    let [name, other] = ["studio_probe_ds_half", "studio_probe_ds_half_o"];
+    let svc = live().await;
+    purge(&svc, &[name, other]).await;
+    // Studio takes this check, and the server does not.
+    let bad = with_parts(name, "body IN (SELECT body FROM nosuch GROUP BY body)");
+    let id = stage(&svc, bad).await;
+    let (failed, why) = apply(&svc).await.failed.expect("refused");
+    println!("refused check: {why}");
+    assert_eq!(failed, id);
+    assert!(why.contains("shows nothing of this change"), "{why}");
+    assert_eq!(staged_ids(&svc).await, [id.as_str()]);
+    assert!(drawn(&svc, name).await.is_none());
+    svc.discard_change(&id).await.expect("discarded");
+
+    // Another collection takes an index name after the review.
+    let change = with_parts(name, "body <> ''");
+    stage(&svc, change.clone()).await;
+    let taken = index_names(&change).pop().expect("an index");
+    run(
+        &svc,
+        &format!("CREATE COLLECTION {other} (id TEXT PRIMARY KEY, body TEXT)"),
+    )
+    .await;
+    run(&svc, &format!("CREATE INDEX {taken} ON {other}(body)")).await;
+    let s = svc.design_scope().expect("a session");
+    let mut own = open(&s.config).await.expect("a connection");
+    let why = send(&mut own, &s.client, &change)
+        .await
+        .expect_err("refused");
+    println!("{}\n-> {why}", request(&change).expect("a request"));
+    assert!(why.contains("already exists on"), "{why}");
+    assert!(why.contains("shows nothing of this change"), "{why}");
+    assert!(drawn(&svc, name).await.is_none());
+    let listed = rows(&svc, "SHOW INDEXES").await;
+    assert!(!listed.iter().flatten().any(|v| v == name), "{listed:?}");
+    run(&svc, &format!("DROP INDEX {taken}")).await;
+    applied(&svc).await;
+    assert_eq!(drawn(&svc, name).await.expect("drawn").indexes.len(), 2);
+    purge(&svc, &[name, other]).await;
+}
+
+/// An error at COMMIT: the report says what the catalog shows, and claims
+/// neither that nothing landed nor that Studio made it.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_an_error_at_commit_reports_the_catalog() {
+    let name = "studio_probe_ds_late";
+    let svc = live().await;
+    purge(&svc, &[name]).await;
+    let change = with_parts(name, "body <> ''");
+    let s = svc.design_scope().expect("a session");
+    let mut own = open(&s.config).await.expect("a connection");
+    let text = request(&change).expect("a request");
+    let open_part = text.strip_suffix("COMMIT;").expect("ends in COMMIT");
+    own.execute_sql(open_part).await.expect("accepted");
+    // Another session takes the name, with rows the unique index refuses.
+    let create = &statements(&change).expect("supported")[0].sql;
+    run(&svc, create).await;
+    for n in [1, 2] {
+        run(
+            &svc,
+            &format!(
+                "INSERT INTO {name} (id, body, code) VALUES ('00000000-0000-0000-0000-00000000000{n}', 'b', 'x')"
+            ),
+        )
+        .await;
+    }
+    let sent = own.execute_sql("COMMIT;").await.map(|_| ());
+    let e = sent.as_ref().expect_err("an error at COMMIT").to_string();
+    println!("{text}\n-> {e}");
+    let why = outcome(&s.client, &change, sent).await.expect_err("told");
+    println!("-> {why}");
+    let parts = index_names(&change);
+    assert!(why.contains("duplicate value"), "{why}");
+    let all = format!(
+        "The catalog shows collection {name}, check chk_{name}_1, index {}, index {}. Studio does not know what else ran: look at {name} in the catalog.",
+        parts[0], parts[1]
     );
+    assert!(why.ends_with(&all), "{why}");
+    // A part that is not there is named.
+    run(&svc, &format!("DROP INDEX {}", parts[1])).await;
+    let why = outcome(&s.client, &change, Ok(())).await.expect_err("told");
+    println!("-> {why}");
+    let absent = format!("It does not show index {} as staged.", parts[1]);
+    assert!(why.contains(&absent), "{why}");
     purge(&svc, &[name]).await;
 }
 
@@ -452,4 +537,137 @@ async fn live_designer_a_role_the_server_refuses_reaches_the_report() {
         "another user's staged change is not listed"
     );
     purge(&admin, &[name]).await;
+}
+
+/// A proxy to the probe server that loses one answer. The first request
+/// that holds `CREATE` reaches the server, and its answer does not come
+/// back: the connection closes, or `hangs`. Returns its address and the
+/// count of such requests.
+async fn lossy(hangs: bool) -> (String, Arc<AtomicU32>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let addr = listener.local_addr().expect("an address").to_string();
+    let creates = Arc::new(AtomicU32::new(0));
+    let count = creates.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let probe = std::env::var("NODEDB_PROBE_ADDR").expect("set NODEDB_PROBE_ADDR");
+                let server = tokio::net::TcpStream::connect(probe).await.expect("probe");
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_server, mut to_server) = server.into_split();
+                let lost = AtomicBool::new(false);
+                let up = async {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n @ 1..) = from_client.read(&mut buf).await {
+                        if buf[..n].windows(6).any(|w| w == b"CREATE") {
+                            lost.store(count.fetch_add(1, SeqCst) == 0, SeqCst);
+                        }
+                        to_server.write_all(&buf[..n]).await.expect("sent on");
+                    }
+                };
+                let down = async {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n @ 1..) = from_server.read(&mut buf).await {
+                        if lost.load(SeqCst) {
+                            if hangs {
+                                std::future::pending::<()>().await;
+                            }
+                            return;
+                        }
+                        to_client.write_all(&buf[..n]).await.expect("sent back");
+                    }
+                };
+                tokio::select! { () = up => {}, () = down => {} }
+            });
+        }
+    });
+    (addr, creates)
+}
+
+/// The server ran the statement and its answer got lost. It goes out once,
+/// and the report does not call it an error of the server.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_a_lost_answer_is_unknown_and_nothing_is_sent_twice() {
+    let [held, made] = ["studio_probe_ds_lost", "studio_probe_ds_lost_c"];
+    for hangs in [false, true] {
+        let svc = live().await;
+        purge(&svc, &[held, made]).await;
+        let create = format!("CREATE COLLECTION {held} (id TEXT PRIMARY KEY, body TEXT)");
+        run(&svc, &create).await;
+        let (addr, creates) = lossy(hangs).await;
+        let through = {
+            let session = svc.session.borrow();
+            let s = session.as_ref().expect("a session");
+            let config = PoolConfig {
+                addr,
+                ..s.config.clone()
+            };
+            Session::new(config, s.database.clone(), "0.7.0".into(), &s.user)
+        };
+        *svc.session.borrow_mut() = Some(through);
+        svc.answer_limit.set(Some(Duration::from_secs(3)));
+        for (n, change) in [
+            index(
+                "ix_studio_probe_ds_lost",
+                held,
+                IndexChoice::Secondary,
+                "body",
+            ),
+            strict(made),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            creates.store(0, SeqCst);
+            let id = stage(&svc, change).await;
+            let (failed, why) = apply(&svc).await.failed.expect("no answer");
+            println!("hangs={hangs} change {n}: {why}");
+            assert_eq!(failed, id);
+            assert!(why.contains("is unknown"), "{why}");
+            assert_eq!(creates.load(SeqCst), 1, "sent once");
+            assert_eq!(staged_ids(&svc).await, [id.as_str()]);
+            let DryRun::Failed { errors } = review(&svc).await.dry_run else {
+                panic!("the change is in the database");
+            };
+            assert!(
+                errors[0].ends_with("The database holds all of this change: discard it."),
+                "{errors:?}"
+            );
+            svc.discard_change(&id).await.expect("discarded");
+        }
+    }
+    purge(&live().await, &[held, made]).await;
+}
+
+/// A name another person took since the staging: Studio does not say their
+/// collection is this change, and gives no statement to run on it.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_another_persons_collection_is_not_this_change() {
+    let name = "studio_probe_ds_theirs";
+    let svc = live().await;
+    purge(&svc, &[name]).await;
+    let mut f = form(name, Storage::Document, SchemaMode::Flexible);
+    f.add_field("body", TEXT, false, false);
+    stage(&svc, ChangeKind::CreateCollection(f)).await;
+    run(&svc, &format!("CREATE COLLECTION {name}")).await;
+    let guard = format!("CREATE TYPEGUARD ON {name} (id STRING REQUIRED, age INT REQUIRED)");
+    for theirs in [None, Some(guard)] {
+        if let Some(sql) = theirs {
+            run(&svc, &sql).await;
+        }
+        let DryRun::Failed { errors } = review(&svc).await.dry_run else {
+            panic!("the name is taken");
+        };
+        assert!(
+            errors[0].ends_with("What exists is not what this change creates."),
+            "{errors:?}"
+        );
+    }
+    purge(&svc, &[name]).await;
 }

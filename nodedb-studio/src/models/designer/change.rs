@@ -132,9 +132,8 @@ impl ChangeReview {
     }
 }
 
-/// What applying did. The statements run one after another, and the server
-/// does not promise they run as one transaction: a failure leaves the
-/// earlier ones applied.
+/// What applying did. The changes run one after another: an error leaves
+/// the earlier ones applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyReport {
     /// Ids of the changes now in the database or the workspace.

@@ -11,9 +11,8 @@
 //!   It counts that parenthesis without reading quotes, so `s <> ')'`
 //!   stores half a check.
 //!
-//! The server refuses the rest on its own. Those rules stay here too, so a
-//! change does not stop halfway: a create with an index the engine has not
-//! leaves the collection without it.
+//! The server refuses the rest on its own. Those rules stay here too, so
+//! the user reads them before the apply.
 
 use crate::models::collection::Profile;
 use crate::models::designer::change::ChangeKind;
@@ -22,8 +21,8 @@ use crate::models::designer::new::{Constraint, NewCollection};
 use crate::models::designer::{DesignCollection, DesignIndex, DesignSchema, IndexChoice};
 use crate::models::schema::IndexKind;
 use crate::services::error::StudioError;
+use crate::services::nodedb::designer::apply::request;
 use crate::services::nodedb::sql::ident;
-use crate::services::nodedb::workbench::sql::statements;
 use crate::state::staged_changes;
 
 fn refused(reason: impl Into<String>) -> StudioError {
@@ -53,15 +52,8 @@ pub(super) fn check(schema: &DesignSchema, kind: ChangeKind) -> Result<ChangeKin
         }
         ChangeKind::AddReference(_) => return Err(no_references()),
     }
-    // The last word is on the text itself: each statement is one statement.
-    for s in ddl::statements(&kind).map_err(refused)? {
-        if statements(&s.sql).len() != 1 {
-            return Err(refused(format!(
-                "`{}` does not read as one statement. Studio does not send it.",
-                s.sql
-            )));
-        }
-    }
+    // The last word is on the text itself: it reads as Studio's statements.
+    request(&kind)?;
     Ok(kind)
 }
 
@@ -533,7 +525,6 @@ mod tests {
             let kind = check(&DesignSchema::default(), with_check(ok)).expect(ok);
             let made = ddl::statements(&kind).expect("supported");
             let sql = &made[1].sql;
-            assert_eq!(statements(sql), [sql.as_str()]);
             // The server's own count of the parentheses ends at the last one.
             let body = sql.split_once("CHECK (").expect("a check").1;
             let mut depth = 1;

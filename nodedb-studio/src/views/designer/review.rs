@@ -297,7 +297,7 @@ pub fn ReviewPanel(
                             },
                         }
                         p { class: "insp-sub",
-                            "Statements run one after another, not as one transaction. If one fails, the ones before it stay applied."
+                            "Changes run one after another. If one fails, the ones before it stay applied."
                         }
                     }
                     if let Some(why) = r.blocked.clone() {

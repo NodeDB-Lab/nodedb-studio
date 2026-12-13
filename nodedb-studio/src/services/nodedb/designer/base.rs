@@ -20,7 +20,7 @@ use crate::services::designer_data::DesignerData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::connection::identity_of;
-use crate::services::nodedb::designer::apply::held;
+use crate::services::nodedb::designer::apply::{held, wraps};
 use crate::services::nodedb::designer::catalog::{read, revision};
 use crate::services::nodedb::designer::check::{check, warnings};
 use crate::services::nodedb::service::LibraryKey;
@@ -76,7 +76,17 @@ impl NodeDbConnectionService {
         let permission = identity_of(&s.client).await?.role;
         let schema = read(&s.client, s.database()).await?;
         let pending = self.staged(&s.key, |p| p.pending().to_vec());
-        let (blocks, unsupported) = ddl::blocks(&pending);
+        let (mut blocks, unsupported) = ddl::blocks(&pending);
+        // The script on the screen is the request that goes out.
+        for b in &mut blocks {
+            if pending
+                .iter()
+                .any(|p| p.id == b.change_id && wraps(&p.kind))
+            {
+                b.lines.splice(0..0, ["BEGIN;".to_string(), String::new()]);
+                b.lines.extend([String::new(), "COMMIT;".to_string()]);
+            }
+        }
         let (mut noted, mut errors) = (Vec::new(), Vec::new());
         let mut kept: Vec<PendingChange> = Vec::new();
         for change in &pending {
