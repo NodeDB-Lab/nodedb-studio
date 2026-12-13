@@ -206,14 +206,17 @@ impl NodeDbConnectionService {
         let result = self
             .run(&statement, |e| write_error(e, "INSERT", &meta.collection))
             .await?;
-        match records_of(&meta, &result)?.into_iter().next() {
-            Some(record) => Ok(record),
-            // A server that returns no row for RETURNING: read the record back.
-            None => match id {
-                Some(id) => self.stored(&meta, id).await,
-                None => Err(inserted_unseen(&meta.collection)),
-            },
-        }
+        let id = match records_of(&meta, &result)?.into_iter().next() {
+            Some(record) => record.id,
+            // A server that returns no row for RETURNING.
+            None => id
+                .map(str::to_string)
+                .ok_or_else(|| inserted_unseen(&meta.collection))?,
+        };
+        // 0.7.0 types a RETURNING row apart from a SELECT row: a UUID comes
+        // back as text. The record and its fingerprint come from a read, as
+        // every later write compares them with one.
+        self.stored(&meta, &id).await
     }
 
     /// The stored record, after a check that nobody changed it since the
@@ -922,8 +925,13 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name}: insert: {e}"));
             let meta = svc.meta(name).await.expect("meta");
             if columns.contains("dn DECIMAL") {
-                // A bare DECIMAL keeps its places and the editor sets no limit.
-                assert_eq!(read.get("dn"), Some(&s("3.14159")), "{name}");
+                // A bare DECIMAL keeps its places and the editor sets no
+                // limit. 0.7.0 sends it as a decimal, not as text.
+                assert!(
+                    matches!(read.get("dn"), Some(Value::Decimal(d)) if d.to_string() == "3.14159"),
+                    "{name}: {:?}",
+                    read.get("dn")
+                );
                 assert_eq!(
                     meta.schema.field("dn").map(|f| f.ty),
                     Some(crate::models::schema::FieldType::Decimal {
