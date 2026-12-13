@@ -346,7 +346,7 @@ mod tests {
                     *session.write() += 1;
                 }
                 *epoch.write() += 1;
-                ws.write().enter_scope(None);
+                ws.write().enter_scope(*session.peek());
             };
 
             let env = Env::new(ws, tx);
