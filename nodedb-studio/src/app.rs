@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
-use crate::components::async_view::AsyncView;
+use crate::components::icon::{Ico, Icon};
 use crate::modals::ModalHost;
 use crate::models::notification::Notification;
 use crate::services::MockConnectionService;
@@ -251,7 +251,7 @@ pub fn App() -> Element {
     // Connect failures are provided here, not inside the views that start them:
     // the command palette and the switch popover both close on click, so an
     // error they owned would be dropped before it could render.
-    let connect_error = use_context_provider(|| Signal::new(ConnectError(None)));
+    let mut connect_error = use_context_provider(|| Signal::new(ConnectError(None)));
     // After the providers above: the connector reads all four from context.
     let connector = crate::components::connector::use_connector();
 
@@ -392,8 +392,16 @@ pub fn App() -> Element {
             tabindex: "-1",
             onkeydown: on_key,
         if let Some(msg) = connect_error_msg {
-            div { class: "connect-error-bar",
-                AsyncView { loading: false, empty: false, error: Some(msg) }
+            div { class: "callout err connect-error-bar", role: "alert",
+                Ico { icon: Icon::CircleAlert, size: 16 }
+                span { class: "notice-text", "{msg}" }
+                button {
+                    class: "icon-btn sm",
+                    title: "Dismiss",
+                    "aria-label": "Dismiss message",
+                    onclick: move |_| connect_error.set(ConnectError(None)),
+                    Ico { icon: Icon::X, size: 16 }
+                }
             }
         }
         // The studio stays mounted behind the manager, so a visit to Manage

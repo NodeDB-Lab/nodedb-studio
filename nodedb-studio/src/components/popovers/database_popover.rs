@@ -122,9 +122,7 @@ pub fn DatabasePopover() -> Element {
                                             return;
                                         }
                                         let failure = apply_database_switch(&mut active.write(), &pick, result);
-                                        if failure.is_some() {
-                                            error.set(ConnectError(failure));
-                                        }
+                                        error.set(ConnectError(failure));
                                     });
                                 },
                                 Ico { icon: Icon::Database, size: 18 }
