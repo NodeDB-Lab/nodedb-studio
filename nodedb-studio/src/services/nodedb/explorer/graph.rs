@@ -33,7 +33,12 @@ pub(in crate::services::nodedb) struct EdgeKey {
     pub edge_id: String,
 }
 
-fn studio_id(from: &str, label: &str, to: &str, edge_id: &str) -> String {
+pub(in crate::services::nodedb) fn studio_id(
+    from: &str,
+    label: &str,
+    to: &str,
+    edge_id: &str,
+) -> String {
     if edge_id.is_empty() {
         format!("{from}|{label}|{to}")
     } else {
@@ -41,21 +46,34 @@ fn studio_id(from: &str, label: &str, to: &str, edge_id: &str) -> String {
     }
 }
 
-fn malformed(reason: String) -> StudioError {
+pub(in crate::services::nodedb) fn malformed(reason: String) -> StudioError {
     StudioError::MalformedRows { reason }
 }
 
-fn text(value: &Value) -> Option<&str> {
+pub(in crate::services::nodedb) fn text(value: &Value) -> Option<&str> {
     match value {
         Value::String(s) => Some(s),
         _ => None,
     }
 }
 
+/// The label in edge text `from|label|to`. An id that contains `|` still
+/// splits right, because both ends are known.
+pub(in crate::services::nodedb) fn edge_label<'a>(
+    id: &'a str,
+    from: &str,
+    to: &str,
+) -> Result<&'a str, StudioError> {
+    id.strip_prefix(from)
+        .and_then(|s| s.strip_prefix('|'))
+        .and_then(|s| s.strip_suffix(to))
+        .and_then(|s| s.strip_suffix('|'))
+        .ok_or_else(|| malformed(format!("edge `{id}` is not `{from}|label|{to}`")))
+}
+
 /// The edges a `MATCH (a)-[r]->(b) RETURN a, r, b, id(r) AS eid` result
-/// lists. The label is what `r` holds between `a|` and `|b`, so an id that
-/// contains `|` still splits right. Two edges with one Studio id are an
-/// error: removing one could remove the other.
+/// lists. Two edges with one Studio id are an error: removing one could
+/// remove the other.
 pub(in crate::services::nodedb) fn edge_keys(
     result: &QueryResult,
 ) -> Result<Vec<EdgeKey>, StudioError> {
@@ -82,12 +100,7 @@ pub(in crate::services::nodedb) fn edge_keys(
             else {
                 return Err(malformed("an edge row is not four strings".to_string()));
             };
-            let label = id
-                .strip_prefix(from)
-                .and_then(|s| s.strip_prefix('|'))
-                .and_then(|s| s.strip_suffix(to))
-                .and_then(|s| s.strip_suffix('|'))
-                .ok_or_else(|| malformed(format!("edge `{id}` is not `{from}|label|{to}`")))?;
+            let label = edge_label(id, from, to)?;
             Ok(EdgeKey {
                 id: studio_id(from, label, to, edge_id),
                 from: from.to_string(),
