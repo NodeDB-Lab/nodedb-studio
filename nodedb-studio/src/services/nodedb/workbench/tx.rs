@@ -23,7 +23,7 @@ use crate::services::nodedb::workbench::conn::{
     no_answer, status_of,
 };
 use crate::services::nodedb::workbench::sql::{
-    Control, asks_read_only, carries_mask, control_of, resets_session,
+    Control, asks_read_only, carries_mask, control_of, resets_session, statements,
 };
 
 /// Shown with a COMMIT that found the transaction failed.
@@ -87,7 +87,7 @@ impl Tx {
                 }
                 self.statements += 1;
             }
-            Some(Control::Begin | Control::Commit | Control::Rollback) | None => {
+            Some(Control::Begin | Control::Commit | Control::Rollback | Control::Chain) | None => {
                 self.statements += 1;
             }
         }
@@ -224,11 +224,28 @@ impl NodeDbConnectionService {
                     .to_string(),
             });
         }
+        // The server runs each statement of the text in turn. Studio moves its
+        // transaction only for a statement of its own.
+        let parts = statements(sql);
+        if parts.len() > 1
+            && parts
+                .iter()
+                .any(|s| control_of(s).is_some() || resets_session(s))
+        {
+            return Err(StudioError::Refused {
+                reason: "This text holds several statements, and one of them begins, ends or changes a transaction, or resets the session. Run that statement on its own.".to_string(),
+            });
+        }
         let control = control_of(sql);
         match control {
             Some(Control::Begin) => return self.begin_tx(database, sql).await,
             Some(Control::Commit) => return self.end_tx(true).await,
             Some(Control::Rollback) => return self.end_tx(false).await,
+            Some(Control::Chain) => {
+                return Err(StudioError::Refused {
+                    reason: "Studio does not run AND CHAIN: the server would open a transaction Studio does not track. Run COMMIT or ROLLBACK, then BEGIN.".to_string(),
+                });
+            }
             Some(Control::Savepoint(_) | Control::Release(_) | Control::RollbackTo(_)) | None => {}
         }
         let mut lease = self
@@ -931,6 +948,60 @@ mod tests {
             assert!(outside(&svc, t).await.is_empty(), "nothing escaped");
             // Outside a transaction it resets the statement connection.
             assert!(svc.run_query(&q("DISCARD ALL")).await.is_ok());
+        }
+
+        #[tokio::test]
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_several_statements_never_move_the_transaction_unseen() {
+            use crate::models::workbench::query_plan::ExplainMode;
+            let svc = live().await;
+            let t = "studio_probe_w_tx_multi";
+            seed(&svc, t).await;
+            let insert = |id: &str| format!("INSERT INTO {t} (id, n) VALUES ('{id}', 1)");
+            let refused =
+                |r: &Result<_, StudioError>| matches!(r, Err(StudioError::Refused { .. }));
+            // 0.7.0 would open a transaction and keep it after the text.
+            let opens = svc.run_query(&q(&format!("BEGIN; {}", insert("a")))).await;
+            assert!(refused(&opens), "{opens:?}");
+            assert_eq!(svc.transaction().await.expect("state"), TxState::Idle);
+            // Several plain statements run, as one unit when idle.
+            svc.run_query(&q(&format!("{}; {}", insert("a"), insert("b"))))
+                .await
+                .expect("runs both");
+            assert_eq!(outside(&svc, t).await, ["a", "b"]);
+            // `EXPLAIN a; b` would run b.
+            let explain = svc
+                .explain(
+                    &q(&format!("SELECT 1; DELETE FROM {t} WHERE id = 'a'")),
+                    ExplainMode::Explain,
+                )
+                .await;
+            assert!(
+                matches!(explain, Err(StudioError::Refused { .. })),
+                "{explain:?}"
+            );
+            assert_eq!(outside(&svc, t).await, ["a", "b"], "nothing deleted");
+
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins");
+            for sql in [
+                format!("{}; COMMIT", insert("c")),
+                "SELECT 1; ROLLBACK".to_string(),
+                "SELECT 1; DISCARD ALL".to_string(),
+                "COMMIT AND CHAIN".to_string(),
+            ] {
+                let ran = svc.run_query(&q(&sql)).await;
+                assert!(refused(&ran), "{sql}: {ran:?}");
+            }
+            assert_eq!(svc.transaction().await.expect("state"), active(0));
+            let both = svc
+                .run_query(&q(&format!("{}; {}", insert("c"), insert("d"))))
+                .await
+                .expect("runs both");
+            assert_eq!(both.tx, active(1));
+            svc.rollback_transaction().await.expect("rolls back");
+            assert_eq!(outside(&svc, t).await, ["a", "b"]);
         }
 
         #[tokio::test]

@@ -24,7 +24,7 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
-use crate::services::nodedb::workbench::sql::{is_plain_read, masked};
+use crate::services::nodedb::workbench::sql::{is_plain_read, masked, statements};
 use crate::services::nodedb::workbench::tx::read_only_unsupported;
 use crate::services::workbench_data::WorkbenchData;
 
@@ -291,6 +291,12 @@ impl WorkbenchData for NodeDbConnectionService {
         match mode {
             ExplainMode::Explain => {}
             ExplainMode::Analyze => return Err(analyze_unsupported()),
+        }
+        // `EXPLAIN a; b` plans `a` and runs `b`.
+        if statements(sql).len() > 1 {
+            return Err(StudioError::Refused {
+                reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
+            });
         }
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
