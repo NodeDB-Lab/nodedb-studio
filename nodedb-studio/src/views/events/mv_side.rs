@@ -12,7 +12,6 @@ use crate::routes::Route;
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
-use crate::state::events::jobs::use_scope;
 use crate::state::explorer::{RecordView, Selected, select_collection};
 use crate::state::gates::use_caps;
 use crate::views::events::common::{SqlBlock, StatusText};
@@ -20,7 +19,7 @@ use crate::views::events::common::{SqlBlock, StatusText};
 #[component]
 pub fn DefinitionPanel(view: MaterializedView) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let nav = use_navigator();
     let ui = use_context::<EventsUi>().views;
     let mut selected = use_context::<Signal<Option<Selected>>>();
@@ -32,7 +31,7 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_scope, _epoch) = (scope(), epoch());
+            let (_conn, _epoch) = (conn(), epoch());
             async move {
                 // A server without refresh history is not asked for it.
                 if caps.refresh_history {
@@ -47,7 +46,7 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let _scope = scope();
+            let _conn = conn();
             async move { backend.catalog().await }
         })
     };
@@ -142,7 +141,7 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
 #[component]
 pub fn HistoryPanel(view: MaterializedView) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<EventsUi>().views;
     let epoch = use_memo(move || ui.read().epoch);
     let id = view.id.clone();
@@ -150,7 +149,7 @@ pub fn HistoryPanel(view: MaterializedView) -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_scope, _epoch) = (scope(), epoch());
+            let (_conn, _epoch) = (conn(), epoch());
             async move { backend.refresh_history(&id).await }
         }))
     };

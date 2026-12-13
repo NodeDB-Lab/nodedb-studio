@@ -19,7 +19,6 @@ use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
 use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
-use crate::state::events::jobs::use_scope;
 use crate::state::events::matviews::PAGE_SIZE;
 use crate::state::gates::use_caps;
 use crate::state::query::QueryWorkspace;
@@ -47,25 +46,19 @@ pub fn matching<'a>(views: &'a [MaterializedView], filter: &str) -> Vec<&'a Mate
 #[component]
 pub fn MatViewsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let nav = use_navigator();
     let mut ui = use_context::<EventsUi>().views;
     let ws = use_context::<Signal<QueryWorkspace>>();
     let layout = use_context::<Signal<Workspace>>();
     let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
-    // A connection or database switch clears what names the old list's
-    // views, also when it happened while this tab was not shown.
-    use_effect(move || {
-        let now = scope();
-        ui.write().enter(&now);
-    });
 
     let mut views = {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let (_scope, _epoch) = (scope(), epoch());
+            let (_conn, _epoch) = (conn(), epoch());
             async move { backend.materialized_views().await }
         })
     };
