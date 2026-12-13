@@ -320,7 +320,7 @@ pub(in crate::services::nodedb) fn first_word(sql: &str) -> Option<String> {
 /// The byte length of the string literal that opens `rest`: `'..'` with
 /// `''` for a quote, or with `escape` (`E'..'`) also `\` before any
 /// character. An unclosed literal runs to the end.
-pub(super) fn literal_len(rest: &[u8], escape: bool) -> usize {
+fn literal_len(rest: &[u8], escape: bool) -> usize {
     let mut i = 1;
     while i < rest.len() {
         match rest[i] {

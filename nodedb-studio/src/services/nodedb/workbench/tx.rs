@@ -22,7 +22,7 @@ use crate::services::nodedb::workbench::conn::{
     CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, lost, no_answer, probe,
     status_of,
 };
-use crate::services::nodedb::workbench::secret::check_passwords;
+use crate::services::nodedb::workbench::secret::{check_secrets, withheld};
 use crate::services::nodedb::workbench::sql::{Control, control_of, statements};
 
 /// Shown with a COMMIT that found the transaction failed.
@@ -179,7 +179,7 @@ impl NodeDbConnectionService {
         // 0.7.0 reads a closing `;` into the value of SET, SHOW and RESET:
         // `SET x = 'a';` stores `a';`.
         let sql = sql.trim_end().trim_end_matches(';').trim_end();
-        check_passwords(sql)?;
+        check_secrets(sql)?;
         // The server runs each statement of the text in turn. Studio moves its
         // transaction only for a statement of its own.
         let parts = statements(sql);
@@ -221,7 +221,8 @@ impl NodeDbConnectionService {
                     no_answer(detail)
                 });
             }
-            Ok(answer) => answer,
+            // A server error can repeat a secret of the statement.
+            Ok(answer) => answer.map_err(|e| withheld(sql, StudioError::from(e))),
         };
         let Some(id) = lease.tx else {
             let tx = lease.put_back(|_| Ok(()))?;

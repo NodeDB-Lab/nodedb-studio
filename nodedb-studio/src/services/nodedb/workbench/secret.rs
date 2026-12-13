@@ -1,114 +1,139 @@
-//! Passwords in statement text: masked in the console history, and never
-//! sent in a form the server repeats in its error. No function here touches
-//! the network.
+//! Secrets in statement text. A statement bears a secret when, after an
+//! optional leading `EXPLAIN` or `EXPLAIN ANALYZE`, it opens with `CREATE
+//! USER`, `ALTER USER` or `CREATE CREDENTIAL`. These are the statements
+//! NodeDB 0.7.0 redacts in its own audit text
+//! (`nodedb-sql/src/ddl_ast/parse/audit_text.rs`). No other statement is
+//! redacted or refused, whatever words it holds. A text with several
+//! statements is read one statement at a time.
 
 use crate::services::error::StudioError;
-use crate::services::nodedb::workbench::sql::{comment_len, literal_len};
+use crate::services::nodedb::workbench::sql::{comment_len, statements};
 
-/// What the history keeps in place of a password.
-pub(in crate::services::nodedb) const MASK: &str = "'********'";
+/// What a redacted statement keeps in place of its secret part.
+const REDACTED: &str = " <redacted>";
 
-/// `sql` with each password replaced by `MASK`. 0.7.0 takes a password in
-/// statement text only in `CREATE USER .. [WITH] PASSWORD '..'` and `ALTER
-/// USER .. SET PASSWORD '..'`. `CREATE API KEY` takes none: the server makes
-/// the key. A string after `PASSWORD` is masked in any statement. In a user
-/// statement, anything else after `PASSWORD` (but `NEVER` and `EXPIRES`) is
-/// a password the server refuses, and it is masked to the end of the text.
-/// Every delimiter is ASCII, so the byte scan never splits a character.
-pub(in crate::services::nodedb) fn masked(sql: &str) -> String {
+/// The first `n` words and quoted names of `stmt`, upper-cased, each with
+/// the byte offset where it ends. Whitespace and comments between them are
+/// skipped, and the list stops at anything else. Every delimiter is ASCII,
+/// so the byte scan never splits a character.
+fn leading(stmt: &str, n: usize) -> Vec<(usize, String)> {
+    let bytes = stmt.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() && out.len() < n {
+        let rest = &bytes[at..];
+        let len = match rest[0] {
+            c if c.is_ascii_whitespace() => 1,
+            b'"' => rest[1..]
+                .iter()
+                .position(|&b| b == b'"')
+                .map_or(rest.len(), |i| i + 2),
+            c if word(c) => rest.iter().position(|&b| !word(b)).unwrap_or(rest.len()),
+            _ => match comment_len(rest) {
+                0 => break,
+                n => {
+                    at += n;
+                    continue;
+                }
+            },
+        };
+        if !rest[0].is_ascii_whitespace() {
+            out.push((at + len, stmt[at..at + len].to_ascii_uppercase()));
+        }
+        at += len;
+    }
+    out
+}
+
+/// For a statement that bears a secret: the byte offset where its secret
+/// part starts, after its keywords and object name, and whether `EXPLAIN`
+/// leads it. `None` for any other statement.
+fn secret_part(stmt: &str) -> Option<(usize, bool)> {
+    let words = leading(stmt, 5);
+    let upper = |i: usize| words.get(i).map(|(_, w)| w.as_str());
+    let explain = upper(0) == Some("EXPLAIN");
+    let at = match (explain, upper(1)) {
+        (false, _) => 0,
+        (true, Some("ANALYZE")) => 2,
+        (true, _) => 1,
+    };
+    let head = [upper(at)?, upper(at + 1)?];
+    if !matches!(
+        head,
+        ["CREATE", "USER"] | ["ALTER", "USER"] | ["CREATE", "CREDENTIAL"]
+    ) {
+        return None;
+    }
+    let end = words.get(at + 2).or(words.get(at + 1))?.0;
+    Some((end, explain))
+}
+
+/// Each statement of `sql` that bears a secret, with its secret part.
+fn secret_statements(sql: &str) -> impl Iterator<Item = (&str, usize, bool)> {
+    statements(sql)
+        .into_iter()
+        .filter_map(|s| secret_part(s).map(|(end, explain)| (s, end, explain)))
+}
+
+/// Whether any statement of `sql` bears a secret.
+pub(in crate::services::nodedb) fn bears_secret(sql: &str) -> bool {
+    secret_statements(sql).next().is_some()
+}
+
+/// `sql` as history keeps it: a statement that bears a secret keeps its
+/// keywords and object name, and the rest becomes `<redacted>`. The server
+/// keeps a statement it cannot parse the same way.
+pub(in crate::services::nodedb) fn redacted(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut at = 0;
-    for (from, to) in password_literals(sql) {
-        out.push_str(&sql[at..from]);
-        out.push_str(MASK);
-        at = to;
+    for (stmt, end, _) in secret_statements(sql) {
+        // `statements` returns slices of `sql`.
+        let from = stmt.as_ptr() as usize - sql.as_ptr() as usize;
+        out.push_str(&sql[at..from + end]);
+        if end < stmt.len() {
+            out.push_str(REDACTED);
+        }
+        at = from + stmt.len();
     }
     out.push_str(&sql[at..]);
     out
 }
 
-/// Refuses `sql` when a password in it must not reach the server: the mask
-/// history shows in its place, which would become the password, or a
-/// password that is not a quoted string. 0.7.0 refuses that form and repeats
-/// it in its error (`found 'hunter2'`, checked live), `EXPLAIN` included.
-pub(in crate::services::nodedb) fn check_passwords(sql: &str) -> Result<(), StudioError> {
-    let found = password_literals(sql);
-    let reason = if found.iter().any(|&(from, to)| &sql[from..to] == MASK) {
-        "The password in this statement is the mask history shows in its place. \
-         Type the password again, then run the statement."
-    } else if found
-        .iter()
-        .any(|&(from, _)| !["'", "E'", "e'"].iter().any(|q| sql[from..].starts_with(q)))
-    {
-        "A password goes in single quotes: PASSWORD 'secret'. Studio did not send this \
-         statement, because the server's error would repeat the password."
-    } else {
-        return Ok(());
-    };
-    Err(StudioError::Refused {
-        reason: reason.to_string(),
-    })
+/// Refuses `sql` when it holds `EXPLAIN` of a statement that bears a
+/// secret: 0.7.0 answers EXPLAIN of DDL with the statement text.
+pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), StudioError> {
+    if secret_statements(sql).any(|(_, _, explain)| explain) {
+        return Err(StudioError::Refused {
+            reason: "Studio does not run EXPLAIN of CREATE USER, ALTER USER or CREATE \
+                     CREDENTIAL: the server's answer repeats the statement, secret included."
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
-/// The byte range of each password `masked` masks.
-fn password_literals(sql: &str) -> Vec<(usize, usize)> {
-    let bytes = sql.as_bytes();
-    let mut found = Vec::new();
-    let (mut at, mut after_password) = (0, false);
-    // The first two words of the statement at hand, upper-cased.
-    let mut head: Vec<String> = Vec::new();
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let c = rest[0];
-        let escape = matches!(c, b'E' | b'e') && rest.get(1) == Some(&b'\'');
-        let word = if c.is_ascii_alphabetic() || c == b'_' || !c.is_ascii() {
-            rest.iter()
-                .position(|&b| {
-                    !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii())
-                })
-                .unwrap_or(rest.len())
-        } else {
-            0
-        };
-        let user = matches!(head.as_slice(), [verb, noun] if (verb == "CREATE" || verb == "ALTER") && noun == "USER");
-        let keyword = ["NEVER", "EXPIRES"]
-            .iter()
-            .any(|k| rest[..word].eq_ignore_ascii_case(k.as_bytes()));
-        let (len, password) = if c == b'\'' || escape {
-            let len = usize::from(escape) + literal_len(&rest[usize::from(escape)..], escape);
-            if after_password {
-                found.push((at, at + len));
-            }
-            (len, false)
-        } else if c.is_ascii_whitespace() || c == b'=' {
-            (1, after_password)
-        } else if let n @ 1.. = comment_len(rest) {
-            (n, after_password)
-        } else if c == b';' {
-            head.clear();
-            (1, false)
-        } else if after_password && user && !keyword {
-            found.push((at, bytes.len()));
-            break;
-        } else if word > 0 {
-            if head.len() < 2 {
-                head.push(String::from_utf8_lossy(&rest[..word]).to_ascii_uppercase());
-            }
-            (word, rest[..word].eq_ignore_ascii_case(b"PASSWORD"))
-        } else if c == b'"' {
-            // A quoted name: `""` is a quote inside it.
-            let mut i = 1;
-            while i < rest.len() && !(rest[i] == b'"' && rest.get(i + 1) != Some(&b'"')) {
-                i += if rest[i] == b'"' { 2 } else { 1 };
-            }
-            ((i + 1).min(rest.len()), false)
-        } else {
-            (1, false)
-        };
-        at += len;
-        after_password = password;
+/// `error`, unless its text repeats a word of a secret part of `sql`. 0.7.0
+/// repeats a token of a statement it cannot parse (`found 'hunter2'`), in
+/// any case. Then a `Rejected` that names only the redacted statement.
+pub(in crate::services::nodedb) fn withheld(sql: &str, error: StudioError) -> StudioError {
+    let text = error.to_string().to_lowercase();
+    let repeats = secret_statements(sql).any(|(stmt, end, _)| {
+        stmt[end..]
+            .to_lowercase()
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| !w.is_empty() && text.contains(w))
+    });
+    if !repeats {
+        return error;
     }
-    found
+    StudioError::Rejected {
+        reason: format!(
+            "NodeDB refused `{}`. Studio withholds its message, because it repeats part of \
+             the statement, and that part can hold a secret.",
+            redacted(sql)
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -116,126 +141,108 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_statement_recalled_from_history_carries_the_mask() {
-        for sql in [
-            "ALTER USER bob SET PASSWORD 'real'",
-            "CREATE USER ann WITH PASSWORD = 'it''s'",
-            "create user ann with password /* c */ E'a\\'b' ROLE readonly",
-            "ALTER USER bob SET PASSWORD hunter2",
-        ] {
-            let refused = check_passwords(&masked(sql));
-            assert!(
-                matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("mask")),
-                "{sql}"
-            );
+    fn only_a_user_or_credential_statement_is_redacted_or_refused() {
+        // (typed, what history keeps, refused before sending)
+        let cases = [
+            (
+                "EXPLAIN ALTER USER bob SET PASSWORD hunter2",
+                "EXPLAIN ALTER USER bob <redacted>",
+                true,
+            ),
+            (
+                "explain analyze create user bob with password 'hunter2'",
+                "explain analyze create user bob <redacted>",
+                true,
+            ),
+            (
+                "CREATE CREDENTIAL s3 (TYPE 's3', ACCESS_KEY_ID 'ak1', SECRET_ACCESS_KEY 'sk1')",
+                "CREATE CREDENTIAL s3 <redacted>",
+                false,
+            ),
+            (
+                "CREATE USER bob WITH 'hunter2'",
+                "CREATE USER bob <redacted>",
+                false,
+            ),
+            (
+                "CREATE USER bob 'hunter2'",
+                "CREATE USER bob <redacted>",
+                false,
+            ),
+            (
+                "CREATE USER bob WITH PASSWORD 'hunter2' ROLE readonly;",
+                "CREATE USER bob <redacted>;",
+                false,
+            ),
+            (
+                "CREATE USER password PASSWORD 'x'",
+                "CREATE USER password <redacted>",
+                false,
+            ),
+            (
+                "ALTER USER bob SET PASSWORD hunter2",
+                "ALTER USER bob <redacted>",
+                false,
+            ),
+            (
+                "/* c */ alter user \"Bob\" set password E'a\\'b'",
+                "/* c */ alter user \"Bob\" <redacted>",
+                false,
+            ),
+            (
+                "SELECT 1; ALTER USER bob SET PASSWORD 'x';\nSELECT 'password'",
+                "SELECT 1; ALTER USER bob <redacted>;\nSELECT 'password'",
+                false,
+            ),
+            (
+                "SELECT id FROM users WHERE password = ''",
+                "SELECT id FROM users WHERE password = ''",
+                false,
+            ),
+            (
+                "EXPLAIN SELECT password FROM users",
+                "EXPLAIN SELECT password FROM users",
+                false,
+            ),
+            ("DROP USER bob", "DROP USER bob", false),
+            (
+                "CREATE COLLECTION credential",
+                "CREATE COLLECTION credential",
+                false,
+            ),
+        ];
+        for (typed, kept, refused) in cases {
+            assert_eq!(redacted(typed), kept, "{typed}");
+            assert_eq!(bears_secret(typed), kept.contains("<redacted>"), "{typed}");
+            assert_eq!(check_secrets(typed).is_err(), refused, "{typed}");
         }
-        // The mask text elsewhere is an ordinary value.
-        assert!(check_passwords("SELECT '********'").is_ok());
-        assert!(check_passwords("SELECT 1").is_ok());
-    }
-
-    /// 0.7.0 refuses a password that is not a quoted string, and its error
-    /// repeats it: `found 'hunter2'`, `found identifier "hunter3"`,
-    /// `found '$$hun5'`, `PASSWORD clause 'HUNTER6'` (checked live). Studio
-    /// masks it in history and never sends it.
-    #[test]
-    fn a_password_that_is_not_a_quoted_string_is_masked_and_never_sent() {
-        for (sql, want) in [
-            (
-                "ALTER USER a SET PASSWORD hunter2 ",
-                "ALTER USER a SET PASSWORD '********'",
-            ),
-            (
-                "create user a with password \"hun ter3\" role readonly",
-                "create user a with password '********'",
-            ),
-            (
-                "ALTER USER a SET PASSWORD p@ss4; SELECT 1",
-                "ALTER USER a SET PASSWORD '********'",
-            ),
-            (
-                "ALTER USER a SET PASSWORD /* pw */ $$hun5 ter$$",
-                "ALTER USER a SET PASSWORD /* pw */ '********'",
-            ),
-            (
-                "ALTER USER a PASSWORD hunter6",
-                "ALTER USER a PASSWORD '********'",
-            ),
-            (
-                "CREATE USER a PASSWORD Eagle7",
-                "CREATE USER a PASSWORD '********'",
-            ),
-            (
-                "CREATE USER a PASSWORD = 8x",
-                "CREATE USER a PASSWORD = '********'",
-            ),
-            (
-                "SELECT 1; CREATE USER b PASSWORD x9",
-                "SELECT 1; CREATE USER b PASSWORD '********'",
-            ),
-        ] {
-            assert_eq!(masked(sql), want, "{sql}");
-            let refused = check_passwords(sql);
-            assert!(
-                matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("single quotes")),
-                "{sql}: {refused:?}"
-            );
-        }
-        for sql in [
-            "CREATE USER a WITH PASSWORD 'x' ROLE readonly",
-            "ALTER USER a SET PASSWORD E'x'",
-            "ALTER USER a PASSWORD NEVER EXPIRES",
-            "ALTER USER a PASSWORD EXPIRES IN 30 DAYS",
-            "ALTER USER a MUST CHANGE PASSWORD;",
-            "SELECT id, password FROM users WHERE password IS NULL",
-        ] {
-            assert!(check_passwords(sql).is_ok(), "{sql}");
-        }
-    }
-
-    #[test]
-    fn the_literal_after_password_is_masked() {
-        for (sql, want) in [
-            (
-                "CREATE USER alice WITH PASSWORD 'it''s secret' ROLE readonly",
-                "CREATE USER alice WITH PASSWORD '********' ROLE readonly",
-            ),
-            (
-                r"alter user bob set password E'a\'b''c\\' ;",
-                "alter user bob set password '********' ;",
-            ),
-            (
-                "Create User c Password /* the pw */ e'x' -- note\n",
-                "Create User c Password /* the pw */ '********' -- note\n",
-            ),
-            (
-                "CREATE USER d PASSWORD -- next line\n  'p\u{e4}ss' TENANT 'acme'",
-                "CREATE USER d PASSWORD -- next line\n  '********' TENANT 'acme'",
-            ),
-            (
-                "CREATE USER \u{e9} WITH PASSWORD = 'never closed",
-                "CREATE USER \u{e9} WITH PASSWORD = '********'",
-            ),
-        ] {
-            assert_eq!(masked(sql), want, "{sql}");
-        }
+        // No secret part: kept whole, but still never saved.
+        assert_eq!(redacted("CREATE USER bob"), "CREATE USER bob");
+        assert!(bears_secret("CREATE USER bob"));
     }
 
     #[test]
-    fn text_without_a_password_literal_is_kept() {
-        for sql in [
-            "SELECT 1",
-            "SELECT 'PASSWORD', \"PASSWORD\" 'x', passwords 'y' FROM t",
-            "SELECT '--', 'it''s' /* PASSWORD 'z' */ FROM t",
-            "ALTER USER a PASSWORD EXPIRES '2026-12-31T00:00:00Z'",
-            "ALTER USER a MUST CHANGE PASSWORD",
-            "ALTER USER a PASSWORD NEVER EXPIRES",
-            "ALTER USER a PASSWORD EXPIRES IN 30 DAYS",
-            "SELECT id, password FROM users WHERE password IS NULL",
-            "CREATE API KEY FOR alice EXPIRES 3600",
-            "",
-        ] {
-            assert_eq!(masked(sql), sql, "{sql}");
-        }
+    fn a_server_error_that_repeats_a_secret_is_withheld() {
+        let error = |m: &str| StudioError::Rejected {
+            reason: m.to_string(),
+        };
+        let sql = "ALTER USER bob SET PASSWORD hunter6secret";
+        let echo = "SET PASSWORD needs a quoted string \u{2014} found 'HUNTER6SECRET'";
+        let shown = withheld(sql, error(echo)).to_string();
+        assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
+        assert!(shown.contains("ALTER USER bob <redacted>"), "{shown}");
+        // An error that repeats nothing of the secret part keeps its text,
+        // and a statement that bears no secret keeps any error.
+        let exists = "user bob already exists";
+        let sql = "CREATE USER bob WITH PASSWORD 'pw-1'";
+        assert_eq!(
+            withheld(sql, error(exists)).to_string(),
+            error(exists).to_string()
+        );
+        let sql = "SELECT 'hunter6secret'";
+        assert_eq!(
+            withheld(sql, error(echo)).to_string(),
+            error(echo).to_string()
+        );
     }
 }
