@@ -632,7 +632,7 @@ mod tests {
         assert!(
             a.memberships
                 .iter()
-                .any(|m| m.role == ROLE && m.collections == 1)
+                .any(|m| m.role == ROLE && m.collections == Some(1))
         );
         assert!(a.effective.iter().any(|g| g.target == COLL
             && g.source == ROLE

@@ -150,7 +150,10 @@ impl AdminStore {
                     } else if held.contains(&key) {
                         errors.push(format!("{who} already holds {role} on {database}."));
                     } else {
-                        let n = self.membership(principal, role, database).collections;
+                        let n = self
+                            .membership(principal, role, database)
+                            .collections
+                            .unwrap_or(0);
                         lines.push(ReviewLine::new(
                             format!("{who} · role {role} on {database}"),
                             Some("Not held"),

@@ -227,7 +227,8 @@ pub(in crate::services::nodedb) fn subject_access(
                     principal: user.name.clone(),
                     role: r.clone(),
                     database: NO_DATABASE.to_string(),
-                    collections: u32::try_from(scopes.len()).unwrap_or(u32::MAX),
+                    collections: (!covered.iter().any(|g| g.collection == EVERY))
+                        .then(|| u32::try_from(scopes.len()).unwrap_or(u32::MAX)),
                 });
             }
             (user.roles.clone(), memberships, vec![])
@@ -594,7 +595,7 @@ mod tests {
         assert_eq!(a.effective[0].source, "child");
         assert_eq!(a.effective[0].via.as_deref(), Some("parent"));
         assert_eq!(a.effective[0].database, None, "not reported stays so");
-        assert_eq!(a.memberships[0].collections, 0);
+        assert_eq!(a.memberships[0].collections, Some(0));
         assert!(matches!(
             subject_access(
                 &AccessSubject::Principal("zz".into()),

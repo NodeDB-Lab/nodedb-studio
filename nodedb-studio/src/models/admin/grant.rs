@@ -108,7 +108,8 @@ pub struct Membership {
     /// database the principal can open.
     pub database: String,
     /// How many collections the role's own grants cover in the database.
-    pub collections: u32,
+    /// `None` covers every collection.
+    pub collections: Option<u32>,
 }
 
 /// A principal that holds a role, for the role's side of the membership.

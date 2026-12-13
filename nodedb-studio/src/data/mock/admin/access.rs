@@ -204,7 +204,7 @@ impl AdminStore {
             principal: principal.to_string(),
             role: role.to_string(),
             database: database.to_string(),
-            collections: covered.len() as u32,
+            collections: Some(covered.len() as u32),
         }
     }
 
@@ -272,7 +272,7 @@ mod tests {
         let inherited = a.effective.iter().find(|e| !e.is_direct()).expect("one");
         assert_eq!(inherited.target, "inventory");
         assert_eq!(inherited.via.as_deref(), Some("catalog_reader"));
-        assert_eq!(a.memberships[0].collections, 2);
+        assert_eq!(a.memberships[0].collections, Some(2));
     }
 
     #[test]
