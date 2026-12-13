@@ -1,20 +1,35 @@
 use crate::models::records::Filter;
 
-/// How an index measures the distance between two vectors.
+/// How an index measures the distance between two vectors: NodeDB's
+/// `DistanceMetric`. Every one ranks lower as closer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metric {
     Cosine,
+    /// The server ranks by the squared Euclidean distance.
     L2,
+    /// The server ranks by the negative inner product.
     InnerProduct,
+    Manhattan,
+    Chebyshev,
+    Hamming,
+    Jaccard,
+    Pearson,
 }
 
 impl Metric {
-    /// The metric from the server's name for it.
+    /// The metric from the server's name for it. `SHOW VECTOR INDEX status`
+    /// names inner product `innerproduct`. `None` for a name this Studio
+    /// does not know.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "cosine" => Some(Metric::Cosine),
             "l2" | "euclidean" => Some(Metric::L2),
-            "inner_product" | "ip" | "dot" => Some(Metric::InnerProduct),
+            "inner_product" | "innerproduct" | "ip" | "dot" => Some(Metric::InnerProduct),
+            "manhattan" | "l1" => Some(Metric::Manhattan),
+            "chebyshev" | "linf" => Some(Metric::Chebyshev),
+            "hamming" => Some(Metric::Hamming),
+            "jaccard" => Some(Metric::Jaccard),
+            "pearson" => Some(Metric::Pearson),
             _ => None,
         }
     }
@@ -22,8 +37,13 @@ impl Metric {
     pub fn label(self) -> &'static str {
         match self {
             Metric::Cosine => "cosine",
-            Metric::L2 => "L2",
+            Metric::L2 => "squared L2",
             Metric::InnerProduct => "inner product",
+            Metric::Manhattan => "Manhattan",
+            Metric::Chebyshev => "Chebyshev",
+            Metric::Hamming => "Hamming",
+            Metric::Jaccard => "Jaccard",
+            Metric::Pearson => "Pearson",
         }
     }
 
@@ -31,28 +51,39 @@ impl Metric {
     pub fn distance_note(self) -> &'static str {
         match self {
             Metric::Cosine => "Cosine distance · lower is closer",
-            Metric::L2 => "L2 distance · lower is closer",
-            Metric::InnerProduct => "Inner-product distance · lower is closer",
+            Metric::L2 => "Squared L2 distance · lower is closer",
+            Metric::InnerProduct => "Negative inner product · lower is closer",
+            Metric::Manhattan => "Manhattan distance · lower is closer",
+            Metric::Chebyshev => "Chebyshev distance · lower is closer",
+            Metric::Hamming => "Hamming distance · lower is closer",
+            Metric::Jaccard => "Jaccard distance · lower is closer",
+            Metric::Pearson => "Pearson distance · lower is closer",
         }
     }
 }
+
+/// The line over ranked results whose metric the server does not report.
+pub const UNREPORTED_METRIC_NOTE: &str =
+    "Distance in a metric the server does not report · lowest ranks first";
 
 /// One vector index and what Vector Space needs to know about its field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorTarget {
     pub collection: String,
     pub field: String,
-    pub index: String,
+    /// The index name. `None`: the field's own index, which has no name.
+    pub index: Option<String>,
     /// The collection's key field, e.g. `_id`.
     pub id_field: String,
-    pub dimensions: u32,
-    pub metric: Metric,
+    /// `None`: the server does not report it.
+    pub dimensions: Option<u32>,
+    /// The metric a search ranks by. `None`: the server does not report it.
+    pub metric: Option<Metric>,
     /// The model that wrote the embeddings, when the catalog records one.
     pub model: Option<String>,
-    /// Vectors the index holds, live. Bounds a projection sample.
-    pub population: u64,
-    /// Changes whenever the indexed vectors change. A result is tied to it.
-    pub revision: u64,
+    /// Vectors the index holds, live. Bounds a projection sample. `None`:
+    /// the server does not report it.
+    pub population: Option<u64>,
     /// Fields a search can filter on before the top-k cut.
     pub filter_fields: Vec<String>,
     /// Fields a projection can color by.
@@ -114,9 +145,9 @@ impl crate::services::async_state::IsEmpty for VectorSetup {
 pub struct VectorRecord {
     pub collection: String,
     pub id: String,
-    pub title: String,
-    pub body: String,
-    pub language: Option<String>,
+    /// The record's other fields as display text, in display order. `None`:
+    /// the field holds no value.
+    pub fields: Vec<(String, Option<String>)>,
     pub model: Option<String>,
     /// Seconds since the Unix epoch.
     pub embedded_at: Option<i64>,
@@ -201,8 +232,10 @@ pub struct Neighbor {
     pub id: String,
     /// In the index metric. Ascending down the list.
     pub distance: f32,
-    pub title: String,
-    pub excerpt: String,
+    /// `None`: the search did not read one.
+    pub title: Option<String>,
+    /// `None`: the search did not read one.
+    pub excerpt: Option<String>,
 }
 
 /// The neighbors of one request. `request` is the request that produced
@@ -211,8 +244,6 @@ pub struct Neighbor {
 pub struct NeighborResult {
     pub request: NeighborRequest,
     pub neighbors: Vec<Neighbor>,
-    /// The index revision the search ran against.
-    pub revision: u64,
 }
 
 impl crate::services::async_state::IsEmpty for NeighborResult {
@@ -338,19 +369,21 @@ impl SearchForm {
                     issues.push(Issue::new(IssueField::Vector, "Paste the query vector."));
                     None
                 }
-                Ok(v) if v.len() != target.dimensions as usize => {
-                    issues.push(Issue::new(
-                        IssueField::Vector,
-                        format!(
-                            "The vector has {} values. {} holds {}.",
-                            v.len(),
-                            target.label(),
-                            target.dimensions
-                        ),
-                    ));
-                    None
-                }
-                Ok(v) => Some(QuerySource::Vector(v)),
+                // An unreported dimension is checked by the server.
+                Ok(v) => match target.dimensions {
+                    Some(d) if v.len() != d as usize => {
+                        issues.push(Issue::new(
+                            IssueField::Vector,
+                            format!(
+                                "The vector has {} values. {} holds {d}.",
+                                v.len(),
+                                target.label(),
+                            ),
+                        ));
+                        None
+                    }
+                    Some(_) | None => Some(QuerySource::Vector(v)),
+                },
             },
         };
 
@@ -365,7 +398,13 @@ impl SearchForm {
             }
         };
 
-        let ef_search = match self.ef_search.trim() {
+        // The server refuses `ef_search` on a field with no index.
+        let ef_text = if target.index.is_some() {
+            self.ef_search.trim()
+        } else {
+            ""
+        };
+        let ef_search = match ef_text {
             "" => None,
             text => match text.parse::<u32>() {
                 Ok(e) if (1..=MAX_EF_SEARCH).contains(&e) && e >= top_k => Some(e),
@@ -430,13 +469,12 @@ mod tests {
         VectorTarget {
             collection: "articles".into(),
             field: "embedding".into(),
-            index: "idx_articles_embedding".into(),
+            index: Some("idx_articles_embedding".into()),
             id_field: "_id".into(),
-            dimensions: 3,
-            metric: Metric::Cosine,
+            dimensions: Some(3),
+            metric: Some(Metric::Cosine),
             model: Some("support-embed-v2".into()),
-            population: 100,
-            revision: 1,
+            population: Some(100),
             filter_fields: vec!["language".into()],
             color_fields: vec!["language".into()],
         }
@@ -553,18 +591,66 @@ mod tests {
         assert_eq!(f.check(&target()).expect("valid").ef_search, Some(64));
     }
 
+    /// The server refuses `ef_search` on a field with no index, and the
+    /// form hides the box there: the request never carries one.
+    #[test]
+    fn no_listed_index_sends_no_beam_width() {
+        let t = VectorTarget {
+            index: None,
+            ..target()
+        };
+        let f = SearchForm {
+            ef_search: "64".into(),
+            ..form("art104")
+        };
+        assert_eq!(f.check(&t).expect("valid").ef_search, None);
+        let bad = SearchForm {
+            ef_search: "0".into(),
+            ..form("art104")
+        };
+        assert!(bad.check(&t).is_ok(), "a hidden box never blocks a search");
+    }
+
+    /// The names `SHOW VECTOR INDEX status` emits on 0.7.0: the server's
+    /// `DistanceMetric` variants, lowercased.
     #[test]
     fn metrics_decode_from_server_names() {
-        assert_eq!(Metric::from_name("Cosine"), Some(Metric::Cosine));
-        assert_eq!(Metric::from_name("l2"), Some(Metric::L2));
+        let emitted = [
+            ("cosine", Metric::Cosine),
+            ("l2", Metric::L2),
+            ("innerproduct", Metric::InnerProduct),
+            ("manhattan", Metric::Manhattan),
+            ("chebyshev", Metric::Chebyshev),
+            ("hamming", Metric::Hamming),
+            ("jaccard", Metric::Jaccard),
+            ("pearson", Metric::Pearson),
+        ];
+        for (name, metric) in emitted {
+            assert_eq!(Metric::from_name(name), Some(metric), "{name}");
+            assert!(metric.distance_note().contains("lower is closer"));
+        }
         assert_eq!(Metric::from_name("ip"), Some(Metric::InnerProduct));
-        assert_eq!(Metric::from_name("hamming"), None);
-        assert!(Metric::L2.distance_note().contains("lower is closer"));
-        assert!(
-            Metric::InnerProduct
-                .distance_note()
-                .contains("lower is closer")
-        );
+        assert_eq!(Metric::from_name("bogus"), None);
+        assert!(Metric::L2.distance_note().starts_with("Squared L2"));
+    }
+
+    #[test]
+    fn an_unreported_dimension_leaves_the_length_to_the_server() {
+        let t = VectorTarget {
+            dimensions: None,
+            ..target()
+        };
+        let f = SearchForm {
+            source: SourceKind::Vector,
+            vector_text: "[0.1, 0.2]".into(),
+            ..form("")
+        };
+        assert!(f.check(&t).is_ok());
+        let bad = SearchForm {
+            vector_text: "[0.1, NaN]".into(),
+            ..f
+        };
+        assert!(bad.check(&t).is_err());
     }
 
     #[test]
@@ -572,9 +658,7 @@ mod tests {
         let r = VectorRecord {
             collection: "articles".into(),
             id: "art104".into(),
-            title: String::new(),
-            body: String::new(),
-            language: None,
+            fields: Vec::new(),
             model: None,
             embedded_at: None,
             vector: vec![-0.0891, 0.412, 0.022, 0.5],

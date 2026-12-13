@@ -7,19 +7,22 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
-use crate::models::search::index::{IndexState, SearchIndex};
+use crate::models::search::index::{IndexState, Observed, SearchIndex};
 use crate::services::backend::Backend;
+use crate::state::caps::search::search_caps;
 use crate::state::designer::DesignerState;
+use crate::state::gates::use_caps;
 use crate::state::search::SearchUi;
 use crate::state::workspace::Workspace;
 use crate::views::search::indexes::edit;
 use crate::views::search::tasks::open_new_index;
 
-pub fn state_dot(s: IndexState) -> &'static str {
+pub fn state_dot(s: Observed<IndexState>) -> &'static str {
     match s {
-        IndexState::Ready => "status-dot ok",
-        IndexState::Building => "status-dot info",
-        IndexState::Error => "status-dot err",
+        Observed::Value(IndexState::Ready) => "status-dot ok",
+        Observed::Value(IndexState::Building) => "status-dot info",
+        Observed::Value(IndexState::Error) => "status-dot err",
+        Observed::NotReported => "status-dot idle",
     }
 }
 
@@ -64,6 +67,12 @@ pub fn IndexListBody(
                         s.selected = None;
                         s.history_index = None;
                         s.all_runs = false;
+                        // An open sheet names the old collection's index. A
+                        // running write keeps its sheet, so its outcome shows.
+                        if !s.plan_busy {
+                            s.plan = None;
+                            s.plan_error = None;
+                        }
                     });
                 },
                 for c in collections.iter() {
@@ -85,6 +94,7 @@ pub fn IndexListBody(
             }
             button {
                 class: "btn primary",
+                hidden: !search_caps(use_caps().as_ref()).designer,
                 title: "Open the Designer's New index form on {collection}",
                 disabled: collection.is_empty(),
                 onclick: {
@@ -128,7 +138,7 @@ pub fn IndexListBody(
                                         td {
                                             span { class: "status",
                                                 span { class: "{state_dot(x.state)}" }
-                                                "{x.state.label()}"
+                                                {x.state.text(|s| s.label().to_string())}
                                             }
                                         }
                                     }

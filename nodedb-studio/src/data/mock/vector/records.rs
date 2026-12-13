@@ -17,9 +17,11 @@ pub fn vector_record(collection: &str, field: &str, id: &str) -> Result<VectorRe
     Ok(VectorRecord {
         collection: collection.to_string(),
         id: id.to_string(),
-        title: m.title,
-        body: m.body,
-        language: m.language.map(str::to_string),
+        fields: vec![
+            ("title".to_string(), Some(m.title)),
+            ("language".to_string(), m.language.map(str::to_string)),
+            ("body".to_string(), Some(m.body)),
+        ],
         model: Some(m.model.to_string()),
         embedded_at: Some(m.embedded_at),
         vector: vector_of(n),
@@ -64,9 +66,15 @@ mod tests {
     #[test]
     fn a_record_carries_its_text_and_vector() {
         let r = vector_record("articles", "embedding", "art104").expect("record");
-        assert_eq!(r.title, "Distributed databases");
+        assert_eq!(
+            r.fields[0],
+            (
+                "title".to_string(),
+                Some("Distributed databases".to_string())
+            )
+        );
         assert_eq!(r.vector.len(), 768);
-        assert!(r.language.is_some());
+        assert!(r.fields[1].1.is_some(), "a language");
     }
 
     #[test]

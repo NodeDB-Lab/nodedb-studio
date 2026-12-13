@@ -28,13 +28,13 @@ impl IndexKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexState {
     Ready,
-    // A server reports these while it builds or after a build fails. The
-    // fixtures hold only a ready index.
+    // A server that reports index state reports these while it builds or
+    // after a build fails.
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "services::nodedb::search builds it from the server's index state; that service is a stub today"
+            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.0 reports no index state"
         )
     )]
     Building,
@@ -42,7 +42,7 @@ pub enum IndexState {
         not(test),
         expect(
             dead_code,
-            reason = "services::nodedb::search builds it from the server's index state; that service is a stub today"
+            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.0 reports no index state"
         )
     )]
     Error,
@@ -58,17 +58,10 @@ impl IndexState {
     }
 }
 
-/// A statistic the server may not report.
+/// A fact the server may not report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observed<T> {
-    /// What the server reported. The fixtures report no count.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "services::nodedb::search fills it from the server's index statistics; that service is a stub today"
-        )
-    )]
+    /// What the server reported.
     Value(T),
     NotReported,
 }
@@ -85,9 +78,10 @@ impl<T: Copy> Observed<T> {
 /// What differs between the two kinds of definition.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Definition {
+    /// `None`: the server does not report it.
     FullText {
-        analyzer: String,
-        binding_revision: u32,
+        analyzer: Option<String>,
+        binding_revision: Option<u32>,
     },
     Vector {
         dimensions: u32,
@@ -102,11 +96,12 @@ pub struct SearchIndex {
     pub collection: String,
     pub kind: IndexKind,
     pub fields: Vec<String>,
-    pub state: IndexState,
+    pub state: Observed<IndexState>,
     pub definition: Definition,
-    /// The statement that defines the index.
-    pub ddl: String,
-    /// When the server last observed the index. Seconds since the epoch.
+    /// The statement that defines the index. `None`: the server does not
+    /// report it.
+    pub ddl: Option<String>,
+    /// When the index was read. Seconds since the epoch.
     pub observed_at: i64,
     /// Documents the index holds. Not the collection's row count.
     pub indexed_documents: Observed<u64>,
@@ -159,7 +154,7 @@ pub enum RunState {
         not(test),
         expect(
             dead_code,
-            reason = "services::nodedb::search builds it from a running server build; that service is a stub today"
+            reason = "no backend reports a running build: the fixtures hold none, and NodeDB 0.7.0 tracks no builds"
         )
     )]
     Running,
@@ -276,12 +271,12 @@ mod tests {
             collection: "c".into(),
             kind: IndexKind::FullText,
             fields: vec!["a".into()],
-            state: IndexState::Ready,
+            state: Observed::Value(IndexState::Ready),
             definition: Definition::FullText {
-                analyzer: "English".into(),
-                binding_revision: 1,
+                analyzer: Some("English".into()),
+                binding_revision: Some(1),
             },
-            ddl: String::new(),
+            ddl: None,
             observed_at: 0,
             indexed_documents: indexed,
             eligible_documents: eligible,
@@ -291,7 +286,7 @@ mod tests {
     #[test]
     fn coverage_needs_both_counts_and_ready_alone_reports_none() {
         let none = index(Observed::NotReported, Observed::NotReported);
-        assert_eq!(none.state, IndexState::Ready);
+        assert_eq!(none.state, Observed::Value(IndexState::Ready));
         assert_eq!(none.coverage_text(), "Not reported");
         let held_only = index(Observed::Value(90), Observed::NotReported);
         assert_eq!(held_only.coverage_text(), "Not reported");

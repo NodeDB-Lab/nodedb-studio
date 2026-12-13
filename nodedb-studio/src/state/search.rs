@@ -89,6 +89,25 @@ pub struct ResultsUi {
     pub view: ResultsView,
     /// The Compare modes sheet, when open.
     pub compare: Option<CompareUi>,
+    /// The collections a full-text index is being created on.
+    pub indexing: Vec<String>,
+    /// Why an index create failed, per collection: the collection, then
+    /// the reason.
+    pub index_error: Vec<(String, String)>,
+}
+
+impl ResultsUi {
+    /// Show `collection`. Its drafts and result start empty. The index
+    /// creates still running, and the reasons of those that failed, stay:
+    /// each belongs to its own collection.
+    pub fn switch_to(&mut self, collection: &str) {
+        *self = ResultsUi {
+            collection: Some(collection.to_string()),
+            indexing: std::mem::take(&mut self.indexing),
+            index_error: std::mem::take(&mut self.index_error),
+            ..ResultsUi::default()
+        };
+    }
 }
 
 /// The Analyze tab.
@@ -150,6 +169,8 @@ pub struct IndexesUi {
     pub plan_busy: bool,
     /// Bumped after a write, so the reads that depend on it run again.
     pub epoch: u32,
+    /// What the last write did, when the sheet that ran it has closed.
+    pub notice: Option<crate::state::events::feeds::Notice>,
 }
 
 /// What a screenshot scene sets. `None` keeps the current state.
@@ -198,10 +219,7 @@ impl SearchUi {
         let mut r = self.results.write();
         if r.collection.as_deref() != Some(collection) {
             // Another collection's drafts and result do not carry over.
-            *r = ResultsUi {
-                collection: Some(collection.to_string()),
-                ..ResultsUi::default()
-            };
+            r.switch_to(collection);
         }
         r.form.mode = mode;
         if !query.is_empty() {
@@ -263,6 +281,29 @@ mod tests {
         assert_eq!(ResultsUi::default().details, DetailsTab::Ranking);
         assert_eq!(IndexesUi::default().tab, IndexTab::Definition);
         assert!(ResultsUi::default().shown.is_none());
+    }
+
+    #[test]
+    fn switching_collection_keeps_index_creates_and_their_reasons() {
+        let mut r = ResultsUi {
+            collection: Some("big".into()),
+            tried: true,
+            indexing: vec!["big".into()],
+            index_error: vec![("other".into(), "outcome unknown".into())],
+            ..ResultsUi::default()
+        };
+        r.form.query = "raft".into();
+        r.switch_to("other");
+        assert_eq!(r.collection.as_deref(), Some("other"));
+        assert!(
+            r.form.query.is_empty() && !r.tried,
+            "drafts do not carry over"
+        );
+        assert_eq!(r.indexing, ["big"]);
+        assert_eq!(
+            r.index_error,
+            [("other".to_string(), "outcome unknown".to_string())]
+        );
     }
 
     #[test]

@@ -9,7 +9,9 @@ use crate::models::search::analyze::InputRole;
 use crate::models::search::{Hit, SearchCollection, SearchMode, SearchResult};
 use crate::routes::Route;
 use crate::routes::tabs::SearchTab;
+use crate::state::caps::search::search_caps;
 use crate::state::explorer::{RecordView, Selected, select_record};
+use crate::state::gates::use_caps;
 use crate::state::search::{DetailsTab, ResultsUi, SearchUi};
 use crate::views::search::hit_ranking::RankingBody;
 use crate::views::search::query_bar::edit;
@@ -41,6 +43,7 @@ pub fn DetailsBody(
     let query = result.request.query.clone();
     let has_words = mode.uses_text() && !query.is_empty();
     let text_index = collection.text.as_ref().map(|t| t.index.clone());
+    let analyzes = search_caps(use_caps().as_ref()).analyze;
     let field = result.request.text_field.clone();
     let name = collection.name.clone();
 
@@ -78,6 +81,7 @@ pub fn DetailsBody(
                 }
                 button {
                     class: "btn",
+                    hidden: !analyzes,
                     disabled: !has_words,
                     title: if has_words { "Test how the index analyzes this query" } else { "A semantic search has no words to analyze" },
                     onclick: {
@@ -102,12 +106,13 @@ fn RecordBody(hit: Hit, id_field: String) -> Element {
         dl { class: "srch-fields",
             dt { "{id_field}" }
             dd { class: "mono", "{hit.id}" }
-            dt { "title" }
-            dd { "{hit.title}" }
-            dt { "language" }
-            dd { {hit.language.clone().unwrap_or_else(|| "Missing".to_string())} }
-            dt { "body" }
-            dd { class: "srch-body-text", "{hit.body}" }
+            // The last field is the text searched: the one set as body text.
+            for (n, (name, value)) in hit.fields.iter().enumerate() {
+                dt { key: "{name}", "{name}" }
+                dd { class: if n + 1 == hit.fields.len() { "srch-body-text" },
+                    {value.clone().unwrap_or_else(|| "Missing".to_string())}
+                }
+            }
         }
         p { class: "srch-note-text", "Read from the collection. Edit the record in Explorer." }
     }

@@ -61,9 +61,12 @@ impl Method {
 }
 
 /// The sample sizes a target allows: from the method's minimum to the
-/// smaller of the index population and the resource cap.
+/// smaller of the index population and the resource cap. An unreported
+/// population leaves the cap.
 pub fn sample_bounds(target: &VectorTarget, method: Method) -> (u32, u32) {
-    let cap = u32::try_from(target.population.min(u64::from(MAX_SAMPLE))).unwrap_or(MAX_SAMPLE);
+    let cap = target.population.map_or(MAX_SAMPLE, |p| {
+        u32::try_from(p.min(u64::from(MAX_SAMPLE))).unwrap_or(MAX_SAMPLE)
+    });
     (method.min_vectors().min(cap), cap)
 }
 
@@ -146,7 +149,10 @@ impl ProjectionForm {
                         "Sample runs from {min} to {max}. {} needs at least {} vectors, and the index holds {}.",
                         self.method.label(),
                         self.method.min_vectors(),
-                        target.population
+                        target.population.map_or_else(
+                            || "a number the server does not report".to_string(),
+                            |p| p.to_string()
+                        )
                     ),
                 );
                 0
@@ -255,13 +261,12 @@ mod tests {
         VectorTarget {
             collection: "articles".into(),
             field: "embedding".into(),
-            index: "idx".into(),
+            index: Some("idx".into()),
             id_field: "_id".into(),
-            dimensions: 768,
-            metric: Metric::Cosine,
+            dimensions: Some(768),
+            metric: Some(Metric::Cosine),
             model: None,
-            population,
-            revision: 1,
+            population: Some(population),
             filter_fields: Vec::new(),
             color_fields: vec!["language".into()],
         }
