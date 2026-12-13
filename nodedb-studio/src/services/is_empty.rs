@@ -126,10 +126,11 @@ impl IsEmpty for AccessDirectory {
     }
 }
 
-/// A policy set is empty when the database has no policy.
+/// A policy set is never empty: with no policy, it still holds the databases
+/// to choose from and what a first policy needs.
 impl IsEmpty for PolicySet {
     fn is_empty(&self) -> bool {
-        self.policies.is_empty()
+        false
     }
 }
 

@@ -73,6 +73,9 @@ pub fn preview_label(v: &Value) -> String {
     if matches!(v, Value::Bytes(_)) {
         return "(binary)".to_string();
     }
+    if matches!(v, Value::Null) {
+        return "null".to_string();
+    }
     let text = text_label(v);
     if text.chars().count() > PREVIEW_CHARS {
         let cut: String = text.chars().take(PREVIEW_CHARS).collect();
@@ -213,6 +216,7 @@ mod tests {
         assert!(preview_label(&long).ends_with('…'));
         assert_eq!(preview_label(&Value::Bytes(vec![1, 2])), "(binary)");
         assert_eq!(preview_label(&Value::Bool(true)), "true");
+        assert_eq!(preview_label(&Value::Null), "null", "not an absent field");
     }
 
     #[tokio::test]

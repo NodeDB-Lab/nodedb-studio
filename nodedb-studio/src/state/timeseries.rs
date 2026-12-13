@@ -148,11 +148,15 @@ pub enum DashDialog {
         error: Option<String>,
         then: Option<After>,
     },
+    /// Rename the document `id`. A sheet names its own target: the library
+    /// selection can move while it is open.
     Rename {
+        id: String,
         name: String,
         error: Option<String>,
     },
-    Delete,
+    /// Delete the document with this id.
+    Delete(String),
     /// Modified work is about to be left.
     Unsaved(After),
     /// The query a panel runs.

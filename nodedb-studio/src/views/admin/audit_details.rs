@@ -41,6 +41,11 @@ fn Diff(title: String, lines: Vec<String>) -> Element {
     }
 }
 
+/// `text`, or `None` when the server left it blank.
+fn filled(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 #[component]
 pub fn EventDetails(id: String) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
@@ -90,7 +95,9 @@ pub fn EventDetails(id: String) -> Element {
                 div { class: "kv-row", span { "Target type" } span { "{e.target_type.label()}" } }
                 div { class: "kv-row",
                     span { "Target" }
-                    if principal.is_some() {
+                    if e.target.is_empty() {
+                        Reported { text: None }
+                    } else if principal.is_some() {
                         button { class: "link-btn", title: "Open this principal in Access", onclick: open,
                             Cut { text: e.target.clone() }
                             Ico { icon: Icon::ExternalLink, size: 16 }
@@ -105,15 +112,17 @@ pub fn EventDetails(id: String) -> Element {
                     span { "Result" }
                     StatusText { tone: e.result.tone(), text: e.result.label().to_string() }
                 }
-                div { class: "kv-row", span { "Correlation ID" } span { class: "mono", "{e.correlation}" } }
+                div { class: "kv-row", span { "Correlation ID" } Reported { text: filled(&e.correlation) } }
             }
-            Diff { title: "Before (permissions)".to_string(), lines: e.before.clone() }
-            Diff { title: "After (permissions)".to_string(), lines: e.after.clone() }
+            if !(e.before.is_empty() && e.after.is_empty()) {
+                Diff { title: "Before (permissions)".to_string(), lines: e.before.clone() }
+                Diff { title: "After (permissions)".to_string(), lines: e.after.clone() }
+            }
             h4 { class: "inspector-section", "Request origin" }
             div { class: "kv",
-                div { class: "kv-row", span { "IP address" } span { class: "mono", "{e.origin.ip}" } }
-                div { class: "kv-row", span { "Client" } Cut { text: e.origin.client.clone() } }
-                div { class: "kv-row", span { "Method" } span { "{e.origin.method}" } }
+                div { class: "kv-row", span { "IP address" } Reported { text: filled(&e.origin.ip) } }
+                div { class: "kv-row", span { "Client" } Reported { text: filled(&e.origin.client) } }
+                div { class: "kv-row", span { "Method" } Reported { text: filled(&e.origin.method) } }
             }
             p { class: "inspector-note",
                 "An audit event is append-only. It holds no secret and no token."

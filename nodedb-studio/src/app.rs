@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
-use crate::components::async_view::AsyncView;
+use crate::components::icon::{Ico, Icon};
 use crate::modals::ModalHost;
 use crate::models::notification::Notification;
 use crate::services::MockConnectionService;
@@ -95,6 +95,46 @@ const NO_AUTOCORRECT: &str = r#"document.addEventListener('focusin', (e) => {
     t.spellcheck = false;
   }
 }, true);"#;
+
+/// The one place that moves focus. WebKit leaves three gaps. It honors
+/// `autofocus` once per page load, and the app is one page. A clicked button
+/// takes no focus on macOS, so Esc misses the menu it opened. And when the
+/// focused element goes, focus drops to `<body>`, outside the root that
+/// handles the app's keys.
+///
+/// Esc closes the menu on top, before the sheet or dialog under it: it
+/// clicks the button beside the menu, the one that says `aria-haspopup` or
+/// `aria-expanded` and closes it on a second click.
+const FOCUS: &str = r#"document.addEventListener('click', (e) => {
+  const button = e.target.closest && e.target.closest('button');
+  if (button) button.focus({ preventScroll: true });
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing) return;
+  const menu = [...document.querySelectorAll('.popover')].pop();
+  const opener = menu && menu.parentElement.querySelector(
+    ':scope > button[aria-haspopup], :scope > button[aria-expanded], :scope > .btn-group > button[aria-haspopup]');
+  if (!opener) return;
+  e.preventDefault();
+  e.stopPropagation();
+  opener.click();
+}, true);
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    for (const n of change.addedNodes) {
+      if (!n.querySelector) continue;
+      const find = (q) => (n.matches(q) ? n : n.querySelector(q));
+      const sheet = find('.sheet');
+      if (sheet) sheet.tabIndex = -1;
+      const target = find('[autofocus]') || sheet;
+      if (target) target.focus();
+    }
+  }
+  if (document.activeElement === document.body) {
+    const root = document.querySelector('.studio-root');
+    if (root) root.focus();
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });"#;
 
 /// The environment variable that selects the backend.
 const BACKEND_ENV: &str = "NODEDB_STUDIO_BACKEND";
@@ -180,7 +220,13 @@ pub fn App() -> Element {
     let mut popover = use_context_provider(|| Signal::new(None::<Popover>));
     let mut palette = use_context_provider(|| Signal::new(false));
     // The palette's search text, above the palette so a scene can type into it.
-    use_context_provider(|| PaletteQuery(Signal::new(String::new())));
+    // Each opening starts with none.
+    let mut palette_query = use_context_provider(|| PaletteQuery(Signal::new(String::new())));
+    use_effect(move || {
+        if !palette() {
+            palette_query.0.set(String::new());
+        }
+    });
     // The connection dialog's fields. The opener fills them, and the dialog
     // clears them (the secret included) when it closes.
     use_context_provider(|| Signal::new(ConnectionForm::blank()));
@@ -205,7 +251,7 @@ pub fn App() -> Element {
     // Connect failures are provided here, not inside the views that start them:
     // the command palette and the switch popover both close on click, so an
     // error they owned would be dropped before it could render.
-    let connect_error = use_context_provider(|| Signal::new(ConnectError(None)));
+    let mut connect_error = use_context_provider(|| Signal::new(ConnectError(None)));
     // After the providers above: the connector reads all four from context.
     let connector = crate::components::connector::use_connector();
 
@@ -276,34 +322,12 @@ pub fn App() -> Element {
             _ => {}
         }
     };
-    // Unmounting the focused element drops focus to `<body>`, outside this
-    // root, and keys go dead until the next click. Two things unmount it:
-    // closing the modal or palette (Esc from one of their inputs), and
-    // disconnecting (the studio goes). After either, focus moves back here.
-    let mut root = use_signal(|| None::<Rc<MountedData>>);
-    let focus_root = move || {
-        if let Some(el) = root.peek().clone() {
-            spawn(async move {
-                // Focus is best-effort: if it fails, a click anywhere in the
-                // window focuses this root again.
-                let _ = el.set_focus(true).await;
-            });
-        }
-    };
-    // Also runs once `root` mounts, which gives the app its first focus.
-    use_effect(move || {
-        let _mounted = root.read().is_some();
-        if modal.read().is_none() && !palette() {
-            focus_root();
-        }
-    });
     use_effect(move || {
         if conn_name.read().is_none() {
             // A reconnect must not reopen these.
             palette.set(false);
             popover.set(None);
             manager.set(ManagerOpen::default());
-            focus_root();
         }
     });
     // Rendered through the same component every failed read uses, so the markup
@@ -356,6 +380,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: SYNC }
         document::Stylesheet { href: ADMIN }
         document::Script { {NO_AUTOCORRECT} }
+        document::Script { {FOCUS} }
         {scene_driver}
         div {
             class: "studio-root",
@@ -366,10 +391,17 @@ pub fn App() -> Element {
             "data-motion": attrs.motion,
             tabindex: "-1",
             onkeydown: on_key,
-            onmounted: move |e| root.set(Some(e.data())),
         if let Some(msg) = connect_error_msg {
-            div { class: "connect-error-bar",
-                AsyncView { loading: false, empty: false, error: Some(msg) }
+            div { class: "callout err connect-error-bar", role: "alert",
+                Ico { icon: Icon::CircleAlert, size: 16 }
+                span { class: "notice-text", "{msg}" }
+                button {
+                    class: "icon-btn sm",
+                    title: "Dismiss",
+                    "aria-label": "Dismiss message",
+                    onclick: move |_| connect_error.set(ConnectError(None)),
+                    Ico { icon: Icon::X, size: 16 }
+                }
             }
         }
         // The studio stays mounted behind the manager, so a visit to Manage
@@ -428,7 +460,7 @@ pub(crate) mod scope_tests {
     use crate::state::explorer::{RecordView, Selected, TransferNotice};
     use crate::state::persist::PersistMode;
     use crate::state::query::{QueryWorkspace, RunState};
-    use crate::state::ui::ModalKind;
+    use crate::state::ui::{ModalKind, PaletteQuery};
 
     pub(crate) const CONNECTION: &str = "staging-cluster";
 
@@ -474,6 +506,23 @@ pub(crate) mod scope_tests {
         {
             dom.render_immediate(&mut NoOpMutations);
         }
+    }
+
+    #[tokio::test]
+    async fn the_palette_opens_with_no_search() {
+        let mut dom = mount();
+        settle(&mut dom).await;
+        let mut open: Signal<bool> = at_app(&dom);
+        let mut query = at_app::<PaletteQuery>(&dom).0;
+        dom.in_runtime(|| {
+            open.set(true);
+            query.set("admin".to_string());
+        });
+        settle(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| query.peek().clone()), "admin");
+        dom.in_runtime(|| open.set(false));
+        settle(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| query.peek().clone()), "");
     }
 
     /// State that names the open scope's objects: a Query result bound to a

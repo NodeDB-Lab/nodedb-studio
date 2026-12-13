@@ -283,6 +283,7 @@ mod tests {
                 roles: vec!["readonly".to_string()],
                 test_users: vec![],
                 policies: vec![p.clone()],
+                writable: true,
                 observed_at: 0,
             };
             let editing = Editing {

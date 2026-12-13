@@ -243,10 +243,16 @@ impl RecordEditor {
     }
 
     /// Whether the person must give the new record's key. The server assigns
-    /// one only in a schemaless collection, and a series has none.
+    /// one in a schemaless collection and for a key with a default, and a
+    /// series has none.
     pub fn needs_key(&self) -> bool {
+        let optional = |key: &String| self.schema.field(key).is_some_and(|f| !f.required);
         self.mode == EditorMode::Insert
-            && self.schema.id_field.is_some()
+            && self
+                .schema
+                .id_field
+                .as_ref()
+                .is_some_and(|key| !optional(key))
             && !matches!(self.profile, Profile::Document | Profile::Vector)
     }
 
@@ -480,6 +486,12 @@ mod tests {
         assert!(!draft.contains_key("order_id") && asks(&e));
         e.id = "o900".into();
         assert!(!asks(&e));
+
+        let mut schema = collection_schema("orders").expect("schema");
+        let key = schema.fields.iter_mut().find(|f| f.name == "order_id");
+        key.expect("the key").required = false;
+        let e = RecordEditor::insert("orders", Profile::DocumentStrict, schema);
+        assert!(!e.needs_key(), "the server fills a key that has a default");
 
         let schema = collection_schema("users").expect("schema");
         let e = RecordEditor::insert("users", Profile::Document, schema);

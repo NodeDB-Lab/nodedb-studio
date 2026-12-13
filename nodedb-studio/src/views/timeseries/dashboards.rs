@@ -13,8 +13,9 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
+use crate::models::format::now_epoch;
 use crate::models::timeseries::dashboard::DashboardSummary;
-use crate::models::timeseries::{TimeCatalog, TimeSpan};
+use crate::models::timeseries::{Preset, TimeCatalog};
 use crate::routes::tabs::TimeseriesTab;
 use crate::services::backend::Backend;
 use crate::state::connection::ActiveConnection;
@@ -33,7 +34,7 @@ use crate::views::timeseries::notice::TsNotice;
 use crate::views::timeseries::panel_editor::PanelEditorSheet;
 
 const SURFACE: Surface = Surface::Timeseries(TimeseriesTab::Dashboards);
-const LIBRARY_SIZE: PanelSize = PanelSize::width(300.0, 240.0, 420.0);
+const LIBRARY_SIZE: PanelSize = PanelSize::width(320.0, 240.0, 420.0);
 
 #[component]
 pub fn DashboardsTab() -> Element {
@@ -81,11 +82,9 @@ pub fn DashboardsTab() -> Element {
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .cloned();
-    let now = catalog.as_ref().map_or(0, |c| c.observed_at);
-    let default_range = match &catalog {
-        Some(c) => crate::models::timeseries::Preset::Last7Days.span(c.observed_at),
-        None => TimeSpan::new(0, 7 * 86_400),
-    };
+    // The server's clock, or this computer's until the server answers.
+    let now = catalog.as_ref().map_or_else(now_epoch, |c| c.observed_at);
+    let default_range = Preset::Last7Days.span(now);
 
     // Load the document that was asked for, and adopt it.
     use_resource({
@@ -133,7 +132,9 @@ pub fn DashboardsTab() -> Element {
                     d.pending_duplicate.clone(),
                 )
             };
-            if !(new || open || add || dup.is_some()) {
+            // A new dashboard takes its range from the server's clock, so it
+            // waits for the catalog, which holds it.
+            if !(new || open || add || dup.is_some()) || (new && catalog_read.read().is_none()) {
                 return;
             }
             let mut w = dash.write();
@@ -304,5 +305,36 @@ pub fn DashboardsTab() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::router::RouterContext;
+
+    use super::*;
+    use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount, settle};
+    use crate::routes::Route;
+
+    /// "Add to dashboard" in Explore opens this page before the catalog,
+    /// which holds the server's clock, has answered.
+    #[tokio::test]
+    async fn a_dashboard_started_elsewhere_takes_the_servers_last_week() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        settle(&mut dom).await;
+        let mut dash = in_studio::<TimeseriesUi>(&dom).expect("a studio").dash;
+        let nav: RouterContext = in_studio(&dom).expect("a router");
+        dom.in_runtime(|| dash.write().pending_new = true);
+        dom.in_scope(ScopeId::APP, || {
+            nav.push(Route::Timeseries {
+                tab: TimeseriesTab::Dashboards,
+            })
+        });
+        settle(&mut dom).await;
+        let start = dom.in_runtime(|| dash.peek().open.as_ref().map(|d| d.range.start));
+        let backend: Rc<dyn Backend> = at_app(&dom);
+        let now = backend.time_sources().await.expect("reads").observed_at;
+        assert!(start.is_some_and(|s| s > now - 8 * 86_400), "{start:?}");
     }
 }

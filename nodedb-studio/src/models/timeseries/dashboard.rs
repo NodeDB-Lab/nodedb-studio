@@ -8,8 +8,9 @@
 use crate::models::records::Filter;
 use crate::models::timeseries::{ChartKind, ExploreQuery, TimeSpan};
 
-/// Where documents live until a server-hosted store is chosen.
-pub const WORKSPACE_LOCATION: &str = "Workspace · ~/NodeDB Studio/dashboards";
+/// Where saved dashboards and queries live.
+// ponytail: memory only. Change this text in the commit that writes them to disk.
+pub const SAVED_LOCATION: &str = "In Studio, until you quit it";
 
 /// How often a view re-runs its queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

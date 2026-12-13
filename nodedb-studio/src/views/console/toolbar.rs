@@ -74,7 +74,6 @@ pub fn ConsoleToolbar(databases: Vec<String>, tx: Option<TxState>) -> Element {
                             role: "dialog",
                             "aria-label": "Session",
                             onclick: move |e| e.stop_propagation(),
-                            onkeydown: move |e| { if e.key() == Key::Escape { session.set(false); } },
                             div { class: "menu-title", "Session" }
                             div { class: "kv kv-compact",
                                 div { class: "kv-row", span { "Connection" } span { "{c.name}" } }

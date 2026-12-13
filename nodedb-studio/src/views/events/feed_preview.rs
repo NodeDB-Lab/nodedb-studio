@@ -33,7 +33,7 @@ fn SchemaTree(nodes: Vec<SchemaNode>, open: Vec<String>, parent: String, depth: 
                 let pad = format!("padding-left: {}px", depth * 18);
                 rsx! {
                     div { key: "{path}", class: "schema-node",
-                        div { class: "schema-row", style: "{pad}",
+                        div { class: "ev-schema-row", style: "{pad}",
                             if expandable {
                                 button {
                                     class: "icon-btn sm schema-toggle",
@@ -48,8 +48,8 @@ fn SchemaTree(nodes: Vec<SchemaNode>, open: Vec<String>, parent: String, depth: 
                             } else {
                                 span { class: "schema-toggle spacer" }
                             }
-                            span { class: "schema-name", "{n.name}" }
-                            span { class: "schema-type", "{n.ty}" }
+                            span { class: "ev-schema-name", "{n.name}" }
+                            span { class: "ev-schema-type", "{n.ty}" }
                             if let Some(v) = n.value.clone() {
                                 span { class: "schema-value", "\"{v}\"" }
                             }
@@ -83,17 +83,17 @@ pub fn PreviewColumn(state: AsyncState<FeedPreview>, open: Vec<String>) -> Eleme
             }
             if let Some(p) = state.loaded() {
                 if let Some(schema) = p.schema.clone() {
-                    div { class: "schema-tree", role: "tree", "aria-label": "Event schema",
+                    div { class: "ev-schema-tree", role: "tree", "aria-label": "Event schema",
                         SchemaTree { nodes: schema, open: open.clone(), parent: String::new(), depth: 0 }
                     }
                 } else {
-                    div { class: "insp-note", "Not reported: the server does not describe a feed's events before the feed exists." }
+                    div { class: "ev-note", "Not reported: the server does not describe a feed's events before the feed exists." }
                 }
                 h3 { class: "section-title", "Sample event" }
                 if let Some(sample) = p.sample.clone() {
                     JsonView { text: sample, class: "sample-json" }
                 } else {
-                    div { class: "insp-note", "Not reported." }
+                    div { class: "ev-note", "Not reported." }
                 }
             }
         }

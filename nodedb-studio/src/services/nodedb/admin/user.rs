@@ -82,7 +82,7 @@ pub(in crate::services::nodedb) struct NewUser<'a> {
     pub name: &'a str,
     pub kind: PrincipalKind,
     pub description: &'a str,
-    pub credential_expiry: i64,
+    pub credential_expiry: Option<i64>,
     pub password: Option<&'a Secret>,
 }
 
@@ -166,7 +166,7 @@ pub(in crate::services::nodedb) fn plan_create(
     if !description.trim().is_empty() {
         warnings.push("NodeDB does not store a user description. It is dropped.".to_string());
     }
-    if credential_expiry != 0 {
+    if credential_expiry.is_some() {
         warnings.push(
             "NodeDB takes no credential expiry when it creates a user. It is dropped.".to_string(),
         );
@@ -299,7 +299,7 @@ pub(in crate::services::nodedb) mod live {
             name: name.into(),
             kind: PrincipalKind::User,
             description: String::new(),
-            credential_expiry: 0,
+            credential_expiry: None,
             password: Some(Secret::new(password)),
         }
     }

@@ -139,7 +139,6 @@ pub fn FilterControl(schema: CollectionSchema, open: Signal<bool>) -> Element {
                     role: "dialog",
                     "aria-label": "Edit filter",
                     onclick: move |e| e.stop_propagation(),
-                    onkeydown: move |e| { if e.key() == Key::Escape { open.set(false); } },
                     div { class: "field",
                         label { r#for: "filter-field", "Field" }
                         select {
@@ -263,7 +262,6 @@ pub fn ColumnsControl(schema: CollectionSchema) -> Element {
                     role: "dialog",
                     "aria-label": "Visible columns",
                     onclick: move |e| e.stop_propagation(),
-                    onkeydown: move |e| { if e.key() == Key::Escape { open.set(false); } },
                     for c in schema.columns.iter() {
                         {
                             let header = c.header.clone();

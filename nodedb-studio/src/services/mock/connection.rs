@@ -6,6 +6,7 @@ use crate::data::mock;
 use crate::models::connections::{
     AuthMethod, ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTarget, ConnectionTest,
 };
+use crate::models::format::now_epoch;
 use crate::models::notification::Notification;
 use crate::models::shell::{NavBadges, RecentItem, SessionInfo};
 use crate::services::connection_service::ConnectionService;
@@ -13,29 +14,10 @@ use crate::services::error::StudioError;
 use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{apply, apply_one, apply_one_or_empty};
 use crate::state::connection::ActiveConnection;
-use crate::state::connections_registry::{Credentials, SavedConnection};
-
-fn now_epoch() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
+use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
 
 fn unreachable(host: &str) -> StudioError {
     StudioError::from(nodedb_client::NodeDbError::node_unreachable(host))
-}
-
-/// The first of `name copy`, `name copy 2`, ... that no entry uses.
-fn free_copy_name(saved: &[SavedConnection], name: &str) -> String {
-    let taken = |n: &str| saved.iter().any(|c| c.name == n);
-    let first = format!("{name} copy");
-    if !taken(&first) {
-        return first;
-    }
-    (2u32..)
-        .map(|i| format!("{name} copy {i}"))
-        .find(|n| !taken(n))
-        .unwrap_or(first)
 }
 
 impl MockConnectionService {

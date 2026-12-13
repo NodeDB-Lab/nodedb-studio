@@ -5,6 +5,13 @@ use std::time::Duration;
 
 use crate::services::error::StudioError;
 
+/// Every mock answer arrives after the caller has drawn once, as a server's
+/// does. Without this, code that uses a value before it is there passes
+/// every test.
+pub async fn late() {
+    tokio::task::yield_now().await;
+}
+
 /// Which result the mock produces. `Delayed` exists so tests can observe the
 /// Loading state and catch guards held across an await.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,6 +43,7 @@ pub async fn apply<T>(
     behavior: MockBehavior,
     ready: impl FnOnce() -> Vec<T>,
 ) -> Result<Vec<T>, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready => Ok(ready()),
         MockBehavior::Empty => Ok(Vec::new()),
@@ -59,6 +67,7 @@ pub async fn apply_one<T>(
     behavior: MockBehavior,
     ready: impl FnOnce() -> T,
 ) -> Result<T, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready | MockBehavior::Empty => Ok(ready()),
         MockBehavior::Erroring => Err(StudioError::from(
@@ -81,6 +90,7 @@ pub async fn apply_one_or_empty<T>(
     ready: impl FnOnce() -> T,
     empty: impl FnOnce() -> T,
 ) -> Result<T, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready => Ok(ready()),
         MockBehavior::Empty => Ok(empty()),
@@ -100,6 +110,7 @@ pub async fn apply_result<T>(
     behavior: MockBehavior,
     ready: Result<Vec<T>, StudioError>,
 ) -> Result<Vec<T>, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready => ready,
         MockBehavior::Empty => ready.map(|_| Vec::new()),
@@ -116,6 +127,7 @@ pub async fn apply_one_result<T>(
     behavior: MockBehavior,
     ready: Result<T, StudioError>,
 ) -> Result<T, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready | MockBehavior::Empty => ready,
         MockBehavior::Erroring => Err(unreachable_server()),
@@ -132,6 +144,7 @@ pub async fn apply_write<T>(
     behavior: MockBehavior,
     write: impl FnOnce() -> Result<T, StudioError>,
 ) -> Result<T, StudioError> {
+    late().await;
     match behavior {
         MockBehavior::Ready | MockBehavior::Empty => write(),
         MockBehavior::Erroring => Err(unreachable_server()),

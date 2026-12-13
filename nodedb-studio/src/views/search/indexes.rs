@@ -126,7 +126,7 @@ pub fn IndexesTab(setup: SearchSetup) -> Element {
             on_retry: move |_| overview_read.restart(),
         }
         if !caps.vector_modes {
-            p { class: "srch-note-text", "Full-text indexes only. Vector indexes are in Vector Space." }
+            div { class: "dt-footer", "Full-text indexes only. Vector indexes are in Vector Space." }
         }
     };
 

@@ -129,7 +129,7 @@ pub fn DefinitionPanel(view: MaterializedView) -> Element {
                 }
             }
             if caps.refresh_history {
-                div { class: "insp-note",
+                div { class: "ev-note",
                     Ico { icon: Icon::Info, size: 16 }
                     span { "The server reports a watermark and a lag only when it measures them." }
                 }

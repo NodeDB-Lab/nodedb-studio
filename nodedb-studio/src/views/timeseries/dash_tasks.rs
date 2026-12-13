@@ -138,6 +138,7 @@ pub async fn rename(
         }
         Err(e) => {
             w.dialog = Some(DashDialog::Rename {
+                id,
                 name,
                 error: Some(e.to_string()),
             });

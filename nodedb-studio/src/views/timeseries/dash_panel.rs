@@ -197,12 +197,6 @@ fn PanelMenu(
 
     rsx! {
         div { class: "popover align-right ts-panel-menu", role: "menu", "aria-label": "Panel actions",
-            onkeydown: move |e| {
-                if e.key() == Key::Escape {
-                    e.stop_propagation();
-                    dash.write().menu = None;
-                }
-            },
             button {
                 class: "menu-item",
                 role: "menuitem",

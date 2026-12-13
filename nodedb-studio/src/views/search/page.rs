@@ -83,8 +83,7 @@ pub fn SearchPage(tab: SearchTab) -> Element {
                         }
                     }
                 }
-            }
-            if let Some(setup) = setup {
+            } else if let Some(setup) = setup {
                 match tab {
                     SearchTab::Results => rsx! { ResultsTab { setup } },
                     SearchTab::Analyze => rsx! { AnalyzeTab { setup } },

@@ -16,6 +16,7 @@ use nodedb_client::native::pool::PoolConfig;
 use nodedb_types::protocol::AuthMethod as WireAuth;
 
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
+use crate::models::format::now_epoch;
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
 use crate::services::nodedb::client::NativeClient;
@@ -157,12 +158,6 @@ impl Session {
     pub fn database_or_default(&self, database: &str) -> String {
         database_of(database).unwrap_or_else(|| self.database.clone())
     }
-}
-
-pub(super) fn now_epoch() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
 fn unsupported(what: &str) -> StudioError {
@@ -459,7 +454,7 @@ mod tests {
         ));
         assert!(matches!(
             svc.duplicate_connection("x").await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::UnknownConnection(_))
         ));
     }
 

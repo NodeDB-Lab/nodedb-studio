@@ -140,8 +140,9 @@
 .inspector-title { font-size: var(--fs-xl); font-weight: 600; }
 .inspector-section { margin-top: 20px; margin-bottom: 4px; font-size: var(--fs-lg); font-weight: 600; }
 .inspector-note { margin-top: 12px; color: var(--text-tertiary); font-size: var(--fs-sm); }
-.inspector-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 16px; }
-.inspector-actions > .btn { flex: 1; }
+.dt-wrap > .inspector-note { padding: 0 12px 12px; }
+.inspector-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 16px; }
+.inspector-actions > .btn { flex: 1 1 auto; }
 
 .state-icon { display: inline-grid; place-items: center; }
 .state-icon.warn { color: var(--warn); }

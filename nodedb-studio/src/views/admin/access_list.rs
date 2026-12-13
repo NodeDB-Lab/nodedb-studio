@@ -31,7 +31,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
         .filter(|p| u.kind.is_none_or(|k| p.kind == k))
         .filter(|p| p.matches(&needle))
         .collect();
-    let staged: Vec<(String, PrincipalKind, String, i64)> = u
+    let staged: Vec<(String, PrincipalKind, String, Option<i64>)> = u
         .staged
         .iter()
         .filter_map(|c| match c {
@@ -136,7 +136,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                             }
                             td { "{kind.label()}" }
                             td { span { class: "badge amber", "Staged" } }
-                            td { "{date(expiry, 0)}" }
+                            td { {expiry.map(|t| date(t, 0)).unwrap_or_default()} }
                             td { Cut { text: description.clone() } }
                         }
                     }
@@ -146,7 +146,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                 div { class: "async-empty", "No principal matches these filters." }
             }
         }
-        div { class: "dt-footer", "{dir.principals.len()} principals{tenant_only(&dir)}" }
+        div { class: "dt-footer", "Principals: {dir.principals.len()}{tenant_only(&dir)}" }
     }
 }
 
@@ -252,6 +252,6 @@ pub fn RolesList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                 div { class: "async-empty", "No role matches the filter." }
             }
         }
-        div { class: "dt-footer", "{dir.roles.len()} roles{tenant_only(&dir)}" }
+        div { class: "dt-footer", "Roles: {dir.roles.len()}{tenant_only(&dir)}" }
     }
 }

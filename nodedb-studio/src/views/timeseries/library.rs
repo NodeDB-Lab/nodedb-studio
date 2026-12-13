@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::models::format::date_minute;
-use crate::models::timeseries::dashboard::{DashboardSummary, WORKSPACE_LOCATION};
+use crate::models::timeseries::dashboard::{DashboardSummary, SAVED_LOCATION};
 use crate::state::timeseries::{DashDialog, DashUi};
 use crate::views::timeseries::dash_ops::request_open;
 
@@ -93,7 +93,7 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                     dt { "Saved" }
                     dd { "{date_minute(d.saved_at, 0)} UTC · revision {d.revision}" }
                     dt { "Location" }
-                    dd { "{WORKSPACE_LOCATION}" }
+                    dd { "{SAVED_LOCATION}" }
                 }
             }
             div { class: "ts-lib-actions",
@@ -126,16 +126,16 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                     }
                     if manage_open {
                         div { class: "ts-scrim", onclick: move |_| dash.write().menu = None }
-                        div { class: "popover align-left ts-manage-pop", role: "menu", "aria-label": "Manage dashboard",
+                        div { class: "popover align-right ts-manage-pop", role: "menu", "aria-label": "Manage dashboard",
                             button {
                                 class: "menu-item",
                                 role: "menuitem",
                                 onclick: {
-                                    let name = selected.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+                                    let (id, name) = selected.as_ref().map(|d| (d.id.clone(), d.name.clone())).unwrap_or_default();
                                     move |_| {
                                         let mut w = dash.write();
                                         w.menu = None;
-                                        w.dialog = Some(DashDialog::Rename { name: name.clone(), error: None });
+                                        w.dialog = Some(DashDialog::Rename { id: id.clone(), name: name.clone(), error: None });
                                     }
                                 },
                                 Ico { icon: Icon::Pencil, size: 16 }
@@ -175,10 +175,13 @@ pub fn LibraryBody(rows: Vec<DashboardSummary>, ui: DashUi) -> Element {
                             button {
                                 class: "menu-item danger",
                                 role: "menuitem",
-                                onclick: move |_| {
-                                    let mut w = dash.write();
-                                    w.menu = None;
-                                    w.dialog = Some(DashDialog::Delete);
+                                onclick: {
+                                    let id = selected.as_ref().map(|d| d.id.clone()).unwrap_or_default();
+                                    move |_| {
+                                        let mut w = dash.write();
+                                        w.menu = None;
+                                        w.dialog = Some(DashDialog::Delete(id.clone()));
+                                    }
                                 },
                                 Ico { icon: Icon::Trash, size: 16 }
                                 span { "Delete…" }

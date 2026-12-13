@@ -572,7 +572,7 @@ mod tests {
             name: name.into(),
             kind: PrincipalKind::User,
             description: String::new(),
-            credential_expiry: 0,
+            credential_expiry: None,
             password: password.map(Secret::new),
         }
     }
@@ -625,7 +625,7 @@ mod tests {
             name: "bot".into(),
             kind: PrincipalKind::ServiceAccount,
             description: String::new(),
-            credential_expiry: 0,
+            credential_expiry: None,
             password: None,
         };
         let plans = plan(&[change], &[], &[]);

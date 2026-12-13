@@ -81,6 +81,13 @@ pub struct Civil {
     pub second: u32,
 }
 
+/// Now by this computer's clock, in seconds since the epoch, UTC.
+pub fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
 /// `at` (seconds since the epoch, UTC) shifted by `offset_min` minutes.
 pub fn civil(at: i64, offset_min: i16) -> Civil {
     let local = at + i64::from(offset_min) * 60;

@@ -335,7 +335,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
                             }
                         }
                     } else {
-                        div { class: "insp-note", "No event to show yet." }
+                        div { class: "ev-note", "No event to show yet." }
                     }
                 },
                 FeedTab::Consumers => rsx! {

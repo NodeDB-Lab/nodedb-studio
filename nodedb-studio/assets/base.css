@@ -39,6 +39,7 @@ a { color: var(--text-link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 code, kbd, pre, .mono { font-family: var(--font-mono); }
+.mono { font-size: var(--fs-sm); }
 pre { margin: 0; }
 
 kbd {

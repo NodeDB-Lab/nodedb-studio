@@ -20,7 +20,6 @@
 }
 .graph-toolbar .graph-source { min-width: 150px; font-weight: 500; }
 .graph-totals { color: var(--text-tertiary); font-size: var(--fs-md); white-space: nowrap; }
-.toolbar-label { color: var(--text-secondary); font-size: var(--fs-md); }
 .toolbar-note { color: var(--text-secondary); font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rag-head .tab-bar { border-bottom: 0; }
 
@@ -64,7 +63,7 @@
 .graph-zoom .btn { height: 32px; background: var(--surface-panel); }
 .graph-zoom .btn.icon-only { width: 32px; padding: 0; }
 .graph-zoom .btn:not(.icon-only) { margin-left: 8px; }
-.zoom-level {
+.graph-zoom .zoom-level, .pj-zoom .zoom-level {
   display: inline-grid;
   place-items: center;
   min-width: 60px;
@@ -141,7 +140,7 @@
 .graph-inspector .kv-row { min-height: 34px; }
 .graph-inspector .kv-row > :last-child { font-size: var(--fs-sm); }
 .graph-actions { margin-top: 12px; }
-.graph-actions > .btn { flex: 1 1 0; padding: 0 8px; }
+.graph-actions > .btn { flex: 1 1 auto; padding: 0 8px; }
 .graph-inspector .callout { margin-top: 12px; }
 .inspector-note.padded { padding: 16px; }
 .path-title { display: flex; align-items: center; gap: 8px; }

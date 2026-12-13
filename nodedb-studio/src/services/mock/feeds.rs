@@ -10,7 +10,9 @@ use crate::models::feeds::{
 use crate::services::error::StudioError;
 use crate::services::feed_data::FeedData;
 use crate::services::mock::MockConnectionService;
-use crate::services::mock_behavior::{MockBehavior, apply, apply_one, apply_result, apply_write};
+use crate::services::mock_behavior::{
+    MockBehavior, apply, apply_one, apply_result, apply_write, late,
+};
 
 #[async_trait(?Send)]
 impl FeedData for MockConnectionService {
@@ -70,6 +72,7 @@ impl FeedData for MockConnectionService {
         start: TailStart,
     ) -> Result<FeedSession, StudioError> {
         // Opening a session is not a read: it works while reads fail.
+        late().await;
         self.feeds.borrow_mut().open(feed, start)?;
         Ok(FeedSession {
             id: 0,
@@ -99,12 +102,14 @@ impl FeedData for MockConnectionService {
     }
 
     async fn commit_feed_offsets(&self, session: &FeedSession) -> Result<(), StudioError> {
+        late().await;
         self.feeds.borrow_mut().commit(&session.feed);
         Ok(())
     }
 
     async fn close_feed_session(&self, session: &FeedSession) -> Result<(), StudioError> {
         // A close waits as a server's would, so a test can act meanwhile.
+        late().await;
         if let MockBehavior::Delayed(d) = self.behavior {
             tokio::time::sleep(d).await;
         }

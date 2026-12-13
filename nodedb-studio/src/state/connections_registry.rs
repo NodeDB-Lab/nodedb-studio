@@ -66,7 +66,10 @@ impl SavedConnection {
     /// what the last check saw, or the product alone before a check.
     pub fn summary(&self) -> String {
         match (&self.observation, self.read_only()) {
-            (Some(o), _) => format!("nodedb · {}ms · {} dbs", o.ping_ms, o.db_count),
+            (Some(o), _) => {
+                let s = if o.db_count == 1 { "" } else { "s" };
+                format!("nodedb · {}ms · {} db{s}", o.ping_ms, o.db_count)
+            }
             (None, true) => "nodedb · read-only".to_string(),
             (None, false) => "nodedb".to_string(),
         }
@@ -180,6 +183,19 @@ impl std::fmt::Debug for Credentials {
             .field("password", &"<redacted>")
             .finish()
     }
+}
+
+/// The first of `name copy`, `name copy 2`, ... that no entry uses.
+pub fn free_copy_name(saved: &[SavedConnection], name: &str) -> String {
+    let taken = |n: &str| saved.iter().any(|c| c.name == n);
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2u32..)
+        .map(|i| format!("{name} copy {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or(first)
 }
 
 #[cfg(test)]

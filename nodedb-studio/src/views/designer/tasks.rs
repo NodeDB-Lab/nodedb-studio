@@ -121,6 +121,7 @@ pub async fn apply(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>, r
         Err(e) => ApplyResult::Failed(e.to_string()),
     };
     let mut s = state.write();
+    s.notice = None;
     // A stale review stays on screen with its error until "Review again".
     if !matches!(result, ApplyResult::Stale(_)) {
         s.bump();

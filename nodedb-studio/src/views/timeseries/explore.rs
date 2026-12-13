@@ -27,6 +27,7 @@ use crate::views::timeseries::explore_query::QueryBody;
 use crate::views::timeseries::explore_table::ResultsBody;
 use crate::views::timeseries::explore_tasks::{init, run, set_range};
 use crate::views::timeseries::notice::TsNotice;
+use crate::views::timeseries::picker::time_hint;
 use crate::views::timeseries::toolbar::ExploreToolbar;
 
 const SURFACE: Surface = Surface::Timeseries(TimeseriesTab::Explore);
@@ -122,6 +123,9 @@ pub fn ExploreTab() -> Element {
                     Ico { icon: Icon::ChartColumn, size: 24 }
                     h2 { "No collections" }
                     p { "This database holds no collection to explore over time. Refresh the catalog, or create one in the Designer." }
+                    for s in catalog.iter().flat_map(|c| c.sources.iter()).take(5) {
+                        p { key: "{s.collection}", class: "muted", "{s.collection}: {time_hint(s)}" }
+                    }
                     div { class: "actions",
                         button {
                             class: "btn",

@@ -231,13 +231,15 @@ pub fn MonitoringTab() -> Element {
                     size: history.then_some(NODES_SIZE),
                     class: if history { "" } else { "fill" },
                     if let Some(t) = data.as_ref() {
-                        NodeTable { telemetry: t.clone() }
-                        if !history && t.nodes.iter().all(|n| n.cpu_percent.is_none()) {
-                            p { class: "inspector-note",
-                                "NodeDB 0.7.0 has no statement for CPU, process memory, disk, or network, and keeps no history to chart."
+                        div { class: "cl-mon-body",
+                            NodeTable { telemetry: t.clone() }
+                            if !history && t.nodes.iter().all(|n| n.cpu_percent.is_none()) {
+                                p { class: "inspector-note",
+                                    "NodeDB 0.7.0 has no statement for CPU, process memory, disk, or network, and keeps no history to chart."
+                                }
                             }
+                            Budgets { budgets: t.budgets.clone(), node: t.observer.node_id.clone() }
                         }
-                        Budgets { budgets: t.budgets.clone(), node: t.observer.node_id.clone() }
                     }
                 }
             }

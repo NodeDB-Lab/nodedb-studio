@@ -505,7 +505,7 @@ impl NodeDbConnectionService {
         let _slot = self.slot().ok_or_else(|| StudioError::Refused {
             reason: "Another save is still running. Try again in a moment.".to_string(),
         })?;
-        let now = super::service::now_epoch();
+        let now = crate::models::format::now_epoch();
         let typed = creds.password.as_deref().filter(|s| !s.is_empty());
         let mut entry = apply(
             &mut self.saved.borrow().clone(),
@@ -1301,6 +1301,29 @@ mod tests {
         let (svc, _fake, dir) = service("missing");
         assert!(svc.list_connections().await.expect("lists").is_empty());
         assert!(!dir.exists());
+    }
+
+    /// Duplicate needs no session. The copy survives a restart, and opens
+    /// with the password the original filed.
+    #[tokio::test]
+    async fn a_copy_is_saved_and_shares_the_password() {
+        let (svc, fake, dir) = service("copy");
+        svc.save_connection(draft("a", "h", "u", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        let copy = svc.duplicate_connection("a").await.expect("copies");
+        assert_eq!(copy.name, "a copy");
+        assert_eq!(items(&fake).len(), 1, "one item for both");
+
+        let again = restart(&dir, &fake);
+        let list = again.list_connections().await.expect("reads");
+        assert_eq!(list.len(), 2);
+        let creds = Credentials {
+            username: "u".into(),
+            password: None,
+        };
+        let secret = again.secret_for(&copy, &creds).await.expect("reads");
+        assert_eq!(secret.as_deref(), Some("pw"));
     }
 
     #[tokio::test]

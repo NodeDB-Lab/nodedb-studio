@@ -446,7 +446,7 @@ mod tests {
         let d = f.draft(Purpose::Save, &[]).expect("valid");
         assert_eq!(d.name, "Staging");
         assert_eq!(d.database, "analytics");
-        assert_eq!(d.target.summary(), "db.staging.example:7432");
+        assert_eq!(d.target.summary(), "db.staging.example:6433");
         let printed = format!("{d:?} {f:?}");
         assert!(!printed.contains("pw"), "secret leaked: {printed}");
     }

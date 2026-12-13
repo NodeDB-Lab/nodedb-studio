@@ -237,6 +237,8 @@ impl DesignerState {
                 if mine {
                     self.select(target);
                 }
+                // It told of an earlier change.
+                self.notice = None;
                 self.bump();
             }
             Err(e) if mine => self.form_error = Some(e),
@@ -258,6 +260,7 @@ impl DesignerState {
             (Ok(()), Some(_)) if !mine => self.bump(),
             (Ok(()), _) => {
                 self.create = None;
+                self.notice = None;
                 self.select(Target::Collection(form.name.clone()));
                 self.review = Some(ReviewState::default());
                 self.bump();

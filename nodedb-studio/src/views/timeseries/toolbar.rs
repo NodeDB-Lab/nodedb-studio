@@ -345,12 +345,6 @@ pub fn RangeButton(
                     role: "dialog",
                     "aria-label": "Range",
                     onclick: move |e| e.stop_propagation(),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Escape {
-                            e.stop_propagation();
-                            open.set(false);
-                        }
-                    },
                     div { class: "menu-title", "Range (UTC)" }
                     div { class: "ts-presets",
                         for p in Preset::ALL {
@@ -438,12 +432,6 @@ pub fn FilterAdder(choices: Vec<String>, on_add: EventHandler<Filter>) -> Elemen
                     role: "dialog",
                     "aria-label": "Add filter",
                     onclick: move |e| e.stop_propagation(),
-                    onkeydown: move |e| {
-                        if e.key() == Key::Escape {
-                            e.stop_propagation();
-                            open.set(false);
-                        }
-                    },
                     div { class: "menu-title", "Filter rows" }
                     div { class: "ts-filter-row",
                         select {

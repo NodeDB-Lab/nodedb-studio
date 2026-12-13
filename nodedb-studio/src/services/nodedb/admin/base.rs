@@ -290,6 +290,8 @@ impl AdminData for NodeDbConnectionService {
             roles: dir.roles.into_iter().map(|r| r.name).collect(),
             // The server cannot run a filter as another user, so it offers none.
             test_users: vec![],
+            // `policy::refusals` refuses every change.
+            writable: false,
             policies,
             observed_at: now(),
         })
@@ -478,7 +480,7 @@ impl AdminData for NodeDbConnectionService {
             }
             Ok(OpResult {
                 operation: format!("op_{}", next_id()),
-                summary: format!("{} statement(s) applied", statements.len()),
+                summary: format!("{} statement(s) applied.", statements.len()),
             })
         })
         .await
@@ -632,7 +634,7 @@ mod tests {
         assert!(
             a.memberships
                 .iter()
-                .any(|m| m.role == ROLE && m.collections == 1)
+                .any(|m| m.role == ROLE && m.collections == Some(1))
         );
         assert!(a.effective.iter().any(|g| g.target == COLL
             && g.source == ROLE

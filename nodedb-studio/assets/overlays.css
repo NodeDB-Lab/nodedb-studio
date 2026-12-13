@@ -17,15 +17,14 @@
    Fixed, because html and body are 100vh with overflow hidden. */
 .connect-error-bar {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
+  top: 12px;
+  left: 50%;
+  translate: -50%;
   z-index: 300;
-  background: var(--surface-overlay);
-  border-bottom: 1px solid var(--border-mid);
+  width: min(560px, calc(100% - 32px));
+  align-items: center;
   box-shadow: var(--shadow-popover);
 }
-.connect-error-bar .async-error { padding: 12px 20px; }
 
 /* ---------- Dialogs ---------- */
 
@@ -72,7 +71,6 @@
   background: var(--surface-overlay);
   flex: none;
 }
-.footer-spacer { flex: 1; }
 
 /* ---------- Connection dialog ---------- */
 

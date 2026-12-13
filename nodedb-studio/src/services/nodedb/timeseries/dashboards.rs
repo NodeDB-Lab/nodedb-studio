@@ -1,15 +1,10 @@
 //! Dashboards are Studio's own data: NodeDB 0.7.0 has nothing to store
 //! them in, and Studio writes nothing of its own into the user's database.
 
+use crate::models::format::now_epoch;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::state::dashboards::Dashboards;
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
 
 impl NodeDbConnectionService {
     /// Run `f` on the signed-in user's dashboards, with the session's
@@ -29,7 +24,8 @@ impl NodeDbConnectionService {
         };
         let mut all = self.dashboards.borrow_mut();
         f(
-            all.entry(key).or_insert_with(|| Dashboards::empty(now)),
+            all.entry(key)
+                .or_insert_with(|| Dashboards::empty(now_epoch)),
             &database,
         )
     }

@@ -265,6 +265,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             spawn_forever(async move { feed_tasks::select(ui, backend, id).await });
                         }
                     },
+                    if feeds.is_empty() {
+                        option { "No feed" }
+                    }
                     for f in feeds.iter() {
                         option {
                             key: "{f.id}",
@@ -365,7 +368,6 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                         class: "popover align-right",
                         role: "menu",
                         onclick: move |e| e.stop_propagation(),
-                        onkeydown: move |e| { if e.key() == Key::Escape { export_open.set(false); } },
                         button {
                             class: "menu-item",
                             role: "menuitem",
@@ -404,7 +406,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             }
         }
         if own_tail && !history && !tail.opened_at.is_empty() {
-            div { class: "insp-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
+            div { class: "ev-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
         }
         if let Some(e) = tail.error.clone() {
             div { class: "callout warn notice-line", role: "alert",
