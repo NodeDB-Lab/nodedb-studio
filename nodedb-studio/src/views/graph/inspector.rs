@@ -14,12 +14,14 @@ use crate::models::collection::{Attached, Collection};
 use crate::models::graph::{GraphEdge, GraphNode, GraphResult, value_text};
 use crate::routes::Route;
 use crate::services::backend::Backend;
+use crate::state::caps::graph::graph_caps;
 use crate::state::explorer::{
     CollectionTab, RecordView, Selected, select_collection, select_record,
 };
+use crate::state::gates::use_caps;
 use crate::state::graph::{CanvasState, EXPAND_LIMIT, Notice, PATH_HOPS, Pick, target_kind};
 use crate::views::graph::facts::{
-    EDGE_UNREAD, PathSteps, edge_date, node_rows, step_label, step_other,
+    EDGE_UNREAD, PathSteps, edge_date, node_rows, path_notice, step_label, step_other,
 };
 use crate::views::graph::glyphs::{LegendShape, kind_tone};
 
@@ -46,6 +48,7 @@ pub fn GraphInspector(
     let nav = use_navigator();
     let mut selected = use_context::<Signal<Option<Selected>>>();
     let mut view = use_context::<Signal<RecordView>>();
+    let every = graph_caps(use_caps().as_ref()).every_path;
     // The node Find paths heads for, as the user types it.
     let mut heading = use_signal(String::new);
 
@@ -218,17 +221,7 @@ pub fn GraphInspector(
                         c.searched = true;
                         Notice {
                             error: false,
-                            text: match n {
-                                0 => format!(
-                                    "No path to {to} within {PATH_HOPS} hops in {binding}. Edges run one way: check the id, or start from the other end."
-                                ),
-                                1 => {
-                                    format!("1 path to {to} within {PATH_HOPS} hops in {binding}.")
-                                }
-                                _ => format!(
-                                    "{n} paths to {to} within {PATH_HOPS} hops in {binding}."
-                                ),
-                            },
+                            text: path_notice(n, &to, &binding, every),
                         }
                     }
                     Err(err) => Notice {

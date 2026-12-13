@@ -14,6 +14,8 @@ pub struct GraphCaps {
     /// The sample graphs exist: each tab opens with a query on one already
     /// run. Off: a tab opens on the first graph and runs nothing.
     pub samples: bool,
+    /// Find paths returns every path in range, so a count of them is true.
+    pub every_path: bool,
 }
 
 impl GraphCaps {
@@ -23,6 +25,7 @@ impl GraphCaps {
             builder: true,
             rag: true,
             samples: true,
+            every_path: true,
         }
     }
 
@@ -36,6 +39,8 @@ impl GraphCaps {
             // GRAPH RAG FUSION takes a query vector, and nothing makes one.
             rag: false,
             samples: false,
+            // GRAPH PATH answers the one shortest path.
+            every_path: false,
         }
     }
 

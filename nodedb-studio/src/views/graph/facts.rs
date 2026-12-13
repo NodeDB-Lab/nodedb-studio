@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use crate::components::icon::{Ico, Icon};
 use crate::models::format::date;
 use crate::models::graph::{GraphEdge, GraphNode, GraphPath, GraphResult, value_text};
+use crate::state::graph::PATH_HOPS;
 use crate::views::graph::glyphs::LegendShape;
 
 /// The properties a node lists, without the name its title already shows.
@@ -95,6 +96,19 @@ pub fn PathSteps(graph: GraphResult, path: GraphPath) -> Element {
     }
 }
 
+/// What a path search found. `every` is false on a server that returns only
+/// the shortest path and can stop before it has seen the whole graph.
+pub fn path_notice(n: usize, to: &str, binding: &str, every: bool) -> String {
+    match n {
+        0 => format!(
+            "No path found to {to} within {PATH_HOPS} hops in {binding}. Edges run one way: check the id, or start from the other end."
+        ),
+        _ if !every => format!("Shortest path to {to}. Others can exist."),
+        1 => format!("1 path to {to} within {PATH_HOPS} hops in {binding}."),
+        _ => format!("{n} paths to {to} within {PATH_HOPS} hops in {binding}."),
+    }
+}
+
 /// The id at the far end of `e` from `path`.
 pub fn step_other(e: &GraphEdge, path: &str) -> String {
     let other = if e.from == path { &e.to } else { &e.from };
@@ -108,6 +122,20 @@ pub fn step_other(e: &GraphEdge, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_count_is_given_only_where_paths_are_counted() {
+        let one = |every| path_notice(1, "b", "people", every);
+        assert_eq!(one(false), "Shortest path to b. Others can exist.");
+        assert_eq!(one(true), "1 path to b within 3 hops in people.");
+        for every in [true, false] {
+            let none = path_notice(0, "b", "people", every);
+            assert!(
+                none.starts_with("No path found to b within 3 hops"),
+                "{none}"
+            );
+        }
+    }
 
     #[test]
     fn a_node_says_what_the_server_did_not_send() {
