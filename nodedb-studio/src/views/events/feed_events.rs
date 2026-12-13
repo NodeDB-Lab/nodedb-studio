@@ -17,7 +17,7 @@ use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::Notice;
+use crate::state::events::feeds::{Notice, TAIL_LIMIT};
 use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::feed_tasks;
@@ -39,14 +39,16 @@ pub enum Step {
     Again,
 }
 
-/// The step after a read of `read` events and its commit (`None`: an empty
-/// read commits nothing). A full batch leaves more behind. A failed commit
-/// waits, because the next read returns the same events.
-pub fn next_step(read: usize, commit: Option<&Result<(), StudioError>>) -> Step {
+/// The step after a read of `read` events by a tail from `start`, and its
+/// commit (`None`: an empty read commits nothing). A full batch of a tail
+/// from now leaves more behind. A tail from the oldest change keeps the
+/// poll's pace, so the user can watch its backlog arrive oldest first. A
+/// failed commit waits, because the next read returns the same events.
+pub fn next_step(read: usize, start: TailStart, commit: Option<&Result<(), StudioError>>) -> Step {
     match commit {
         Some(Err(StudioError::Refused { .. })) => Step::Stop,
         Some(Err(_)) => Step::Wait,
-        Some(Ok(())) | None if read == BATCH => Step::Again,
+        Some(Ok(())) | None if read == BATCH && start == TailStart::Now => Step::Again,
         Some(Ok(())) | None => Step::Wait,
     }
 }
@@ -139,6 +141,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             let session = session();
             async move {
                 let Some(session) = session else { return };
+                let start = ui.peek().tail.start;
                 let mut step = Step::Wait;
                 loop {
                     if step == Step::Wait {
@@ -160,7 +163,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                                 0 => None,
                                 _ => Some(backend.commit_feed_offsets(&session).await),
                             };
-                            step = next_step(read, commit.as_ref());
+                            step = next_step(read, start, commit.as_ref());
                             if let Some(Err(e)) = commit {
                                 let mut w = ui.write();
                                 if step == Step::Stop {
@@ -458,6 +461,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 if tail.skipped > 0 {
                     " {tail.skipped} events were not held while the display was paused."
                 }
+                if own_tail && tail.dropped > 0 {
+                    " {tail.dropped} earlier events were read and are no longer shown. The panel keeps the newest {TAIL_LIMIT}."
+                }
             }
         }
     }
@@ -514,12 +520,30 @@ mod tests {
             })
         };
         let failed = || -> Result<(), StudioError> { Err(StudioError::NotConnected) };
-        assert_eq!(next_step(BATCH, Some(&Ok(()))), Step::Again);
-        assert_eq!(next_step(BATCH - 1, Some(&Ok(()))), Step::Wait);
-        assert_eq!(next_step(0, None), Step::Wait);
-        assert_eq!(next_step(BATCH, Some(&failed())), Step::Wait);
-        assert_eq!(next_step(BATCH, Some(&refused())), Step::Stop);
-        assert_eq!(next_step(1, Some(&refused())), Step::Stop);
+        assert_eq!(next_step(BATCH, TailStart::Now, Some(&Ok(()))), Step::Again);
+        assert_eq!(
+            next_step(BATCH - 1, TailStart::Now, Some(&Ok(()))),
+            Step::Wait
+        );
+        assert_eq!(next_step(0, TailStart::Now, None), Step::Wait);
+        assert_eq!(
+            next_step(BATCH, TailStart::Now, Some(&failed())),
+            Step::Wait
+        );
+        assert_eq!(
+            next_step(BATCH, TailStart::Now, Some(&refused())),
+            Step::Stop
+        );
+        assert_eq!(
+            next_step(1, TailStart::Oldest, Some(&refused())),
+            Step::Stop
+        );
+        // From the oldest change, the backlog arrives at the poll's pace,
+        // oldest first, where the user can watch it.
+        assert_eq!(
+            next_step(BATCH, TailStart::Oldest, Some(&Ok(()))),
+            Step::Wait
+        );
     }
 
     #[test]

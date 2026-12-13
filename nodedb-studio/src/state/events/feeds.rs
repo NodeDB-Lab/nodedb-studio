@@ -44,6 +44,8 @@ pub struct Tail {
     pub held: Vec<FeedEvent>,
     /// Events dropped because the held buffer filled.
     pub skipped: usize,
+    /// Events read and shown that fell past `TAIL_LIMIT` off the display.
+    pub dropped: usize,
     /// Why the last read or commit failed, as a sentence. The events
     /// already shown stay, marked stale.
     pub error: Option<String>,
@@ -82,8 +84,14 @@ impl Tail {
                 self.held.truncate(TAIL_LIMIT);
             }
         } else {
-            self.shown.truncate(TAIL_LIMIT);
+            self.trim_shown();
         }
+    }
+
+    /// Keep the newest `TAIL_LIMIT` shown events, and count the rest.
+    fn trim_shown(&mut self) {
+        self.dropped += self.shown.len().saturating_sub(TAIL_LIMIT);
+        self.shown.truncate(TAIL_LIMIT);
     }
 
     /// Resume the display: the held events join the shown ones.
@@ -95,7 +103,7 @@ impl Tail {
                 self.shown.insert(0, e);
             }
         }
-        self.shown.truncate(TAIL_LIMIT);
+        self.trim_shown();
     }
 
     /// Start observing `feed` with `session`, read from `start`, opened at
@@ -284,6 +292,18 @@ mod tests {
         t.receive(vec![ev(3)]);
         let ids: Vec<_> = t.shown.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["e3", "e2", "e1"]);
+    }
+
+    /// Every event read stays counted: shown, or counted as no longer shown.
+    #[test]
+    fn events_past_the_limit_are_counted_as_no_longer_shown() {
+        let mut t = running();
+        t.receive((0..TAIL_LIMIT as u32 + 5).map(ev).collect());
+        assert_eq!((t.shown.len(), t.dropped), (TAIL_LIMIT, 5));
+        t.paused = true;
+        t.receive(vec![ev(9000), ev(9001)]);
+        t.resume();
+        assert_eq!((t.shown.len(), t.dropped), (TAIL_LIMIT, 7));
     }
 
     #[test]
