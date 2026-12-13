@@ -1,0 +1,1034 @@
+//! Saved connections on disk, and their secrets in the OS keychain.
+//!
+//! `connections.json` holds names, targets, user names and flags, never a
+//! secret. A password or token is filed in the keychain under the service
+//! `nodedb-studio` and an account string made of what it opens: the auth
+//! kind, the user name and the target. A rename moves nothing. An edit that
+//! points an entry at another host or user finds no secret there, and the
+//! user types it again.
+//!
+//! `NodeDbConnectionService::default()` has no disk and no keychain. Only
+//! `with_keychain` builds the persistent one.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::models::connections::{AuthMethod, ConnStatus, ConnectionDraft, ConnectionTarget};
+use crate::services::error::StudioError;
+use crate::services::nodedb::NodeDbConnectionService;
+use crate::state::connections_registry::{Credentials, SavedConnection};
+use crate::state::persist::{CONNECTIONS, PersistError, PersistMode, config_dir};
+
+const SERVICE: &str = "nodedb-studio";
+
+/// The keychain account of the secret that signs in as `username` to
+/// `target` with `auth`. `None` when the connection has no secret to file.
+/// A token belongs to no user name. The host ignores case.
+pub(super) fn secret_key(
+    auth: AuthMethod,
+    username: &str,
+    target: &ConnectionTarget,
+) -> Option<String> {
+    let ConnectionTarget::Origin { host, port } = target else {
+        return None;
+    };
+    let (kind, user) = match auth {
+        AuthMethod::UserPassword => ("password", username.trim()),
+        AuthMethod::Token => ("token", ""),
+        AuthMethod::SystemCredentials => return None,
+    };
+    // A JSON array keeps the parts apart whatever characters they hold.
+    sonic_rs::to_string(&(kind, user, host.trim().to_lowercase(), port)).ok()
+}
+
+/// The key of a saved entry, as a connect without a typed user name uses it.
+fn entry_key(entry: &SavedConnection) -> Option<String> {
+    secret_key(entry.auth, &entry.credentials().username, &entry.target)
+}
+
+// The real keychain. Each call can block, and macOS can wait on a dialog:
+// run them off the UI thread.
+fn os_get(service: &str, key: &str) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(service, key).map_err(|e| e.to_string())?;
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn os_set(service: &str, key: &str, secret: &str) -> Result<(), String> {
+    keyring::Entry::new(service, key)
+        .and_then(|e| e.set_password(secret))
+        .map_err(|e| e.to_string())
+}
+
+fn os_delete(service: &str, key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(service, key).map_err(|e| e.to_string())?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Where secrets go. The tests use `Fake`.
+#[derive(Clone)]
+pub(super) enum Vault {
+    Os,
+    #[cfg(test)]
+    Fake(std::sync::Arc<Fake>),
+}
+
+/// An in-memory keychain, by account. `refuse` makes every call fail, as a
+/// locked or missing keychain does.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Fake {
+    pub items: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    pub refuse: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl Fake {
+    fn check(&self) -> Result<(), String> {
+        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the keychain is locked".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl Vault {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match self {
+            Vault::Os => os_get(SERVICE, key),
+            #[cfg(test)]
+            Vault::Fake(f) => f
+                .check()
+                .map(|()| f.items.lock().ok().and_then(|m| m.get(key).cloned())),
+        }
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        match self {
+            Vault::Os => os_set(SERVICE, key, secret),
+            #[cfg(test)]
+            Vault::Fake(f) => f.check().map(|()| {
+                if let Ok(mut m) = f.items.lock() {
+                    m.insert(key.to_string(), secret.to_string());
+                }
+            }),
+        }
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        match self {
+            Vault::Os => os_delete(SERVICE, key),
+            #[cfg(test)]
+            Vault::Fake(f) => f.check().map(|()| {
+                if let Ok(mut m) = f.items.lock() {
+                    m.remove(key);
+                }
+            }),
+        }
+    }
+}
+
+/// Where the file and the keychain are. A service without one is memory
+/// only.
+#[derive(Clone)]
+pub(super) struct Persist {
+    /// `None` when the OS names no per-user config directory.
+    dir: Option<PathBuf>,
+    vault: Vault,
+}
+
+impl Persist {
+    fn dir(&self) -> Result<&Path, StudioError> {
+        self.dir
+            .as_deref()
+            .ok_or_else(|| unreadable(PersistError::NoConfigDir))
+    }
+}
+
+/// The document `connections.json` holds.
+#[derive(Serialize, Deserialize)]
+struct File {
+    connections: Vec<SavedConnection>,
+}
+
+fn unreadable(e: PersistError) -> StudioError {
+    StudioError::Refused {
+        reason: format!(
+            "Studio cannot use its saved connections: {e}. It saves nothing until this is fixed. \
+             Fix the file and restart Studio."
+        ),
+    }
+}
+
+fn keychain_refused(what: &str, why: &str, way_out: &str) -> StudioError {
+    StudioError::Refused {
+        reason: format!("The keychain refused to {what}: {why}. {way_out}"),
+    }
+}
+
+/// What a save does to the keychain.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Plan {
+    /// The account and the secret to store.
+    set: Option<(String, String)>,
+    /// An account to empty before the file is written. Fatal on error: the
+    /// user unchecked the box and expects the secret gone.
+    release_now: Option<String>,
+    /// An account to empty after the file is written, because the entry now
+    /// points elsewhere. Logged on error.
+    release_after: Option<String>,
+}
+
+/// The keychain work a save of `new` needs. `old` is the entry it
+/// replaces, `others` the other entries of the saved list.
+fn plan(
+    old: Option<&SavedConnection>,
+    new: &SavedConnection,
+    others: &[SavedConnection],
+    typed: Option<&str>,
+) -> Plan {
+    let new_key = entry_key(new);
+    let set = match (&new_key, typed) {
+        (Some(k), Some(s)) if new.keychain => Some((k.clone(), s.to_string())),
+        _ => None,
+    };
+    let in_use = |k: &str| {
+        others
+            .iter()
+            .any(|o| o.keychain && entry_key(o).as_deref() == Some(k))
+    };
+    // The entry owns the item its old self filed. Another checked entry
+    // with the same key keeps it.
+    let release = old
+        .filter(|o| o.keychain)
+        .and_then(entry_key)
+        .filter(|k| !new.keychain || Some(k) != new_key.as_ref())
+        .filter(|k| !in_use(k));
+    if new.keychain {
+        Plan {
+            set,
+            release_after: release,
+            ..Plan::default()
+        }
+    } else {
+        Plan {
+            set,
+            release_now: release,
+            ..Plan::default()
+        }
+    }
+}
+
+/// Keychain first, then the file. Runs off the UI thread.
+fn commit(vault: &Vault, dir: &Path, plan: &Plan, file: &File) -> Result<(), StudioError> {
+    let off = "Uncheck \"Save in keychain\" to save without it. Nothing was saved.";
+    if let Some((key, secret)) = &plan.set {
+        vault
+            .set(key, secret)
+            .map_err(|e| keychain_refused("store the secret", &e, off))?;
+    }
+    if let Some(key) = &plan.release_now {
+        vault.delete(key).map_err(|e| {
+            keychain_refused(
+                "remove the stored secret",
+                &e,
+                "Nothing was saved. Try again once the keychain answers.",
+            )
+        })?;
+    }
+    CONNECTIONS
+        .write_in(dir, file)
+        .map_err(|e| StudioError::Refused {
+            reason: format!("Studio could not save the connection: {e}. Nothing was saved."),
+        })?;
+    if let Some(key) = &plan.release_after
+        && let Err(e) = vault.delete(key)
+    {
+        tracing::warn!("nodedb-studio: the keychain kept an old secret: {e}");
+    }
+    Ok(())
+}
+
+/// Apply a save to `list`: add the entry, or edit the one `replacing` names.
+fn apply(
+    list: &mut Vec<SavedConnection>,
+    draft: &ConnectionDraft,
+    replacing: Option<&str>,
+    now: i64,
+) -> Result<SavedConnection, StudioError> {
+    if list
+        .iter()
+        .any(|c| c.name == draft.name && replacing != Some(c.name.as_str()))
+    {
+        return Err(StudioError::NameTaken(draft.name.clone()));
+    }
+    match replacing {
+        Some(old) => {
+            let entry = list
+                .iter_mut()
+                .find(|c| c.name == old)
+                .ok_or_else(|| StudioError::UnknownConnection(old.to_string()))?;
+            entry.apply_draft(draft);
+            Ok(entry.clone())
+        }
+        None => {
+            let entry = SavedConnection {
+                name: draft.name.clone(),
+                description: String::new(),
+                target: draft.target.clone(),
+                database: draft.database.clone(),
+                auth: draft.auth,
+                username: draft.username.clone(),
+                keychain: draft.keychain,
+                tls: draft.tls.clone(),
+                status: ConnStatus::NotConnected,
+                last_used: now,
+                created: now,
+                observation: None,
+                profile: None,
+            };
+            list.push(entry.clone());
+            Ok(entry)
+        }
+    }
+}
+
+/// Marks the disk as busy until dropped, also when the future is dropped.
+struct Slot<'a>(&'a Cell<bool>);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, StudioError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| StudioError::Refused {
+            reason: "The keychain task stopped before it answered. Try again.".to_string(),
+        })
+}
+
+impl NodeDbConnectionService {
+    /// The service the app runs on: connections in `connections.json` of the
+    /// per-user config directory and secrets in the OS keychain. `Off`
+    /// gives the memory-only service.
+    pub fn with_keychain(mode: PersistMode) -> Self {
+        let mut svc = Self::default();
+        if mode == PersistMode::On {
+            let dir = config_dir()
+                .inspect_err(|e| tracing::warn!("nodedb-studio: {e}"))
+                .ok();
+            svc.persist = Some(Persist {
+                dir,
+                vault: Vault::Os,
+            });
+        }
+        svc
+    }
+
+    /// A persistent service on `dir` and a fake keychain, for the tests.
+    #[cfg(test)]
+    pub(super) fn persistent_in(dir: PathBuf, vault: Vault) -> Self {
+        let mut svc = Self::default();
+        svc.persist = Some(Persist {
+            dir: Some(dir),
+            vault,
+        });
+        svc
+    }
+
+    /// Read the file once. A missing file is an empty list. A file that
+    /// cannot be read or parsed is an error, and the next call reads it
+    /// again: the list stays unloaded, so a save cannot overwrite it.
+    pub(super) fn ensure_loaded(&self) -> Result<(), StudioError> {
+        let Some(persist) = &self.persist else {
+            return Ok(());
+        };
+        if self.loaded.get() {
+            return Ok(());
+        }
+        let file: Option<File> = CONNECTIONS.read_in(persist.dir()?).map_err(unreadable)?;
+        let mut list = file.map(|f| f.connections).unwrap_or_default();
+        let mut names = HashSet::new();
+        if let Some(twice) = list.iter().find(|c| !names.insert(c.name.as_str())) {
+            return Err(StudioError::Refused {
+                reason: format!(
+                    "Two saved connections are named `{}` in connections.json. Studio saves \
+                     nothing until the file is fixed. Fix the file and restart Studio.",
+                    twice.name
+                ),
+            });
+        }
+        // Nothing is connected at start, whatever the file says.
+        for c in &mut list {
+            c.status = ConnStatus::NotConnected;
+        }
+        *self.saved.borrow_mut() = list;
+        self.loaded.set(true);
+        Ok(())
+    }
+
+    fn slot(&self) -> Option<Slot<'_>> {
+        (!self.writing.replace(true)).then_some(Slot(&self.writing))
+    }
+
+    pub(super) async fn save(
+        &self,
+        draft: ConnectionDraft,
+        creds: Credentials,
+        replacing: Option<String>,
+    ) -> Result<SavedConnection, StudioError> {
+        if let Some(reason) = draft.leak() {
+            return Err(StudioError::Refused {
+                reason: reason.to_string(),
+            });
+        }
+        self.ensure_loaded()?;
+        let _slot = self.slot().ok_or_else(|| StudioError::Refused {
+            reason: "Another save is still running. Try again in a moment.".to_string(),
+        })?;
+        let now = super::service::now_epoch();
+        let typed = creds.password.as_deref().filter(|s| !s.is_empty());
+        let mut next = self.saved.borrow().clone();
+        let old = replacing
+            .as_deref()
+            .and_then(|n| next.iter().find(|c| c.name == n).cloned());
+        let entry = apply(&mut next, &draft, replacing.as_deref(), now)?;
+
+        if let Some(persist) = &self.persist {
+            let others: Vec<_> = next
+                .iter()
+                .filter(|c| c.name != entry.name)
+                .cloned()
+                .collect();
+            let plan = plan(old.as_ref(), &entry, &others, typed);
+            let (vault, dir) = (persist.vault.clone(), persist.dir()?.to_owned());
+            let file = File { connections: next };
+            // The list changes only once everything is stored.
+            blocking(move || commit(&vault, &dir, &plan, &file)).await??;
+        }
+        // Nothing else adds, renames or removes an entry while the slot is
+        // held, so this applies the same change again.
+        // ponytail: two Studio windows overwrite each other's file, the last
+        // writer wins. A lock file or a re-read before the write lifts that.
+        let entry = apply(
+            &mut self.saved.borrow_mut(),
+            &draft,
+            replacing.as_deref(),
+            now,
+        )?;
+        if let Some(secret) = typed
+            && let Some(key) = entry_key(&entry)
+        {
+            let mut secrets = self.secrets.borrow_mut();
+            if self.persist.is_some() && entry.keychain {
+                // The keychain holds it. A run-only copy would outlive an edit there.
+                secrets.remove(&key);
+            } else {
+                secrets.insert(key, secret.to_string());
+            }
+        }
+        Ok(entry)
+    }
+
+    /// The secret to connect with: typed, else this run's memory, else the
+    /// keychain when the entry's box is checked. `None` when there is none.
+    pub(super) async fn secret_for(
+        &self,
+        entry: &SavedConnection,
+        creds: &Credentials,
+    ) -> Result<Option<String>, StudioError> {
+        if let Some(typed) = creds.password.clone().filter(|s| !s.is_empty()) {
+            return Ok(Some(typed));
+        }
+        let Some(key) = secret_key(entry.auth, &creds.username, &entry.target) else {
+            return Ok(None);
+        };
+        let remembered = self.secrets.borrow().get(&key).cloned();
+        if remembered.is_some() {
+            return Ok(remembered);
+        }
+        let Some(persist) = self.persist.as_ref().filter(|_| entry.keychain) else {
+            return Ok(None);
+        };
+        let vault = persist.vault.clone();
+        blocking(move || vault.get(&key)).await?.map_err(|e| {
+            keychain_refused(
+                "give Studio the stored secret",
+                &e,
+                "Unlock the keychain and connect again, or edit the connection and enter it.",
+            )
+        })
+    }
+
+    /// Write the list after a connect saw the server. An error is logged:
+    /// the connection is open whatever the disk says.
+    pub(super) async fn persist_list(&self) {
+        let Some(persist) = &self.persist else {
+            return;
+        };
+        if !self.loaded.get() {
+            return;
+        }
+        let Some(_slot) = self.slot() else {
+            tracing::warn!("nodedb-studio: a save is running: the last connect is not written");
+            return;
+        };
+        let written = async {
+            let dir = persist.dir()?.to_owned();
+            let file = File {
+                connections: self.saved.borrow().clone(),
+            };
+            blocking(move || {
+                CONNECTIONS
+                    .write_in(&dir, &file)
+                    .map_err(|e| StudioError::Refused {
+                        reason: e.to_string(),
+                    })
+            })
+            .await?
+        }
+        .await;
+        if let Err(e) = written {
+            tracing::warn!("nodedb-studio: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::models::connections::TlsConfig;
+    use crate::services::connection_service::ConnectionService;
+
+    fn draft(name: &str, host: &str, user: &str, keychain: bool) -> ConnectionDraft {
+        ConnectionDraft {
+            name: name.into(),
+            target: ConnectionTarget::Origin {
+                host: host.into(),
+                port: 6433,
+            },
+            database: String::new(),
+            auth: AuthMethod::UserPassword,
+            username: user.into(),
+            keychain,
+            tls: TlsConfig::default(),
+        }
+    }
+
+    fn typed(secret: &str) -> Credentials {
+        Credentials {
+            username: String::new(),
+            password: Some(secret.into()),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("nodedb-studio-saved-{}", std::process::id()))
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn service(name: &str) -> (NodeDbConnectionService, Arc<Fake>, PathBuf) {
+        let dir = scratch(name);
+        let fake = Arc::new(Fake::default());
+        let svc = NodeDbConnectionService::persistent_in(dir.clone(), Vault::Fake(fake.clone()));
+        (svc, fake, dir)
+    }
+
+    /// A new service on the same folder and keychain: a restart.
+    fn restart(dir: &Path, fake: &Arc<Fake>) -> NodeDbConnectionService {
+        NodeDbConnectionService::persistent_in(dir.to_path_buf(), Vault::Fake(fake.clone()))
+    }
+
+    fn key(host: &str, user: &str) -> String {
+        secret_key(
+            AuthMethod::UserPassword,
+            user,
+            &ConnectionTarget::Origin {
+                host: host.into(),
+                port: 6433,
+            },
+        )
+        .expect("a key")
+    }
+
+    fn items(fake: &Fake) -> Vec<String> {
+        let mut keys: Vec<_> = fake.items.lock().expect("lock").keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn the_key_is_what_the_secret_opens() {
+        let a = key("db.example", "alice");
+        assert_eq!(a, key("DB.example ", " alice"));
+        assert_ne!(a, key("other.example", "alice"));
+        assert_ne!(a, key("db.example", "bob"));
+        let target = ConnectionTarget::Origin {
+            host: "db.example".into(),
+            port: 6433,
+        };
+        let token = |user| secret_key(AuthMethod::Token, user, &target);
+        assert_eq!(token("alice"), token("bob"));
+        assert_ne!(token("alice"), Some(a));
+        assert_eq!(
+            secret_key(AuthMethod::SystemCredentials, "a", &target),
+            None
+        );
+        // Parts that hold the separator cannot swap places.
+        assert_ne!(key("a", "b@c"), key("b@c", "a"));
+    }
+
+    #[tokio::test]
+    async fn the_file_holds_no_secret() {
+        let (svc, fake, dir) = service("no-secret");
+        svc.save(
+            draft("p", "db.example", "alice", true),
+            typed("pw-S3CRET"),
+            None,
+        )
+        .await
+        .expect("saves");
+        let mut token = draft("t", "db.example", "", true);
+        token.auth = AuthMethod::Token;
+        svc.save(token, typed("tok-S3CRET"), None)
+            .await
+            .expect("saves");
+        let text = std::fs::read_to_string(dir.join("connections.json")).expect("the file");
+        assert!(text.contains("db.example"));
+        assert!(!text.contains("S3CRET"), "a secret reached the file");
+        assert_eq!(items(&fake).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_restart_finds_the_list_not_connected() {
+        let (svc, fake, dir) = service("restart");
+        svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        svc.update("a", |c| c.status = ConnStatus::Available);
+        svc.persist_list().await;
+        let list = restart(&dir, &fake)
+            .list_connections()
+            .await
+            .expect("lists");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "a");
+        assert_eq!(list[0].status, ConnStatus::NotConnected);
+    }
+
+    #[tokio::test]
+    async fn a_connect_is_written_to_disk() {
+        let (svc, fake, dir) = service("last-used");
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect("saves");
+        svc.update("a", |c| c.last_used = 42);
+        svc.persist_list().await;
+        let list = restart(&dir, &fake)
+            .list_connections()
+            .await
+            .expect("lists");
+        assert_eq!(list[0].last_used, 42);
+    }
+
+    #[tokio::test]
+    async fn the_box_decides_where_the_secret_goes() {
+        let (svc, fake, _dir) = service("box");
+        let a = svc
+            .save(draft("a", "db.example", "alice", false), typed("pw"), None)
+            .await
+            .expect("saves");
+        assert!(items(&fake).is_empty());
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        assert_eq!(
+            svc.secret_for(&a, &creds).await.expect("reads").as_deref(),
+            Some("pw")
+        );
+        // Check the box and type again: the keychain gets it, the run copy goes.
+        let a = svc
+            .save(
+                draft("a", "db.example", "alice", true),
+                typed("pw2"),
+                Some("a".into()),
+            )
+            .await
+            .expect("saves");
+        assert_eq!(items(&fake), [key("db.example", "alice")]);
+        assert!(svc.secrets.borrow().is_empty());
+        assert_eq!(
+            svc.secret_for(&a, &creds).await.expect("reads").as_deref(),
+            Some("pw2")
+        );
+        // An empty field keeps what is stored.
+        svc.save(
+            draft("a", "db.example", "alice", true),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect("saves");
+        assert_eq!(items(&fake), [key("db.example", "alice")]);
+        // Uncheck: the keychain item goes.
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect("saves");
+        assert!(items(&fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn unchecking_keeps_a_secret_another_checked_entry_uses() {
+        let (svc, fake, _dir) = service("shared");
+        svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        svc.save(
+            draft("b", "db.example", "alice", true),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect("saves");
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect("saves");
+        assert_eq!(items(&fake), [key("db.example", "alice")]);
+    }
+
+    #[tokio::test]
+    async fn a_rename_moves_nothing_and_a_new_host_does_not_inherit() {
+        let (svc, fake, _dir) = service("move");
+        svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        let renamed = svc
+            .save(
+                draft("b", "db.example", "alice", true),
+                Credentials::default(),
+                Some("a".into()),
+            )
+            .await
+            .expect("saves");
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        assert_eq!(
+            svc.secret_for(&renamed, &creds)
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("pw")
+        );
+        let moved = svc
+            .save(
+                draft("b", "evil.example", "alice", true),
+                Credentials::default(),
+                Some("b".into()),
+            )
+            .await
+            .expect("saves");
+        assert_eq!(svc.secret_for(&moved, &creds).await.expect("reads"), None);
+        // The old item is the entry's own: it goes with the move.
+        assert!(items(&fake).is_empty());
+        // Another user name finds nothing under the first user's key.
+        let bob = Credentials {
+            username: "bob".into(),
+            password: None,
+        };
+        assert_eq!(svc.secret_for(&renamed, &bob).await.expect("reads"), None);
+    }
+
+    #[tokio::test]
+    async fn a_refusing_keychain_saves_nothing() {
+        let (svc, fake, dir) = service("refuse");
+        fake.refuse.store(true, Ordering::SeqCst);
+        let err = svc
+            .save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect_err("refused");
+        let text = err.to_string();
+        assert!(text.contains("keychain") && text.contains("Uncheck \"Save in keychain\""));
+        assert!(!text.contains("pw\""));
+        assert!(svc.list_connections().await.expect("lists").is_empty());
+        assert!(!dir.join("connections.json").exists());
+        // Without the box the same save needs no keychain.
+        svc.save(draft("a", "db.example", "alice", false), typed("pw"), None)
+            .await
+            .expect("saves");
+    }
+
+    #[tokio::test]
+    async fn a_refused_release_saves_nothing() {
+        let (svc, fake, dir) = service("refuse-release");
+        svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        fake.refuse.store(true, Ordering::SeqCst);
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect_err("the secret cannot be removed");
+        assert!(svc.list_connections().await.expect("lists")[0].keychain);
+        let text = std::fs::read_to_string(dir.join("connections.json")).expect("the file");
+        assert!(text.contains("\"keychain\": true"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_file_write_leaves_the_list_as_it_was() {
+        let (svc, fake, dir) = service("no-write");
+        svc.list_connections().await.expect("lists");
+        // The folder is a file now, so nothing can be written under it.
+        std::fs::create_dir_all(dir.parent().expect("a parent")).expect("dir");
+        std::fs::write(&dir, "x").expect("a file");
+        let err = svc
+            .save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect_err("no write");
+        assert!(err.to_string().contains("Nothing was saved"));
+        assert!(svc.saved.borrow().is_empty());
+        let _ = fake;
+    }
+
+    #[tokio::test]
+    async fn a_broken_file_is_never_overwritten() {
+        let (svc, _fake, dir) = service("broken");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("connections.json");
+        std::fs::write(&path, "{not json").expect("write");
+        let err = svc.list_connections().await.expect_err("unreadable");
+        assert!(err.to_string().contains("connections.json"));
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect_err("refused");
+        svc.persist_list().await;
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{not json");
+        // Fixed by the user: it loads again.
+        std::fs::write(&path, r#"{"connections":[]}"#).expect("write");
+        assert!(svc.list_connections().await.expect("lists").is_empty());
+        svc.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect("saves");
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_an_empty_list() {
+        let (svc, _fake, dir) = service("missing");
+        assert!(svc.list_connections().await.expect("lists").is_empty());
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn the_secret_is_typed_then_memory_then_keychain() {
+        let (svc, fake, _dir) = service("order");
+        let a = svc
+            .save(
+                draft("a", "db.example", "alice", true),
+                typed("stored"),
+                None,
+            )
+            .await
+            .expect("saves");
+        let creds = |p: Option<&str>| Credentials {
+            username: "alice".into(),
+            password: p.map(Into::into),
+        };
+        assert_eq!(
+            svc.secret_for(&a, &creds(Some("now")))
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("now")
+        );
+        assert_eq!(
+            svc.secret_for(&a, &creds(None))
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("stored")
+        );
+        svc.secrets
+            .borrow_mut()
+            .insert(key("db.example", "alice"), "memory".into());
+        assert_eq!(
+            svc.secret_for(&a, &creds(None))
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("memory")
+        );
+        svc.secrets.borrow_mut().clear();
+        fake.refuse.store(true, Ordering::SeqCst);
+        let err = svc.secret_for(&a, &creds(None)).await.expect_err("refused");
+        assert!(err.to_string().contains("keychain refused"));
+        // A box that is not checked never asks the keychain.
+        let mut b = a.clone();
+        b.keychain = false;
+        assert_eq!(svc.secret_for(&b, &creds(None)).await.expect("reads"), None);
+        // A missing item is no secret.
+        fake.refuse.store(false, Ordering::SeqCst);
+        fake.items.lock().expect("lock").clear();
+        assert_eq!(svc.secret_for(&a, &creds(None)).await.expect("reads"), None);
+    }
+
+    #[tokio::test]
+    async fn a_host_that_carries_a_login_is_refused() {
+        let (svc, _fake, dir) = service("leak");
+        for host in ["alice:pw@db.example", "db.example/x"] {
+            let err = svc
+                .save(
+                    draft("a", host, "alice", false),
+                    Credentials::default(),
+                    None,
+                )
+                .await
+                .expect_err("refused");
+            assert!(err.to_string().contains("host"));
+        }
+        let mut d = draft("a", "db.example", "alice", false);
+        d.tls.client_key = "-----BEGIN PRIVATE KEY-----\nabc".into();
+        svc.save(d, Credentials::default(), None)
+            .await
+            .expect_err("refused");
+        assert!(!dir.join("connections.json").exists());
+    }
+
+    #[test]
+    fn plan_names_the_keychain_work() {
+        let list = |keychain, host: &str| {
+            let mut v = Vec::new();
+            apply(&mut v, &draft("x", host, "alice", keychain), None, 0).expect("applies");
+            v.remove(0)
+        };
+        let k = key("db.example", "alice");
+        let old = list(true, "db.example");
+        let new = list(true, "db.example");
+        assert_eq!(
+            plan(Some(&old), &new, &[], Some("s")).set,
+            Some((k.clone(), "s".into()))
+        );
+        assert_eq!(plan(Some(&old), &new, &[], None), Plan::default());
+        let off = list(false, "db.example");
+        assert_eq!(
+            plan(Some(&old), &off, &[], None).release_now,
+            Some(k.clone())
+        );
+        assert_eq!(plan(None, &off, &[], Some("s")), Plan::default());
+        let moved = list(true, "other.example");
+        assert_eq!(plan(Some(&old), &moved, &[], None).release_after, Some(k));
+    }
+
+    /// The real keychain, under a throwaway service name. Run it once, by hand.
+    #[test]
+    #[ignore = "uses the real OS keychain and can wait for a system dialog"]
+    fn keychain_round_trip() {
+        const TEST: &str = "nodedb-studio-test";
+        let account = format!("round-trip-{}", std::process::id());
+        struct Cleanup<'a>(&'a str, &'a str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = os_delete(self.0, self.1);
+            }
+        }
+        let _cleanup = Cleanup(TEST, &account);
+        os_set(TEST, &account, "throwaway").expect("stores");
+        assert_eq!(
+            os_get(TEST, &account).expect("reads").as_deref(),
+            Some("throwaway")
+        );
+        os_delete(TEST, &account).expect("deletes");
+        assert_eq!(os_get(TEST, &account).expect("reads"), None);
+    }
+
+    /// Save with the fake keychain, restart, and connect with no typed
+    /// password. Needs the probe server (`NODEDB_PROBE_*`).
+    #[tokio::test]
+    #[ignore = "needs a NodeDB server: NODEDB_PROBE_ADDR, _USER, _PASSWORD"]
+    async fn live_saved_connection_survives_a_restart() {
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("set {n}"));
+        let addr = var("NODEDB_PROBE_ADDR");
+        let (host, port) = addr.rsplit_once(':').expect("host:port");
+        let (user, password) = (var("NODEDB_PROBE_USER"), var("NODEDB_PROBE_PASSWORD"));
+        let (svc, fake, dir) = service("live");
+        let mut d = draft("probe", host, &user, true);
+        d.target = ConnectionTarget::Origin {
+            host: host.into(),
+            port: port.parse().expect("a port"),
+        };
+        svc.save(d, typed(&password), None).await.expect("saves");
+        drop(svc);
+        let again = restart(&dir, &fake);
+        let list = again.list_connections().await.expect("lists");
+        assert_eq!(list.len(), 1);
+        let creds = Credentials {
+            username: user.clone(),
+            password: None,
+        };
+        again
+            .connect("probe", &creds)
+            .await
+            .expect("connects with the stored password");
+        // The connect is on disk too.
+        let on_disk = restart(&dir, &fake)
+            .list_connections()
+            .await
+            .expect("lists");
+        assert!(on_disk[0].observation.is_some());
+        // An entry with no secret anywhere gets the way out, not a bare server error.
+        fake.items.lock().expect("lock").clear();
+        let bare = restart(&dir, &fake);
+        let err = bare
+            .connect("probe", &creds)
+            .await
+            .expect_err("no password");
+        let text = err.to_string();
+        println!("no password: {text}");
+        assert!(text.contains("Edit the connection"), "{text}");
+        assert!(!text.contains(&password));
+    }
+}

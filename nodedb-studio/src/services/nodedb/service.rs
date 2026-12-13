@@ -19,6 +19,7 @@ use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
 use crate::services::nodedb::feeds::tail::Tail;
+use crate::services::nodedb::saved::Persist;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
@@ -28,14 +29,19 @@ use crate::state::workbench_records::WorkbenchRecords;
 /// The backend that talks to a NodeDB server.
 #[derive(Default)]
 pub struct NodeDbConnectionService {
-    /// The saved-connection registry.
-    // ponytail: memory only, so a restart starts empty. Persist it with
-    // `state::persist` when connections must survive a restart.
+    /// The saved-connection registry. Read from `connections.json` on the
+    /// first list when `persist` is set.
     pub(super) saved: RefCell<Vec<SavedConnection>>,
-    /// The password or token of each saved connection, by name.
-    // ponytail: memory only and never written to disk, so a restart asks
-    // again. The OS keychain replaces this map.
+    /// The password or token of this run, by keychain account
+    /// (`saved::secret_key`). One a save filed in the keychain is not here.
     pub(super) secrets: RefCell<HashMap<String, String>>,
+    /// The file and the keychain. `None` is memory only: the tests and the
+    /// mock-free default.
+    pub(super) persist: Option<Persist>,
+    /// `saved` holds what the file held.
+    pub(super) loaded: Cell<bool>,
+    /// A save or a write of the list is in flight.
+    pub(super) writing: Cell<bool>,
     pub(super) session: RefCell<Option<Session>>,
     /// Studio's own records, saved queries and console history, by saved
     /// connection name, tenant, and signed-in user. A reconnect keeps them.
@@ -147,7 +153,7 @@ impl Session {
     }
 }
 
-fn now_epoch() -> i64 {
+pub(super) fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
@@ -491,12 +497,17 @@ mod tests {
         let list = svc.list_connections().await.expect("lists");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "b");
-        // The rename keeps the secret the entry had.
+        // The secret is filed under what it opens, so a rename moves nothing.
+        let key = crate::services::nodedb::saved::secret_key(
+            AuthMethod::UserPassword,
+            "alice",
+            &list[0].target,
+        )
+        .expect("a password has a key");
         assert_eq!(
-            svc.secrets.borrow().get("b").map(String::as_str),
+            svc.secrets.borrow().get(&key).map(String::as_str),
             Some("pw")
         );
-        assert!(!svc.secrets.borrow().contains_key("a"));
     }
 
     #[tokio::test]

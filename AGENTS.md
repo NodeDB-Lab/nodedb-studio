@@ -89,6 +89,14 @@ NODEDB_STUDIO_BACKEND=native cargo run -p nodedb-studio
 
 Any other non-empty value logs a warning and uses the mock.
 
+The native backend keeps saved connections in `connections.json` in the per-user
+config directory, and each password or token in the OS keychain under the service
+`nodedb-studio`. The file never holds a secret. The account string is a JSON array
+of auth kind, user name and target (`services/nodedb/saved.rs`). A file that
+cannot be parsed is never overwritten: the list errors until the user fixes it.
+`NodeDbConnectionService::default()` has no disk and no keychain, and the tests
+use it. `PersistMode::Off` also gives the memory-only service.
+
 The live tests are `#[ignore]` and need a NodeDB 0.7.0 server:
 
 ```bash
