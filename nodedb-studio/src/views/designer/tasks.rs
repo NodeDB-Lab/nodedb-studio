@@ -24,8 +24,10 @@ async fn stage_whole(
         match backend.stage_change(None, kind).await {
             Ok(change) => staged.push(change),
             Err(e) => {
-                for change in &staged {
-                    // The discard can only fail if the change is gone already.
+                // Newest first: what works on the collection goes before it,
+                // so no discard waits for the catalog. One that fails stays
+                // staged, and the review lists it.
+                for change in staged.iter().rev() {
                     let _ = backend.discard_change(&change.id).await;
                 }
                 return Err(e);
