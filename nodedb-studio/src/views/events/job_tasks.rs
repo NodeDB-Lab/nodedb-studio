@@ -25,15 +25,17 @@ pub async fn save(mut ui: Signal<JobsUi>, backend: Rc<dyn Backend>) {
     ui.write().saved(&editor.target, result);
 }
 
-/// Enable or disable one job's schedule.
+/// Enable or disable one job's schedule. `catch_up` as in `enabled_set`.
 pub async fn set_enabled(
     mut ui: Signal<JobsUi>,
     backend: Rc<dyn Backend>,
     id: String,
     enabled: bool,
+    catch_up: bool,
 ) {
+    ui.write().confirm_enable = None;
     let result = backend.set_job_enabled(&id, enabled).await;
-    ui.write().enabled_set(enabled, result);
+    ui.write().enabled_set(enabled, catch_up, result);
 }
 
 /// Start one run of a job now, outside its schedule.

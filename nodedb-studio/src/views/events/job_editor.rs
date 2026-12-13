@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 
 use crate::components::code_editor::CodeEditor;
 use crate::components::icon::{Ico, Icon};
-use crate::models::cron::no_run_label;
+use crate::models::cron::{CronDialect, no_run_label};
 use crate::models::feeds::Tone;
 use crate::models::format::date_second;
 use crate::models::jobs::{
@@ -23,6 +23,7 @@ use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor, JobsUi};
 use crate::state::gates::use_caps;
 use crate::views::events::common::{FormField, StatusBadge};
+use crate::views::events::job_enable::EnableConfirm;
 use crate::views::events::job_tasks;
 
 /// Shown for a fact the server does not report.
@@ -134,6 +135,12 @@ pub fn JobDetails(
     let name_error = issue_at(&issues, JobField::Name, tried || !form.name.is_empty());
     let sql_error = issue_at(&issues, JobField::Sql, tried);
     let enabled = job.as_ref().is_some_and(|j| j.enabled);
+    // NodeDB runs a job once at Enable when its schedule matched a minute
+    // since it last ran, so Enable asks first.
+    let catch_up = caps.cron == CronDialect::NodeDb;
+    let confirming = job
+        .as_ref()
+        .is_some_and(|j| ui.read().confirm_enable.as_ref() == Some(&j.id));
     let job_for_edit = job.clone();
     let timeouts = secs_options(&TIMEOUTS, form.timeout_secs);
     let backoffs = secs_options(&BACKOFFS, form.backoff_secs);
@@ -239,14 +246,18 @@ pub fn JobDetails(
                 }
                 button {
                     class: "btn",
-                    disabled: drafting,
+                    disabled: drafting || confirming,
                     title: if drafting { "Create the job first".to_string() } else if enabled { format!("Disable the schedule of {name}. Its history stays.") } else { format!("Enable the schedule of {name}") },
                     onclick: {
                         let (backend, id) = (backend.clone(), job_for_edit.as_ref().map(|j| j.id.clone()));
                         move |_| {
                             let Some(id) = id.clone() else { return };
+                            if catch_up && !enabled {
+                                ui.write().confirm_enable = Some(id);
+                                return;
+                            }
                             let backend = backend.clone();
-                            spawn_forever(async move { job_tasks::set_enabled(ui, backend, id, !enabled).await });
+                            spawn_forever(async move { job_tasks::set_enabled(ui, backend, id, !enabled, catch_up).await });
                         }
                     },
                     if enabled {
@@ -264,6 +275,9 @@ pub fn JobDetails(
                     onclick: review,
                     if drafting { "Review new job" } else { "Review changes" }
                 }
+            }
+            if let (true, Some(j)) = (confirming, job_for_edit.as_ref()) {
+                EnableConfirm { id: j.id.clone(), name: j.name.clone() }
             }
             div { class: "job-form",
                 FormField { label: "Schedule (cron)", id: "jd-cron", error: schedule_error.clone(),

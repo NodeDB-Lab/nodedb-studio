@@ -9,6 +9,7 @@ pub mod feed_preview;
 pub mod feed_tasks;
 pub mod feeds;
 pub mod job_editor;
+pub mod job_enable;
 pub mod job_review;
 pub mod job_runs;
 pub mod job_tasks;

@@ -41,6 +41,8 @@ pub struct JobsUi {
     /// asks to review, discard, or cancel first.
     pub switch_to: Option<String>,
     pub notice: Option<crate::state::events::feeds::Notice>,
+    /// The job whose Enable waits for the person to confirm it.
+    pub confirm_enable: Option<String>,
     /// Bumps after a write, so reads run again.
     pub epoch: u32,
 }
@@ -70,9 +72,20 @@ impl JobsUi {
     }
 
     /// Record how an enable or disable ended. Either way the list is read
-    /// again, so the job shows the state the server holds.
-    pub fn enabled_set(&mut self, enabled: bool, result: Result<ScheduledJob, StudioError>) {
+    /// again, so the job shows the state the server holds. `catch_up`: the
+    /// server runs a job once at Enable when its schedule matched a minute
+    /// since it last ran.
+    pub fn enabled_set(
+        &mut self,
+        enabled: bool,
+        catch_up: bool,
+        result: Result<ScheduledJob, StudioError>,
+    ) {
         self.notice = Some(match result {
+            Ok(job) if enabled && catch_up => Notice::ok(format!(
+                "Enabled {}. NodeDB can run it once at once: it does when its schedule matched a minute since it last ran or was created. Then it runs on its schedule.",
+                job.name
+            )),
             Ok(job) if enabled => Notice::ok(format!(
                 "Enabled {}. It runs on its schedule again.",
                 job.name
@@ -166,11 +179,32 @@ mod tests {
                 .as_ref()
                 .is_some_and(|e| e.error.is_some() && !e.busy)
         );
-        ui.enabled_set(false, Err(lost()));
+        ui.enabled_set(false, false, Err(lost()));
         assert_eq!(ui.epoch, 2);
         assert!(ui.notice.as_ref().is_some_and(|n| n.error));
         ui.saved(&target, Ok(job()));
         assert_eq!(ui.epoch, 3);
         assert!(ui.editor.is_none());
+    }
+
+    /// NodeDB 0.7.0 runs a job once at Enable when its schedule matched a
+    /// minute since it last ran. The mock does not.
+    #[test]
+    fn an_enable_notice_says_nodedb_can_run_the_job_at_once() {
+        let mut ui = JobsUi::default();
+        ui.enabled_set(true, true, Ok(job()));
+        let text = ui
+            .notice
+            .as_ref()
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
+        assert!(text.contains("NodeDB can run it once at once"), "{text}");
+        ui.enabled_set(true, false, Ok(job()));
+        let text = ui
+            .notice
+            .as_ref()
+            .map(|n| n.text.clone())
+            .unwrap_or_default();
+        assert!(text.contains("It runs on its schedule again"), "{text}");
     }
 }

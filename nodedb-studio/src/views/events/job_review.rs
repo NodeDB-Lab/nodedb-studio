@@ -44,6 +44,10 @@ pub fn ReviewSheet(
     let unread = !creating && job.is_none();
     // An edit leaves a disabled job disabled: the server runs nothing.
     let disabled = !creating && job.as_ref().is_some_and(|j| !j.enabled);
+    // NodeDB runs an enabled job once at a save when the new cron matched a
+    // minute since it last ran.
+    let catch_up = caps.cron == CronDialect::NodeDb;
+    let save_runs = catch_up && !creating && job.as_ref().is_some_and(|j| j.enabled);
     let save_label = if creating {
         format!("Create job {name}")
     } else {
@@ -64,6 +68,8 @@ pub fn ReviewSheet(
                     error: editor.error.clone(),
                     hint: Some(if creating {
                         "The job is created enabled and runs on its schedule.".to_string()
+                    } else if save_runs {
+                        "A saved schedule takes effect at once.".to_string()
                     } else {
                         "A saved schedule takes effect at once. It does not run the job.".to_string()
                     }),
@@ -138,6 +144,22 @@ pub fn ReviewSheet(
                         Ico { icon: Icon::TriangleAlert, size: 16 }
                         span {
                             "{form.cron} matches the current minute. NodeDB runs a new job in the minute it is created, so {name} can run at once, before the first run listed below."
+                        }
+                    }
+                }
+                if save_runs {
+                    div { class: "callout warn",
+                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                        span {
+                            "NodeDB can run {name} once as soon as you save: it does when the new schedule matched any minute since {name} last ran or was created. Studio cannot tell those minutes."
+                        }
+                    }
+                }
+                if creating && catch_up {
+                    div { class: "callout warn",
+                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                        span {
+                            "If a job named {name} was dropped since NodeDB last started, NodeDB can run {name} once at once: it does when {form.cron} matched any minute since that job last ran or was created."
                         }
                     }
                 }
@@ -305,6 +327,18 @@ mod tests {
             html.contains("a changed SQL is not caught"),
             "the review says what the stale check covers: {html}"
         );
+    }
+
+    /// NodeDB 0.7.0 runs an enabled job once at a cron save when the new
+    /// cron matched a minute since it last ran: the review must say so.
+    #[test]
+    fn the_review_of_a_cron_save_says_nodedb_can_run_the_job_at_once() {
+        let html = render_edit();
+        assert!(
+            html.contains("NodeDB can run nightly once as soon as you save"),
+            "{html}"
+        );
+        assert!(!html.contains("It does not run the job"), "{html}");
     }
 
     /// With no job list read there is no stored job to compare and no
