@@ -1,6 +1,6 @@
-//! The Lifecycle sheets: edit retention, define a rollup, edit the
-//! late-data policy, and review pending changes. The first three only queue
-//! a change. The review is where a change is read in full, bound to the
+//! The Lifecycle sheets: create a retention policy, define a rollup, edit
+//! the late-data policy, and review pending changes. The first three only
+//! queue a change. The review is where a change is read in full, bound to the
 //! catalog revision, and applied.
 
 use dioxus::prelude::*;
@@ -12,16 +12,17 @@ use crate::models::timeseries::lifecycle::{
     BeyondHorizon, DraftField, LatePolicy, LateWrites, Lifecycle, LifecycleChange, RefreshPolicy,
     Retention, RetentionDraft, RollupDraft,
 };
+use crate::models::timeseries::rollup::REFRESH_EVERY;
 use crate::state::timeseries::{LifeSheet, TimeseriesUi};
 use crate::views::events::common::FormField;
 use crate::views::timeseries::life_ops::{
-    candidate_dimensions, candidate_outputs, queue, set_input, toggle_dimension, toggle_output,
+    candidate_outputs, queue, toggle_dimension, toggle_output,
 };
 use crate::views::timeseries::life_retention::RetentionInput;
 use crate::views::timeseries::life_review::ReviewSheet;
 
 #[component]
-pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: usize) -> Element {
+pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String) -> Element {
     let ts = use_context::<TimeseriesUi>();
     let mut life = ts.life;
     let close = use_callback(move |()| {
@@ -31,10 +32,9 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
     match sheet {
         LifeSheet::Policy(draft) => {
             let issue = draft.issue();
-            let unchanged = !draft.changes(&l);
             rsx! {
                 Sheet {
-                    title: "Edit retention policy".to_string(),
+                    title: "New retention policy".to_string(),
                     on_close: close,
                     footer: rsx! {
                         SheetFooter {
@@ -43,12 +43,12 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                             button { class: "btn", onclick: move |_| close.call(()), "Cancel" }
                             button {
                                 class: "btn primary",
-                                disabled: issue.is_some() || unchanged,
+                                disabled: issue.is_some(),
                                 onclick: {
                                     let draft = draft.clone();
                                     move |_| {
                                         let mut w = life.write();
-                                        queue(&mut w, LifecycleChange::Retention(draft.clone()));
+                                        queue(&mut w, LifecycleChange::CreateRetention(draft.clone()));
                                         w.sheet = None;
                                     }
                                 },
@@ -57,9 +57,20 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                         }
                     },
                     div { class: "sheet-form",
+                        FormField { label: "Policy name".to_string(), id: "lp-name".to_string(),
+                            input {
+                                id: "lp-name",
+                                class: "input mono",
+                                value: "{draft.name}",
+                                oninput: {
+                                    let draft = draft.clone();
+                                    move |e| life.write().sheet = Some(LifeSheet::Policy(RetentionDraft { name: e.value().trim().to_string(), ..draft.clone() }))
+                                },
+                            }
+                        }
                         RetentionInput {
                             id: "lp-raw".to_string(),
-                            label: format!("Raw retention of {}", l.collection),
+                            label: format!("Keep raw rows of {}", l.collection),
                             value: draft.raw_keep,
                             on_change: {
                                 let draft = draft.clone();
@@ -68,34 +79,9 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                                 }
                             },
                         }
-                        for (name , keep) in draft.rollup_keep.iter() {
-                            {
-                                let name = name.clone();
-                                rsx! {
-                                    RetentionInput {
-                                        key: "{name}",
-                                        id: format!("lp-{name}"),
-                                        label: format!("Retention of {name}"),
-                                        value: *keep,
-                                        on_change: {
-                                            let (draft, name) = (draft.clone(), name.clone());
-                                            move |r: Retention| {
-                                                let mut next = draft.clone();
-                                                for (n, k) in next.rollup_keep.iter_mut() {
-                                                    if *n == name {
-                                                        *k = r;
-                                                    }
-                                                }
-                                                life.write().sheet = Some(LifeSheet::Policy(next));
-                                            }
-                                        },
-                                    }
-                                }
-                            }
-                        }
                         div { class: "callout info",
                             Ico { icon: Icon::Info, size: 16 }
-                            span { "Raw retention and rollup retention are independent. A rollup keeps its buckets after raw rows expire. Archive policies are not available: no destination is designed." }
+                            span { "A policy cannot be changed. To change it later, drop it and create another. Rollups keep their buckets after the raw rows expire." }
                         }
                     }
                 }
@@ -103,9 +89,8 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
         }
         LifeSheet::Rollup(draft) => {
             let issues = draft.issues(&l);
-            let inputs = l.inputs();
-            let candidates = candidate_outputs(&l, &draft.input);
-            let dims = candidate_dimensions(&l, &draft.input);
+            let candidates = candidate_outputs(&l);
+            let dims = l.group_fields.clone();
             let lossy = dims.iter().any(|d| !draft.group_by.contains(d));
             let has = |f: DraftField| {
                 issues
@@ -120,9 +105,18 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                     has(f)
                 }
             };
-            let refresh_choices = [
-                "Every 1m", "Every 5m", "Every 1h", "On seal", "On flush", "Manual",
-            ];
+            let refresh_choices: Vec<String> = REFRESH_EVERY
+                .iter()
+                .map(|i| RefreshPolicy::Interval((*i).to_string()).label())
+                .chain(
+                    [
+                        RefreshPolicy::OnSeal,
+                        RefreshPolicy::OnFlush,
+                        RefreshPolicy::Manual,
+                    ]
+                    .map(|p| p.label()),
+                )
+                .collect();
             let refresh_now = draft.refresh.label();
             rsx! {
                 Sheet {
@@ -165,21 +159,7 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                         }
                         div { class: "field-row two",
                             FormField { label: "Input".to_string(), id: "nr-input".to_string(), error: has(DraftField::Input),
-                                select {
-                                    id: "nr-input",
-                                    class: "select native",
-                                    onchange: {
-                                        let (draft, l) = (draft.clone(), l.clone());
-                                        move |e| {
-                                            let mut next = draft.clone();
-                                            set_input(&mut next, &l, &e.value());
-                                            life.write().sheet = Some(LifeSheet::Rollup(next));
-                                        }
-                                    },
-                                    for i in inputs.iter() {
-                                        option { key: "{i}", value: "{i}", selected: *i == draft.input, "{i}" }
-                                    }
-                                }
+                                input { id: "nr-input", class: "input mono", readonly: true, value: "{draft.input}" }
                             }
                             FormField { label: "Bucket".to_string(), id: "nr-bucket".to_string(), error: has(DraftField::Bucket),
                                 select {
@@ -200,7 +180,7 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                             }
                         }
                         FormField { label: "Outputs".to_string(), id: "nr-outputs".to_string(), error: has(DraftField::Outputs),
-                            hint: Some("Store SUM and COUNT, not AVG: sums and counts merge exactly. Divide when reading.".to_string()),
+                            hint: Some("Studio never derives an average from a stored sum and count: the stored count includes rows whose value is NULL.".to_string()),
                             div { class: "check-list", id: "nr-outputs",
                                 for o in candidates.iter() {
                                     {
@@ -272,7 +252,7 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                             }
                         }
                         div { class: "field-row two",
-                            FormField { label: "Refresh".to_string(), id: "nr-refresh".to_string(),
+                            FormField { label: "Refresh".to_string(), id: "nr-refresh".to_string(), error: has(DraftField::Refresh),
                                 select {
                                     id: "nr-refresh",
                                     class: "select native",
@@ -289,19 +269,10 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                                             life.write().sheet = Some(LifeSheet::Rollup(RollupDraft { refresh: policy, ..draft.clone() }));
                                         }
                                     },
-                                    for c in refresh_choices {
-                                        option { key: "{c}", value: "{c}", selected: c == refresh_now, "{c}" }
+                                    for c in refresh_choices.iter() {
+                                        option { key: "{c}", value: "{c}", selected: *c == refresh_now, "{c}" }
                                     }
                                 }
-                            }
-                            RetentionInput {
-                                id: "nr-keep".to_string(),
-                                label: "Retention".to_string(),
-                                value: draft.keep,
-                                on_change: {
-                                    let draft = draft.clone();
-                                    move |r: Retention| life.write().sheet = Some(LifeSheet::Rollup(RollupDraft { keep: r, ..draft.clone() }))
-                                },
                             }
                         }
                     }
@@ -321,7 +292,7 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
                             button { class: "btn", onclick: move |_| close.call(()), "Cancel" }
                             button {
                                 class: "btn primary",
-                                disabled: issue.is_some() || policy == l.late,
+                                disabled: issue.is_some() || Some(policy) == l.late,
                                 onclick: move |_| {
                                     let mut w = life.write();
                                     queue(&mut w, LifecycleChange::LatePolicy(policy));
@@ -384,11 +355,12 @@ pub fn LifeSheets(sheet: LifeSheet, l: Lifecycle, collection: String, pending: u
             }
         }
         LifeSheet::Review {
+            changes,
             review,
             busy,
             error,
         } => rsx! {
-            ReviewSheet { review, busy, error, collection, pending }
+            ReviewSheet { review, busy, error, collection, pending: changes.len() }
         },
     }
 }

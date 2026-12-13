@@ -8,7 +8,9 @@ use dioxus::prelude::*;
 use crate::components::icon::{Ico, Icon};
 use crate::components::tabs::TabBar;
 use crate::models::format::date_minute;
-use crate::models::timeseries::lifecycle::{Lifecycle, RollupRun, Tier};
+use crate::models::timeseries::lifecycle::{Lifecycle, Retention, RollupRun, Tier};
+use crate::state::caps::timeseries::offers_rollup_runs;
+use crate::state::gates::use_caps;
 use crate::state::timeseries::RollupTab;
 use crate::views::events::common::SqlBlock;
 
@@ -19,16 +21,27 @@ pub fn RollupBody(
     tab: RollupTab,
     runs: Vec<RollupRun>,
     on_tab: EventHandler<RollupTab>,
+    /// A refresh is waiting for the server.
+    refreshing: bool,
     on_refresh: EventHandler<()>,
+    on_drop: EventHandler<()>,
     on_explore: EventHandler<()>,
 ) -> Element {
     let rollup = l.rollup(&tier.name).cloned();
+    let with_runs = offers_rollup_runs(use_caps().as_ref());
+    let tab = if with_runs {
+        tab
+    } else {
+        RollupTab::Definition
+    };
     let items: Vec<&'static str> = RollupTab::ALL.iter().map(|t| t.label()).collect();
     let active = RollupTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
-    let sql = rollup.as_ref().map(|r| {
-        let input = l.rollup(&r.input);
-        r.sql(input.is_none(), input)
-    });
+    let sql = rollup.as_ref().and_then(|r| r.sql());
+    // Why the selected rollup cannot be refreshed or dropped from here.
+    let blocked: Option<String> = match &rollup {
+        None => Some("Only a rollup refreshes or drops.".to_string()),
+        Some(r) => r.policy().map(|p| format!("{} belongs to the retention policy {p}: the server refreshes it, and drops it with the policy.", r.name)),
+    };
     let policy = tier.refresh.as_ref().map(|r| r.label());
     let latest = runs
         .first()
@@ -45,19 +58,24 @@ pub fn RollupBody(
                 }
             }
             if rollup.is_some() {
-                TabBar {
-                    items,
-                    active,
-                    on_select: move |i: usize| {
-                        if let Some(t) = RollupTab::ALL.get(i) {
-                            on_tab.call(*t);
-                        }
-                    },
+                if with_runs {
+                    TabBar {
+                        items,
+                        active,
+                        on_select: move |i: usize| {
+                            if let Some(t) = RollupTab::ALL.get(i) {
+                                on_tab.call(*t);
+                            }
+                        },
+                    }
                 }
                 match tab {
                     RollupTab::Definition => rsx! {
-                        if let Some(sql) = sql {
-                            SqlBlock { sql, class: "ts-sql" }
+                        match sql {
+                            Some(sql) => rsx! { SqlBlock { sql, class: "ts-sql" } },
+                            None => rsx! {
+                                p { class: "ts-muted", "Definition not reported. The server reports a rollup's bucket and refresh, not what it stores or groups by." }
+                            },
                         }
                     },
                     RollupTab::Runs => rsx! {
@@ -96,17 +114,32 @@ pub fn RollupBody(
                 }
             } else {
                 div { class: "ts-raw-note",
-                    p { "{tier.name} is the raw collection. It stores every sale as written, for {tier.keep.label()}." }
+                    p {
+                        "{tier.name} is the raw collection. It stores every row as written, "
+                        match tier.keep {
+                            Some(k @ Retention::Days(_)) => rsx! { "for {k.label()}." },
+                            Some(Retention::Forever) => rsx! { "forever." },
+                            None => rsx! { "for a time that is not reported." },
+                        }
+                    }
                     p { class: "ts-muted", "Select a rollup to see its definition and refresh policy." }
                 }
             }
             div { class: "ts-rollup-actions",
                 button {
                     class: "btn primary",
-                    disabled: rollup.is_none(),
-                    title: if rollup.is_some() { "Queue a refresh. Its progress is not reported." } else { "Only a rollup refreshes." },
+                    disabled: blocked.is_some() || refreshing,
+                    title: blocked.clone().unwrap_or_else(|| "Fold the rows the rollup has not folded yet.".to_string()),
                     onclick: move |_| on_refresh.call(()),
-                    "Refresh now"
+                    if refreshing { "Refreshing…" } else { "Refresh now" }
+                }
+                button {
+                    class: "btn",
+                    disabled: blocked.is_some(),
+                    title: blocked.clone().unwrap_or_else(|| "Drop this rollup and its stored buckets. Queued for review.".to_string()),
+                    onclick: move |_| on_drop.call(()),
+                    Ico { icon: Icon::Trash, size: 16 }
+                    "Drop"
                 }
                 button {
                     class: "btn",

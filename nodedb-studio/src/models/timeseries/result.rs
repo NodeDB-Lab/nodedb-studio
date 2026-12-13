@@ -77,8 +77,9 @@ pub struct ExploreResult {
     pub series: Vec<Series>,
     /// Every bucket start of the range, oldest first.
     pub buckets: Vec<i64>,
-    /// Rows the source held in the range, before filters.
-    pub rows_scanned: u64,
+    /// Rows the source held in the range, before filters. `None`: not
+    /// reported.
+    pub rows_scanned: Option<u64>,
     /// Rows that passed the filters.
     pub rows_matched: u64,
     /// The pinned currency, when the measure is money.
@@ -215,7 +216,7 @@ mod tests {
                 },
             ],
             buckets: Vec::new(),
-            rows_scanned: 0,
+            rows_scanned: None,
             rows_matched: 0,
             unit: None,
         };

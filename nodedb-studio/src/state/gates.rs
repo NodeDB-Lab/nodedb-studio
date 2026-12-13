@@ -109,9 +109,11 @@ pub fn test_caps() -> Capabilities {
         config: true,
         credentials: true,
         explain_analyze: true,
+        timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::all(),
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
         search_caps: crate::state::caps::search::SearchCaps::all(),
+        cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
     }
 }
 

@@ -11,18 +11,23 @@ use crate::components::async_view::AsyncView;
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
 use crate::models::collection::Profile;
-use crate::models::timeseries::lifecycle::{Lifecycle, RetentionDraft, RollupDraft, RollupFn};
+use crate::models::timeseries::lifecycle::{
+    Lifecycle, LifecycleChange, RetentionDraft, RollupDraft, RollupFn,
+};
 use crate::models::timeseries::{Aggregate, Bucket, Measure, TimeCatalog, TimeSource, parse_utc};
 use crate::routes::Route;
 use crate::routes::tabs::TimeseriesTab;
 use crate::services::backend::Backend;
+use crate::state::caps::timeseries::{offers_backfill, offers_late_policy, offers_rollup_runs};
 use crate::state::connection::ActiveConnection;
 use crate::state::designer::{DesignerState, Target};
 use crate::state::explorer::Selected;
+use crate::state::gates::use_caps;
 use crate::state::timeseries::{BackfillUi, LifeSheet, PreviewState, TimeseriesUi};
 use crate::state::workspace::Surface;
 use crate::views::timeseries::explore_tasks::drill_into_explore;
 use crate::views::timeseries::late_data::LateBody;
+use crate::views::timeseries::life_ops::queue;
 use crate::views::timeseries::life_sheets::LifeSheets;
 use crate::views::timeseries::life_tasks::{open_review, refresh_now};
 use crate::views::timeseries::notice::TsNotice;
@@ -101,6 +106,10 @@ pub fn LifecycleTab() -> Element {
         }
     };
     let l: Option<Lifecycle> = state.loaded().cloned();
+    let caps = use_caps();
+    let with_runs = offers_rollup_runs(caps.as_ref());
+    let with_backfill = offers_backfill(caps.as_ref());
+    let with_late = offers_late_policy(caps.as_ref());
     let selected = life.read().selected.clone();
     let tier_name = l
         .as_ref()
@@ -113,8 +122,10 @@ pub fn LifecycleTab() -> Element {
             let backend = backend.clone();
             let _epoch = life.read().epoch;
             async move {
-                match (collection, tier_name) {
-                    (Some(c), Some(t)) => backend.rollup_runs(&c, &t).await.unwrap_or_default(),
+                match (collection, tier_name, with_runs) {
+                    (Some(c), Some(t), true) => {
+                        backend.rollup_runs(&c, &t).await.unwrap_or_default()
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -126,7 +137,13 @@ pub fn LifecycleTab() -> Element {
         use_resource(move || {
             let backend = backend.clone();
             let _epoch = life.read().epoch;
-            async move { backend.backfill_runs(None).await.unwrap_or_default() }
+            async move {
+                if with_backfill {
+                    backend.backfill_runs(None).await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            }
         })
     };
     let latest = history_read
@@ -173,8 +190,10 @@ pub fn LifecycleTab() -> Element {
                     }
                     if let Some(l) = &l {
                         span { class: "ts-meta", "{l.time_field} · TIME_KEY" }
-                        span { class: "ts-meta-sep" }
-                        span { class: "ts-meta", "Partition {l.partition}" }
+                        if let Some(p) = &l.partition {
+                            span { class: "ts-meta-sep" }
+                            span { class: "ts-meta", "Partition {p}" }
+                        }
                     }
                     div { class: "toolbar-spacer" }
                     button {
@@ -219,18 +238,30 @@ pub fn LifecycleTab() -> Element {
                                 title: "Retention & rollups",
                                 class: "fill",
                                 actions: rsx! {
-                                    button {
-                                        class: "btn",
-                                        title: "Change how long raw rows and rollups are kept. Queued for review.",
-                                        onclick: {
-                                            let l = l.clone();
-                                            move |_| life.write().sheet = Some(LifeSheet::Policy(RetentionDraft::from(&l)))
+                                    match l.policy.clone() {
+                                        Some(policy) => rsx! {
+                                            button {
+                                                class: "btn",
+                                                title: "Drop the retention policy {policy}. Queued for review: it names what else the server drops.",
+                                                onclick: move |_| queue(&mut life.write(), LifecycleChange::DropRetention(policy.clone())),
+                                                "Drop policy"
+                                            }
                                         },
-                                        "Edit policy"
+                                        None => rsx! {
+                                            button {
+                                                class: "btn",
+                                                title: "Expire raw rows after a number of days. Queued for review.",
+                                                onclick: {
+                                                    let l = l.clone();
+                                                    move |_| life.write().sheet = Some(LifeSheet::Policy(RetentionDraft::new(&l)))
+                                                },
+                                                "Retention policy"
+                                            }
+                                        },
                                     }
                                     button {
                                         class: "btn",
-                                        title: "Define a rollup. Queued for review: creating one previews its dependencies.",
+                                        title: "Define a rollup. Queued for review.",
                                         onclick: {
                                             let l = l.clone();
                                             move |_| life.write().sheet = Some(LifeSheet::Rollup(RollupDraft::blank(&l)))
@@ -245,6 +276,7 @@ pub fn LifecycleTab() -> Element {
                                     on_select: move |name: String| life.write().selected = Some(name),
                                 }
                             }
+                            if with_late || with_backfill {
                             ResizeHandle { surface: SURFACE, target: "late", size: LATE_SIZE, side: Side::After }
                             Panel {
                                 surface: SURFACE,
@@ -265,14 +297,13 @@ pub fn LifecycleTab() -> Element {
                                         "Manage ingestion"
                                         Ico { icon: Icon::ExternalLink, size: 16 }
                                     }
-                                    button {
-                                        class: "btn",
-                                        title: "Change how late writes correct closed buckets. Queued for review.",
-                                        onclick: {
-                                            let l = l.clone();
-                                            move |_| life.write().sheet = Some(LifeSheet::Late(l.late))
-                                        },
-                                        "Edit late-data policy"
+                                    if let (true, Some(late)) = (with_late, l.late) {
+                                        button {
+                                            class: "btn",
+                                            title: "Change how late writes correct closed buckets. Queued for review.",
+                                            onclick: move |_| life.write().sheet = Some(LifeSheet::Late(late)),
+                                            "Edit late-data policy"
+                                        }
                                     }
                                 },
                                 LateBody {
@@ -290,6 +321,7 @@ pub fn LifecycleTab() -> Element {
                                     },
                                 }
                             }
+                            }
                         }
                         ResizeHandle { surface: SURFACE, target: "rollup", size: ROLLUP_SIZE, side: Side::After }
                         Panel {
@@ -302,12 +334,21 @@ pub fn LifecycleTab() -> Element {
                                 tier: selected_tier(&l.tiers(), ui.selected.as_deref()).clone(),
                                 tab: ui.tab,
                                 runs,
+                                refreshing: ui.refreshing,
                                 on_tab: move |t| life.write().tab = t,
                                 on_refresh: {
                                     let (backend, coll, name) = (backend.clone(), coll.clone(), tier_name.clone());
                                     move |_| {
                                         if let Some(n) = &name {
                                             spawn_forever(refresh_now(life, backend.clone(), coll.clone(), n.clone()));
+                                        }
+                                    }
+                                },
+                                on_drop: {
+                                    let name = tier_name.clone();
+                                    move |_| {
+                                        if let Some(n) = &name {
+                                            queue(&mut life.write(), LifecycleChange::DropRollup(n.clone()));
                                         }
                                     }
                                 },
@@ -321,7 +362,7 @@ pub fn LifecycleTab() -> Element {
                             }
                         }
                         if let Some(sheet) = ui.sheet.clone() {
-                            LifeSheets { sheet, l: l.clone(), collection: coll.clone(), pending: ui.pending.len() }
+                            LifeSheets { sheet, l: l.clone(), collection: coll.clone() }
                         }
                     }
                 }
@@ -341,15 +382,21 @@ fn start_backfill_review(ts: TimeseriesUi, l: &Lifecycle, nav: dioxus::router::N
     ) else {
         return;
     };
+    let (Some(bucket), Some(outputs)) = (r.fixed_bucket(), r.outputs.clone()) else {
+        return;
+    };
     let mut ui = BackfillUi::standard();
     ui.spec.target = r.name.clone();
-    ui.spec.bucket = r.bucket;
+    ui.spec.bucket = bucket;
     ui.spec.range = crate::models::timeseries::TimeSpan::new(start, end);
-    ui.spec.aggregates = r.outputs.clone();
+    ui.spec.aggregates = outputs;
     ui.spec.target_key = format!(
         "{} + {}",
-        bucket_word(r.bucket),
-        r.group_by.first().map_or("series", String::as_str)
+        bucket_word(bucket),
+        r.group_by
+            .as_ref()
+            .and_then(|g| g.first())
+            .map_or("series", String::as_str)
     );
     ui.start = quick.start;
     ui.end = quick.end;
@@ -374,10 +421,12 @@ fn bucket_word(b: Bucket) -> &'static str {
 fn open_runs(ts: TimeseriesUi, l: &Lifecycle, nav: dioxus::router::Navigator) {
     let quick = ts.life.peek().quick.clone();
     let mut ui = BackfillUi::standard();
-    if let Some(r) = l.rollup(&quick.target) {
+    if let Some(r) = l.rollup(&quick.target)
+        && let (Some(bucket), Some(outputs)) = (r.fixed_bucket(), r.outputs.clone())
+    {
         ui.spec.target = r.name.clone();
-        ui.spec.bucket = r.bucket;
-        ui.spec.aggregates = r.outputs.clone();
+        ui.spec.bucket = bucket;
+        ui.spec.aggregates = outputs;
     }
     ui.auto_preview = false;
     let mut backfill = ts.backfill;
@@ -402,16 +451,21 @@ fn explore_rollup(
         return;
     };
     if let Some(r) = tier.and_then(|t| l.rollup(t)) {
-        query.bucket = r.bucket;
+        // A bucket Studio does not chart keeps the default one.
+        if let Some(b) = r.fixed_bucket() {
+            query.bucket = b;
+        }
         let currency = source.and_then(|s| s.money.first().map(|m| m.currency_field.clone()));
         query.group_by = r
             .group_by
             .iter()
+            .flatten()
             .find(|g| Some(g.as_str()) != currency.as_deref())
             .cloned();
         let summed = r
             .outputs
             .iter()
+            .flatten()
             .find(|o| o.func == RollupFn::Sum)
             .and_then(|o| o.column.clone());
         query.measure = match summed {

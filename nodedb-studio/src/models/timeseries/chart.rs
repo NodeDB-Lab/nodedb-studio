@@ -288,7 +288,7 @@ mod tests {
                     .collect(),
             }],
             buckets: starts,
-            rows_scanned: 0,
+            rows_scanned: None,
             rows_matched: 0,
             unit: Some("USD".into()),
         }

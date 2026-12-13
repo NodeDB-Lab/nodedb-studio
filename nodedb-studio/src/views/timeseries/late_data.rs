@@ -9,6 +9,8 @@ use crate::models::format::date_minute;
 use crate::models::timeseries::backfill::BackfillRun;
 use crate::models::timeseries::lifecycle::Lifecycle;
 use crate::models::timeseries::parse_utc;
+use crate::state::caps::timeseries::offers_backfill;
+use crate::state::gates::use_caps;
 use crate::state::timeseries::QuickBackfill;
 
 /// Why the quick backfill cannot be previewed, if it cannot.
@@ -43,24 +45,26 @@ pub fn LateBody(
     on_runs: EventHandler<()>,
 ) -> Element {
     let issue = quick_issue(&quick, &l);
-    let late = l.late;
 
     rsx! {
         div { class: "ts-late",
-            div { class: "ts-late-props",
-                div { class: "ts-pill-field",
-                    span { class: "ts-pill-label", "Event time" }
-                    span { class: "ts-pill", "{l.time_field} · UTC" }
-                }
-                div { class: "ts-pill-field",
-                    span { class: "ts-pill-label", "Correction horizon" }
-                    span { class: "ts-pill short", "{late.horizon_days}d" }
-                }
-                div { class: "ts-pill-field grow",
-                    span { class: "ts-pill-label", "Late writes" }
-                    span { class: "ts-pill", "{late.within.label()}" }
+            if let Some(late) = l.late {
+                div { class: "ts-late-props",
+                    div { class: "ts-pill-field",
+                        span { class: "ts-pill-label", "Event time" }
+                        span { class: "ts-pill", "{l.time_field} · UTC" }
+                    }
+                    div { class: "ts-pill-field",
+                        span { class: "ts-pill-label", "Correction horizon" }
+                        span { class: "ts-pill short", "{late.horizon_days}d" }
+                    }
+                    div { class: "ts-pill-field grow",
+                        span { class: "ts-pill-label", "Late writes" }
+                        span { class: "ts-pill", "{late.within.label()}" }
+                    }
                 }
             }
+            if offers_backfill(use_caps().as_ref()) {
             div { class: "ts-backfill-form",
                 h3 { "Backfill" }
                 div { class: "ts-bf-row",
@@ -141,6 +145,7 @@ pub fn LateBody(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -172,10 +177,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_target_with_dependents_says_they_recompute_too() {
-        let l = MockConnectionService::ready()
+        let mut l = MockConnectionService::ready()
             .lifecycle("sales")
             .await
             .expect("l");
+        assert_eq!(target_label(&l, "sales_hourly"), "sales_hourly");
+        if let Some(daily) = l.rollups.iter_mut().find(|r| r.name == "sales_daily") {
+            daily.input = "sales_hourly".into();
+        }
         assert_eq!(
             target_label(&l, "sales_hourly"),
             "sales_hourly + dependent rollups"
