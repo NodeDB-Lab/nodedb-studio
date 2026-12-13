@@ -30,6 +30,7 @@ use crate::services::nodedb::feeds::write::names;
 use crate::services::nodedb::feeds::{decode, runs};
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 
 /// One open tail: Studio's consumer group on a feed, and how far it read.
 pub(in crate::services::nodedb) struct Tail {
@@ -197,6 +198,25 @@ impl NodeDbConnectionService {
         Ok((t.feed.clone(), t.group.clone(), t.client.clone()))
     }
 
+    /// Run `call` of tail `id` within the statement limit. Past it the tail
+    /// ends, and its stuck client goes with it. No client of the session is
+    /// touched: the tail's client can be of an old session or database.
+    async fn bounded<T>(
+        &self,
+        id: u64,
+        call: impl Future<Output = Result<T, StudioError>>,
+    ) -> Result<T, StudioError> {
+        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
+        tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
+            self.tails.borrow_mut().remove(&id);
+            Err(StudioError::Refused {
+                reason: format!(
+                    "The server did not answer within {limit:?}, and Studio ended this tail. Start the tail again."
+                ),
+            })
+        })
+    }
+
     /// Run `f` on open tail `id`, if it is still open.
     fn with_tail(&self, id: u64, f: impl FnOnce(&mut Tail)) {
         if let Some(t) = self.tails.borrow_mut().get_mut(&id) {
@@ -305,7 +325,11 @@ impl NodeDbConnectionService {
     ) -> Result<Vec<FeedEvent>, StudioError> {
         let (feed, group, client) = self.tail_of(session)?;
         let sql = format!("SELECT * FROM STREAM {feed} CONSUMER GROUP {group} LIMIT {limit}");
-        let read = decode::events(&to_table(&client.query(&sql).await?))?;
+        let read = self
+            .bounded(session.id, async {
+                decode::events(&to_table(&client.query(&sql).await?))
+            })
+            .await?;
         // Recorded only once the read is in hand: a dropped call records
         // nothing, so nothing it fetched can be committed.
         self.with_tail(session.id, |t| {
@@ -321,9 +345,9 @@ impl NodeDbConnectionService {
         &self,
         session: &FeedSession,
     ) -> Result<(), StudioError> {
-        // Per call, never for the tail's life: a switch waits only for this.
-        let _write = self.writing();
-        self.limited(async {
+        // No write guard: the tail's own client takes the commit, so a
+        // switch cannot redirect it.
+        self.bounded(session.id, async {
             let (feed, group, client) = self.tail_of(session)?;
             let due = self
                 .tails
@@ -353,8 +377,7 @@ impl NodeDbConnectionService {
         &self,
         session: &FeedSession,
     ) -> Result<(), StudioError> {
-        let _write = self.writing();
-        self.limited(async {
+        self.bounded(session.id, async {
             let tail = self
                 .tails
                 .borrow_mut()
@@ -456,5 +479,65 @@ mod tests {
             Err(StudioError::Refused { .. })
         ));
         assert_eq!(svc.writes.get(), 0, "no call keeps the write guard");
+    }
+
+    /// A tail's calls run on its own client: they never hold the switch
+    /// guard. One that gets no answer ends the tail and leaves the
+    /// session's clients alone.
+    #[tokio::test]
+    async fn a_tail_call_leaves_a_switch_free_and_ends_at_its_limit() {
+        use crate::services::nodedb::feeds::cursor::Pos;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let client = svc.client(Some("default")).expect("a client");
+        let s = FeedSession {
+            id: 7,
+            feed: "default.f".into(),
+            group: "g".into(),
+            others: Vec::new(),
+        };
+        let open = || {
+            let mut cursor = Cursor::default();
+            cursor.returned([(0, Pos::parse("1:2:3").expect("a position"))]);
+            svc.tails.borrow_mut().insert(
+                7,
+                Tail {
+                    feed: "f".into(),
+                    group: "g".into(),
+                    client: client.clone(),
+                    cursor,
+                },
+            );
+        };
+        let in_flight = async {
+            tokio::task::yield_now().await;
+            svc.writes.get()
+        };
+
+        open();
+        let (commit, writes) = tokio::join!(svc.commit_tail(&s), in_flight);
+        assert_eq!(writes, 0, "a commit leaves a switch free");
+        assert!(
+            matches!(commit, Err(StudioError::Refused { .. })),
+            "{commit:?}"
+        );
+        assert!(svc.tails.borrow().is_empty(), "the commit ended the tail");
+
+        open();
+        let read = svc.read_tail(&s, 1).await;
+        assert!(matches!(read, Err(StudioError::Refused { .. })), "{read:?}");
+        assert!(svc.tails.borrow().is_empty(), "the read ended the tail");
+
+        open();
+        let in_flight = async {
+            tokio::task::yield_now().await;
+            svc.writes.get()
+        };
+        let (close, writes) = tokio::join!(svc.close_tail(&s), in_flight);
+        assert_eq!(writes, 0, "a close leaves a switch free");
+        assert!(close.is_err());
+        assert!(
+            Rc::ptr_eq(&svc.client(Some("default")).expect("a client"), &client),
+            "no tail call drops a client of the session"
+        );
     }
 }

@@ -129,6 +129,13 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             // `receive` shows each once.
                             if read_any && let Err(e) = backend.commit_feed_offsets(&session).await
                             {
+                                // The backend ended the tail: stop here.
+                                if let StudioError::Refused { .. } = e {
+                                    let mut w = ui.write();
+                                    w.tail.stop();
+                                    w.tail.error = Some(e.to_string());
+                                    return;
+                                }
                                 ui.write().tail.error = Some(format!(
                                     "The tail read events but could not commit its position: {e} It reads them again and shows each once."
                                 ));
