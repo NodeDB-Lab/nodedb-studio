@@ -113,6 +113,7 @@ pub fn test_caps() -> Capabilities {
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
         cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
+        spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
     }
 }
 

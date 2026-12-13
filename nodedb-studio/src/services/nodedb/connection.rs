@@ -275,6 +275,7 @@ impl ConnectionService for NodeDbConnectionService {
                 jobs: crate::state::caps::jobs::JobsCaps::nodedb_0_7(),
                 streams: crate::state::caps::streams::StreamsCaps::nodedb_0_7(),
                 cluster_caps: crate::state::caps::cluster::ClusterCaps::nodedb_0_7(),
+                spatial_caps: crate::state::caps::spatial::SpatialCaps::nodedb_0_7(),
             },
             current_database: database,
         })

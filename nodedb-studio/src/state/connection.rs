@@ -79,6 +79,9 @@ pub struct Capabilities {
     /// The parts of the Cluster page the server can serve.
     #[serde(default = "crate::state::caps::cluster::ClusterCaps::all")]
     pub cluster_caps: crate::state::caps::cluster::ClusterCaps,
+    /// The parts of the Spatial page the server can serve.
+    #[serde(default = "crate::state::caps::spatial::SpatialCaps::all")]
+    pub spatial_caps: crate::state::caps::spatial::SpatialCaps,
 }
 
 fn yes() -> bool {
@@ -298,6 +301,7 @@ mod tests {
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
+            spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
         }
     }
 
