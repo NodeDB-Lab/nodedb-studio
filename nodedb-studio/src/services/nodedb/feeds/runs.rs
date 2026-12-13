@@ -3,20 +3,29 @@
 //!
 //! The server reports no age or activity for a consumer group, and only a
 //! superuser can list sessions. So each run that opens a tail holds a lock
-//! on its own file, `<temp dir>/nodedb-studio-tails/<run id>`, until the
-//! process exits. The OS releases the lock when the process ends, a crash
-//! included. A run whose file is there and unlocked has ended. A run with
-//! no file is unknown: another machine, another OS user, or a file the OS
-//! cleaned. Studio keeps the groups of an unknown run.
-// ponytail: a file per run stays in the temp dir until the OS cleans it.
+//! on its own file, `<config dir>/tails/<run id>`, until the process exits.
+//! The OS releases the lock when the process ends, a crash included. A run
+//! whose file is there and unlocked has ended. A run with no file is
+//! unknown: another machine or another OS user. Studio keeps the groups of
+//! an unknown run.
+// ponytail: an empty file per run that opened a tail stays for good.
 // Remove a file once no server holds a group of its run, if they pile up.
+// ponytail: a home directory shared over a network carries the files to
+// other machines. Their lock can then read as released for a live run.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub(super) fn dir() -> PathBuf {
-    std::env::temp_dir().join("nodedb-studio-tails")
+/// The lock files' directory: per OS user, and kept across a reboot.
+pub(super) fn dir() -> Option<PathBuf> {
+    // A test never writes into the developer's own config directory.
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("nodedb-studio-tails-test"));
+    }
+    crate::state::persist::config_dir()
+        .ok()
+        .map(|d| d.join("tails"))
 }
 
 /// Hold this run's lock for the life of the process. Call before the run
@@ -25,12 +34,12 @@ pub(super) fn dir() -> PathBuf {
 /// groups.
 pub(in crate::services::nodedb) fn hold(run: &str) {
     static HELD: OnceLock<Option<File>> = OnceLock::new();
-    HELD.get_or_init(|| hold_in(&dir(), run));
+    HELD.get_or_init(|| dir().and_then(|d| hold_in(&d, run)));
 }
 
 /// Whether run `run` held a lock on this machine and has ended.
 pub(in crate::services::nodedb) fn ended(run: &str) -> bool {
-    ended_in(&dir(), run)
+    dir().is_some_and(|d| ended_in(&d, run))
 }
 
 pub(super) fn hold_in(dir: &Path, run: &str) -> Option<File> {

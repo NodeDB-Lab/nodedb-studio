@@ -64,7 +64,7 @@ pub const PREFERENCES: Store = Store {
     name: "preferences.json",
 };
 
-fn config_dir() -> Result<PathBuf, PersistError> {
+pub(crate) fn config_dir() -> Result<PathBuf, PersistError> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let base = if cfg!(target_os = "windows") {
         var("APPDATA").map(PathBuf::from)

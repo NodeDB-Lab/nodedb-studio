@@ -265,7 +265,7 @@ impl NodeDbConnectionService {
             if others.len() >= MAX_OTHER_RUNS {
                 return Err(StudioError::Refused {
                     reason: format!(
-                        "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio drops a group once its window has closed on this computer, and these windows are open or run on another computer. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
+                        "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio cannot show that their windows have closed, so it does not drop them. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
                         others.len(),
                         others.join(", ")
                     ),

@@ -251,7 +251,7 @@ async fn live_feeds_reads_repeat_and_only_ended_runs_groups_go() {
     // on this machine, run f is live, and runs a to c are unknown.
     let user = creds().username;
     let group = |run: &str| group_name(&user, run);
-    let dir = super::runs::dir();
+    let dir = super::runs::dir().expect("a lock directory");
     let _live = super::runs::hold_in(&dir, "0000000f").expect("holds f");
     drop(super::runs::hold_in(&dir, "0000000e"));
     for run in ["0000000a", "0000000e", "0000000f"] {
