@@ -387,6 +387,30 @@ mod tests {
         });
     }
 
+    /// A run that answers while disconnected lands as Ended: the disconnect
+    /// ended its session. The reconnect's studio keeps that, so the user
+    /// still sees that the statement ran.
+    #[test]
+    fn a_run_that_lands_while_disconnected_survives_the_reconnect() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut session = Signal::new(1u64);
+            provide_root_context(SessionId(session));
+            let mut ws = Signal::new(QueryWorkspace::default());
+            ws.write().enter_scope(1);
+            let id = ws.write().new_tab("analytics");
+            let env = Env::new(ws, TxEpoch(Signal::new(0)));
+
+            *session.write() += 1;
+            land_run(env, id, "analytics", Ok(updated()));
+            *session.write() += 1;
+            ws.write().enter_scope(*session.peek());
+            let run = ws.peek().active().map(|t| t.run.clone());
+            assert!(matches!(run, Some(RunState::Ended(_))), "{run:?}");
+        });
+    }
+
     /// Rows from one database never land as current in a tab rebound to
     /// another while the statement ran: Export would write them out as the
     /// other database's.

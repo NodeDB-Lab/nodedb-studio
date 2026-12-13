@@ -73,7 +73,7 @@ impl Connector {
         let me = self.clone();
         let stamp = Stamp::of(me.session.0);
         spawn_forever(async move {
-            let (mut active, mut error) = (me.active, me.error);
+            let (mut active, mut error, mut session) = (me.active, me.error, me.session.0);
             let verdict = may_disconnect(me.backend.transaction().await);
             // Another session opened meanwhile: this one is already gone.
             if !stamp.live() {
@@ -83,6 +83,8 @@ impl Connector {
             error.set(ConnectError(verdict.err()));
             if !refused {
                 active.set(None);
+                // The session is over: a reply that lands now is from it.
+                *session.write() += 1;
             }
         });
     }

@@ -140,11 +140,12 @@ impl QueryTab {
         self.forget_results();
     }
 
-    /// Drop the last run and plan, unless a statement is still running.
+    /// Drop the last run and plan, unless a statement is still running. A
+    /// run that already says it ran elsewhere also stays.
     fn forget_results(&mut self) {
         match self.run {
-            RunState::Running => {}
-            RunState::Idle | RunState::Done(_) | RunState::Failed(_) | RunState::Ended(_) => {
+            RunState::Running | RunState::Ended(_) => {}
+            RunState::Idle | RunState::Done(_) | RunState::Failed(_) => {
                 self.run = RunState::Idle;
                 self.page = 0;
             }
