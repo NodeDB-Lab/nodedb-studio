@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::form::{IndexForm, ReferenceForm};
 use crate::models::designer::new::{ConstraintKind, NewCollection};
 
@@ -16,6 +17,17 @@ pub enum Target {
     Index(String),
     /// A reference, by its id (a staged one by its change id).
     Reference(String),
+}
+
+impl Target {
+    /// The object a staged change makes.
+    pub fn of(change: &PendingChange) -> Self {
+        match &change.kind {
+            ChangeKind::CreateCollection(c) => Target::Collection(c.name.clone()),
+            ChangeKind::CreateIndex(i) => Target::Index(i.name.clone()),
+            ChangeKind::AddReference(_) => Target::Reference(change.id.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -209,6 +221,29 @@ impl DesignerState {
         self.form_error = None;
     }
 
+    /// What Properties shows. A task notes it before it waits.
+    pub fn shown(&self) -> (Inspector, Option<Target>) {
+        (self.inspector.clone(), self.selected.clone())
+    }
+
+    /// A change the Properties form `form` made ended its staging: Properties
+    /// selects its object, or shows the error under the form. Another form
+    /// opened meanwhile stays as it is.
+    pub fn staged(&mut self, form: &(Inspector, Option<Target>), ended: Result<Target, String>) {
+        self.staging = false;
+        let mine = self.shown() == *form;
+        match ended {
+            Ok(target) => {
+                if mine {
+                    self.select(target);
+                }
+                self.bump();
+            }
+            Err(e) if mine => self.form_error = Some(e),
+            Err(e) => self.notice = Some(format!("Not staged: {e}")),
+        }
+    }
+
     /// The create form `form` ended its staging. Its drawer closes and the
     /// review opens, or the error shows in it. A draft the user opened
     /// meanwhile stays as it is.
@@ -239,6 +274,7 @@ impl DesignerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::designer::DesignSchema;
 
     /// A staging that ends late closes only the draft it staged.
     #[test]
@@ -271,6 +307,47 @@ mod tests {
         s.created(&a.form, Err("taken".into()));
         let c = s.create.expect("still open");
         assert!(!c.busy && c.error.as_deref() == Some("taken"));
+    }
+
+    /// A late end changes Properties only while it shows the same form.
+    #[test]
+    fn a_late_staging_leaves_the_next_form_alone() {
+        let schema = DesignSchema::default();
+        let new = |name: &str| {
+            let mut f = IndexForm::new(&schema, None);
+            f.name = name.into();
+            Inspector::NewIndex(f)
+        };
+        let index = |name: &str| Target::Index(name.into());
+        // What a form stages from: a new one, or a staged index in place.
+        for (inspector, selected) in [(new("a"), None), (Inspector::Selection, Some(index("old")))]
+        {
+            let mut open = DesignerState {
+                inspector,
+                selected,
+                staging: true,
+                ..DesignerState::default()
+            };
+            let form = open.shown();
+            let mut s = open.clone();
+            s.staged(&form, Ok(index("a")));
+            assert_eq!(s.shown(), (Inspector::Selection, Some(index("a"))));
+            let mut s = open.clone();
+            s.staged(&form, Err("taken".into()));
+            assert_eq!(s.form_error.as_deref(), Some("taken"));
+            assert!(s.shown() == form && !s.staging);
+
+            for next in [(new("b"), None), (Inspector::Selection, Some(index("b")))] {
+                (open.inspector, open.selected) = next.clone();
+                let mut s = open.clone();
+                s.staged(&form, Ok(index("a")));
+                assert_eq!((s.shown(), s.epoch), (next.clone(), open.epoch + 1));
+                let mut s = open.clone();
+                s.staged(&form, Err("taken".into()));
+                assert_eq!((s.shown(), s.form_error), (next, None));
+                assert_eq!(s.notice.as_deref(), Some("Not staged: taken"));
+            }
+        }
     }
 
     #[test]

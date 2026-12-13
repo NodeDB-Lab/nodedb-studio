@@ -3,11 +3,11 @@
 
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::components::clipboard::copy_text;
 use crate::models::designer::change::{ChangeKind, PendingChange};
-use crate::models::designer::form::IndexForm;
 use crate::models::designer::new::NewCollection;
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
@@ -47,77 +47,35 @@ pub async fn create_collection(
     state.write().created(&form, ended);
 }
 
-/// Stage a new index from the Properties form.
-pub async fn stage_new_index(
+/// Stage what the form in Properties makes. With `replace`, it takes the
+/// place of that staged change.
+pub fn stage(
     mut state: Signal<DesignerState>,
     backend: Rc<dyn Backend>,
-    index: crate::models::designer::DesignIndex,
+    replace: Option<String>,
+    kind: ChangeKind,
 ) {
-    let name = index.name.clone();
-    let staged = backend
-        .stage_change(None, ChangeKind::CreateIndex(index))
-        .await;
-    state.write().staging = false;
-    match staged {
-        Ok(_) => {
-            let mut s = state.write();
-            s.select(Target::Index(name));
-            s.bump();
-        }
-        Err(e) => state.write().form_error = Some(e.to_string()),
-    }
-}
-
-/// Replace a staged index with the edited form.
-pub async fn restage_index(
-    mut state: Signal<DesignerState>,
-    backend: Rc<dyn Backend>,
-    form: IndexForm,
-    index: crate::models::designer::DesignIndex,
-) {
-    let name = index.name.clone();
-    let staged = backend
-        .stage_change(form.replace.as_deref(), ChangeKind::CreateIndex(index))
-        .await;
-    state.write().staging = false;
-    match staged {
-        Ok(_) => {
-            let mut s = state.write();
-            s.select(Target::Index(name));
-            s.bump();
-        }
-        Err(e) => state.write().form_error = Some(e.to_string()),
-    }
-}
-
-/// Stage a logical reference from the Properties form.
-pub async fn stage_reference(
-    mut state: Signal<DesignerState>,
-    backend: Rc<dyn Backend>,
-    reference: crate::models::designer::LogicalReference,
-) {
-    let staged = backend
-        .stage_change(None, ChangeKind::AddReference(reference))
-        .await;
-    state.write().staging = false;
-    match staged {
-        Ok(change) => {
-            let mut s = state.write();
-            s.select(Target::Reference(change.id));
-            s.bump();
-        }
-        Err(e) => state.write().form_error = Some(e.to_string()),
-    }
+    state.write().staging = true;
+    let form = state.peek().shown();
+    spawn_forever(async move {
+        let staged = backend.stage_change(replace.as_deref(), kind).await;
+        let ended = staged.map(|c| Target::of(&c)).map_err(|e| e.to_string());
+        state.write().staged(&form, ended);
+    });
 }
 
 /// Remove a staged change.
 pub async fn discard(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>, id: String) {
+    let shown = state.peek().shown();
     let out = backend.discard_change(&id).await;
     let mut s = state.write();
     match out {
         Ok(()) => {
-            s.selected = None;
-            s.inspector = Inspector::Selection;
+            // What the user opened meanwhile stays.
+            if s.shown() == shown {
+                s.selected = None;
+                s.inspector = Inspector::Selection;
+            }
             s.notice = None;
         }
         Err(e) => s.notice = Some(e.to_string()),

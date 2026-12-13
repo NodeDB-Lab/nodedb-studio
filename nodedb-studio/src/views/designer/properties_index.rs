@@ -6,7 +6,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
-use crate::models::designer::change::PendingChange;
+use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::ddl;
 use crate::models::designer::form::{IndexForm, ReferenceForm};
 use crate::models::designer::{DesignSchema, IndexChoice, VectorMetric};
@@ -173,9 +173,8 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
     let stage = {
         let (form, schema) = (form.clone(), schema.clone());
         move |_| {
-            let (backend, index) = (backend.clone(), form.to_index(&schema));
-            state.write().staging = true;
-            spawn_forever(async move { tasks::stage_new_index(state, backend, index).await });
+            let kind = ChangeKind::CreateIndex(form.to_index(&schema));
+            tasks::stage(state, backend.clone(), None, kind);
         }
     };
     rsx! {
@@ -258,9 +257,8 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
     let stage = {
         let form = form.clone();
         move |_| {
-            let (backend, reference) = (backend.clone(), form.to_reference());
-            state.write().staging = true;
-            spawn_forever(async move { tasks::stage_reference(state, backend, reference).await });
+            let kind = ChangeKind::AddReference(form.to_reference());
+            tasks::stage(state, backend.clone(), None, kind);
         }
     };
     rsx! {
@@ -358,7 +356,7 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
 #[component]
 pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingChange>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let mut state = use_context::<Signal<DesignerState>>();
+    let state = use_context::<Signal<DesignerState>>();
     let Some(index) = schema.index(&name).cloned() else {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
@@ -382,16 +380,12 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
     let restage = {
         let (backend, schema) = (backend.clone(), schema.clone());
         move |next: IndexForm| {
-            let (backend, index) = (backend.clone(), next.to_index(&schema));
-            let next_form = next.clone();
-            state.write().staging = true;
-            spawn_forever(
-                async move { tasks::restage_index(state, backend, next_form, index).await },
-            );
+            let kind = ChangeKind::CreateIndex(next.to_index(&schema));
+            tasks::stage(state, backend.clone(), next.replace, kind);
         }
     };
     let rename = {
-        let (mut restage, form) = (restage.clone(), form.clone());
+        let (restage, form) = (restage.clone(), form.clone());
         move |name: String| {
             let mut next = form.clone();
             next.name = name;
