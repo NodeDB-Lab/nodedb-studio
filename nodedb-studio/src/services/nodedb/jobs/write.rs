@@ -13,6 +13,7 @@ use crate::models::cron::normalized;
 use crate::models::jobs::{JobForm, OverlapPolicy, ScheduledJob};
 use crate::services::error::StudioError;
 use crate::services::nodedb::sql::{ident, literal};
+use crate::services::nodedb::workbench::sql::{comment_len, statements};
 use crate::state::caps::jobs::JobsCaps;
 
 /// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.7.0's rules
@@ -45,7 +46,28 @@ pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
         literal(&cron),
         form.sql.as_deref().unwrap_or_default().trim()
     );
+    // The server splits a request at `;`, past the body's END, and runs
+    // every piece: what follows the job would run now, outside it.
+    if statements(&sql).iter().skip(1).any(|s| !only_comments(s)) {
+        return Err(StudioError::Refused {
+            reason: "The SQL holds a statement after the job's BEGIN ... END block, or a `;` outside one. NodeDB would run that statement at once, outside the job. Keep the whole SQL in one BEGIN ... END block: only comments may follow its END.".to_string(),
+        });
+    }
     Ok((sql, cron))
+}
+
+/// Whether `sql` holds nothing but whitespace and comments.
+fn only_comments(sql: &str) -> bool {
+    let b = sql.as_bytes();
+    let mut at = 0;
+    while at < b.len() {
+        at += match (b[at].is_ascii_whitespace(), comment_len(&b[at..])) {
+            (true, _) => 1,
+            (false, 0) => return false,
+            (false, n) => n,
+        };
+    }
+    true
 }
 
 /// `ALTER SCHEDULE ... SET CRON` with the cron as sent.
@@ -209,6 +231,34 @@ mod tests {
         let mut f = form();
         f.overlap = OverlapPolicy::Queue;
         assert!(matches!(create(&f), Err(StudioError::Unsupported { .. })));
+    }
+
+    /// The server splits a request at `;` and runs each piece. Text after
+    /// the body's END, or after a `;` in a body with no block, would run at
+    /// once and outside the job. A trailing comment runs nothing.
+    #[test]
+    fn create_refuses_sql_that_would_run_outside_the_job() {
+        for body in [
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; DELETE FROM orders WHERE id = 'x'",
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- note\nDELETE FROM orders",
+            "UPSERT INTO t (id) VALUES ('a'); DELETE FROM orders",
+        ] {
+            let mut f = form();
+            f.sql = Some(body.into());
+            assert!(
+                matches!(&create(&f), Err(StudioError::Refused { reason }) if reason.contains("outside the job")),
+                "{body}"
+            );
+        }
+        for body in [
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- nightly",
+            "BEGIN UPSERT INTO t (id) VALUES ('a;b'); END; /* c */",
+            "BEGIN IF 1 = 1 THEN UPSERT INTO t (id) VALUES ('a'); END IF; END",
+        ] {
+            let mut f = form();
+            f.sql = Some(body.into());
+            assert!(create(&f).is_ok(), "{body}");
+        }
     }
 
     #[test]

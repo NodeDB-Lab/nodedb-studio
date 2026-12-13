@@ -335,7 +335,7 @@ fn literal_len(rest: &[u8], escape: bool) -> usize {
 
 /// The byte length of the comment that opens `rest`, `0` for none. Block
 /// comments nest, as in `comment`. An unclosed one runs to the end.
-pub(super) fn comment_len(rest: &[u8]) -> usize {
+pub(in crate::services::nodedb) fn comment_len(rest: &[u8]) -> usize {
     if rest.starts_with(b"--") {
         return rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
     }

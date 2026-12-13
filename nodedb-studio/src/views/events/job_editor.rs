@@ -448,7 +448,7 @@ pub fn JobDetails(
                     if let Some(m) = sql_error.clone() {
                         div { class: "error", role: "alert", "{m}" }
                     } else if caps.block_body {
-                        div { class: "hint", "One BEGIN … END block. The server checks it when the job is created." }
+                        div { class: "hint", "One BEGIN … END block, with only comments after its END. NodeDB runs a statement after the END at once, outside the job, so Studio refuses one. The server checks the block when the job is created." }
                     }
                 } else {
                     div { class: "sql-box muted", "aria-labelledby": "jd-sql-label", "{SQL_NOT_REPORTED}" }
