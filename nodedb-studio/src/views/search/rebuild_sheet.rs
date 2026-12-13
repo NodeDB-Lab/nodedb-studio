@@ -71,6 +71,7 @@ pub fn RebuildSheet(index: String, error: Option<String>) -> Element {
                     hint: Some("Nothing is created until you confirm.".to_string()),
                     button {
                         class: "btn",
+                        disabled: busy,
                         onclick: move |_| edit(i, |s| { s.plan = None; s.plan_error = None; }),
                         "Cancel"
                     }
