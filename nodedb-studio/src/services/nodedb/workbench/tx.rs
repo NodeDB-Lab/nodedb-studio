@@ -1163,6 +1163,33 @@ mod tests {
             assert_eq!(outside(&svc, t).await, ["a", "b"]);
         }
 
+        /// A save that starts while BEGIN waits on the server refuses the
+        /// BEGIN when its answer comes: the save would not be part of it.
+        #[tokio::test]
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_a_save_that_starts_during_begin_refuses_the_begin() {
+            use std::future::Future;
+            use std::task::Poll;
+            let svc = live().await;
+            {
+                let mut begin = std::pin::pin!(svc.begin_transaction(TxAccess::ReadWrite));
+                let first = std::future::poll_fn(|cx| Poll::Ready(begin.as_mut().poll(cx))).await;
+                assert!(first.is_pending(), "BEGIN waits on the server");
+                let write = svc.outside_tx().expect("no transaction is recorded yet");
+                let refused = begin.await;
+                assert!(
+                    matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("save is still running")),
+                    "{refused:?}"
+                );
+                drop(write);
+            }
+            assert!(!svc.tx_open());
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins once the save ends");
+            svc.rollback_transaction().await.expect("rolls back");
+        }
+
         #[tokio::test]
         #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
         async fn live_tx_a_lost_connection_ends_the_transaction() {
