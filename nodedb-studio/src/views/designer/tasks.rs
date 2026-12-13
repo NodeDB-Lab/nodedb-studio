@@ -80,6 +80,9 @@ pub async fn discard(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>,
             }
             s.notice = None;
         }
+        // A second click while the first one ran, or an apply took it. Each
+        // reports its own end.
+        Err(StudioError::UnknownChange(_)) => {}
         Err(e) => s.notice = Some(e.to_string()),
     }
     s.bump();
@@ -155,4 +158,31 @@ pub async fn export_ddl(mut state: Signal<DesignerState>, backend: Rc<dyn Backen
         Err(e) => e.to_string(),
     };
     state.write().notice = Some(notice);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount, settle};
+
+    /// A second click on "Discard draft" while the first still reads the
+    /// catalog finds no change. The first click worked, so nothing is said,
+    /// and a notice another task wrote meanwhile stays.
+    #[tokio::test]
+    async fn a_second_discard_says_nothing() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let backend: Rc<dyn Backend> = at_app(&dom);
+        let staged = backend.pending_changes().await.expect("reads");
+        let id = staged.first().expect("the mock stages one").id.clone();
+        let mut state: Signal<DesignerState> = in_studio(&dom).expect("a studio");
+        for notice in [None, Some("Applied 1 change.".to_string())] {
+            dom.in_runtime(|| state.write().notice = notice.clone());
+            let _ = backend.discard_change(&id).await;
+            let second = discard(state, backend.clone(), id.clone());
+            dom.in_scope(ScopeId::APP, || spawn_forever(second));
+            settle(&mut dom).await;
+            assert_eq!(state.peek().notice, notice);
+        }
+    }
 }

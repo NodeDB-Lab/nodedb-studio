@@ -105,13 +105,11 @@ pub fn PropertiesPanel(schema: DesignSchema, pending: Vec<PendingChange>) -> Ele
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use std::time::Duration;
 
-    use dioxus::dioxus_core::NoOpMutations;
     use dioxus::prelude::*;
     use dioxus::router::RouterContext;
 
-    use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount};
+    use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount, settle};
     use crate::models::designer::change::ChangeKind;
     use crate::models::designer::new::NewCollection;
     use crate::models::designer::{LogicalReference, ObjectState};
@@ -119,17 +117,6 @@ mod tests {
     use crate::routes::Route;
     use crate::services::backend::Backend;
     use crate::state::designer::{DesignerState, Target};
-
-    /// Draw until nothing is left to do.
-    async fn settle(dom: &mut VirtualDom) {
-        dom.render_immediate(&mut NoOpMutations);
-        while tokio::time::timeout(Duration::from_millis(20), dom.wait_for_work())
-            .await
-            .is_ok()
-        {
-            dom.render_immediate(&mut NoOpMutations);
-        }
-    }
 
     /// One component shows a staged object and one that exists, so both
     /// have to call the same hooks. A hook less for one of them unmounts the
