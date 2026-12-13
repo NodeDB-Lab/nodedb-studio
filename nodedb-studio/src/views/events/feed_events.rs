@@ -482,7 +482,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             Ico { icon: Icon::Info, size: 16 }
             span {
                 "Display pause does not stop delivery."
-                if tail.skipped > 0 {
+                if own_tail && tail.skipped > 0 {
                     " {tail.skipped} events were not held while the display was paused."
                 }
                 if own_tail && tail.dropped > 0 {
