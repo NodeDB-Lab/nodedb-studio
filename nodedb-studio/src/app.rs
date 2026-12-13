@@ -96,19 +96,43 @@ const NO_AUTOCORRECT: &str = r#"document.addEventListener('focusin', (e) => {
   }
 }, true);"#;
 
-/// Gives focus to a field marked `autofocus`, or to a sheet without one, when
-/// it appears. WebKit honors `autofocus` once per page load, and the app is
-/// one page. A sheet needs focus for Esc to close it.
-const FOCUS_NEW: &str = r#"new MutationObserver((changes) => {
+/// The one place that moves focus. WebKit leaves three gaps. It honors
+/// `autofocus` once per page load, and the app is one page. A clicked button
+/// takes no focus on macOS, so Esc misses the menu it opened. And when the
+/// focused element goes, focus drops to `<body>`, outside the root that
+/// handles the app's keys.
+///
+/// Esc closes the menu on top, before the sheet or dialog under it: it
+/// clicks the button beside the menu, the one that says `aria-haspopup` or
+/// `aria-expanded` and closes it on a second click.
+const FOCUS: &str = r#"document.addEventListener('click', (e) => {
+  const button = e.target.closest && e.target.closest('button');
+  if (button) button.focus({ preventScroll: true });
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const menu = [...document.querySelectorAll('.popover')].pop();
+  const opener = menu && menu.parentElement.querySelector(
+    ':scope > button[aria-haspopup], :scope > button[aria-expanded]');
+  if (!opener) return;
+  e.preventDefault();
+  e.stopPropagation();
+  opener.click();
+}, true);
+new MutationObserver((changes) => {
   for (const change of changes) {
     for (const n of change.addedNodes) {
       if (!n.querySelector) continue;
       const find = (q) => (n.matches(q) ? n : n.querySelector(q));
       const sheet = find('.sheet');
       if (sheet) sheet.tabIndex = -1;
-      const t = find('[autofocus]') || sheet;
-      if (t) t.focus();
+      const target = find('[autofocus]') || sheet;
+      if (target) target.focus();
     }
+  }
+  if (document.activeElement === document.body) {
+    const root = document.querySelector('.studio-root');
+    if (root) root.focus();
   }
 }).observe(document.documentElement, { childList: true, subtree: true });"#;
 
@@ -298,34 +322,12 @@ pub fn App() -> Element {
             _ => {}
         }
     };
-    // Unmounting the focused element drops focus to `<body>`, outside this
-    // root, and keys go dead until the next click. Two things unmount it:
-    // closing the modal or palette (Esc from one of their inputs), and
-    // disconnecting (the studio goes). After either, focus moves back here.
-    let mut root = use_signal(|| None::<Rc<MountedData>>);
-    let focus_root = move || {
-        if let Some(el) = root.peek().clone() {
-            spawn(async move {
-                // Focus is best-effort: if it fails, a click anywhere in the
-                // window focuses this root again.
-                let _ = el.set_focus(true).await;
-            });
-        }
-    };
-    // Also runs once `root` mounts, which gives the app its first focus.
-    use_effect(move || {
-        let _mounted = root.read().is_some();
-        if modal.read().is_none() && !palette() {
-            focus_root();
-        }
-    });
     use_effect(move || {
         if conn_name.read().is_none() {
             // A reconnect must not reopen these.
             palette.set(false);
             popover.set(None);
             manager.set(ManagerOpen::default());
-            focus_root();
         }
     });
     // Rendered through the same component every failed read uses, so the markup
@@ -378,7 +380,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: SYNC }
         document::Stylesheet { href: ADMIN }
         document::Script { {NO_AUTOCORRECT} }
-        document::Script { {FOCUS_NEW} }
+        document::Script { {FOCUS} }
         {scene_driver}
         div {
             class: "studio-root",
@@ -389,7 +391,6 @@ pub fn App() -> Element {
             "data-motion": attrs.motion,
             tabindex: "-1",
             onkeydown: on_key,
-            onmounted: move |e| root.set(Some(e.data())),
         if let Some(msg) = connect_error_msg {
             div { class: "connect-error-bar",
                 AsyncView { loading: false, empty: false, error: Some(msg) }

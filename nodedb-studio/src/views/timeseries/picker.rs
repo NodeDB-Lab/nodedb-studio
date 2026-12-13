@@ -72,12 +72,6 @@ pub fn CollectionPicker(
                     class: "popover align-left ts-picker-pop",
                     role: "listbox",
                     "aria-label": "Collections",
-                    onkeydown: move |e| {
-                        if e.key() == Key::Escape {
-                            e.stop_propagation();
-                            on_toggle.call(false);
-                        }
-                    },
                     onclick: move |e| e.stop_propagation(),
                     div { class: "search-field",
                         Ico { icon: Icon::Search, size: 16 }

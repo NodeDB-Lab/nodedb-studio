@@ -50,10 +50,11 @@ pub fn TabStrip() -> Element {
                             button {
                                 class: "icon-btn sm query-tab-close",
                                 "aria-label": "Close {label}",
+                                "aria-expanded": "{closing() == Some(id)}",
                                 onclick: move |e| {
                                     e.stop_propagation();
                                     if dirty {
-                                        closing.set(Some(id));
+                                        closing.set((closing() != Some(id)).then_some(id));
                                     } else {
                                         ws.write().close(id);
                                     }
@@ -66,7 +67,6 @@ pub fn TabStrip() -> Element {
                                     role: "alertdialog",
                                     "aria-label": "Discard changes",
                                     onclick: move |e| e.stop_propagation(),
-                                    onkeydown: move |e| { if e.key() == Key::Escape { closing.set(None); } },
                                     p { "Discard the unsaved changes to " strong { "{label}" } "?" }
                                     div { class: "popover-actions",
                                         button { class: "btn sm", onclick: move |_| closing.set(None), "Keep editing" }

@@ -480,7 +480,7 @@ impl AdminData for NodeDbConnectionService {
             }
             Ok(OpResult {
                 operation: format!("op_{}", next_id()),
-                summary: format!("{} statement(s) applied", statements.len()),
+                summary: format!("{} statement(s) applied.", statements.len()),
             })
         })
         .await

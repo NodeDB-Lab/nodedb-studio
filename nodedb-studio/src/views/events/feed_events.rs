@@ -365,7 +365,6 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                         class: "popover align-right",
                         role: "menu",
                         onclick: move |e| e.stop_propagation(),
-                        onkeydown: move |e| { if e.key() == Key::Escape { export_open.set(false); } },
                         button {
                             class: "menu-item",
                             role: "menuitem",

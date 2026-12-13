@@ -117,12 +117,6 @@ fn OpenQuery(on_done: EventHandler<()>) -> Element {
             role: "dialog",
             "aria-label": "Open query",
             onclick: move |e| e.stop_propagation(),
-            onkeydown: move |e| {
-                if e.key() == Key::Escape {
-                    e.stop_propagation();
-                    on_done.call(());
-                }
-            },
             div { class: "menu-title", "Saved queries in {database}" }
             div { class: "search-field",
                 Ico { icon: Icon::Search, size: 16 }
@@ -206,12 +200,6 @@ fn SaveQuery(on_done: EventHandler<()>) -> Element {
             role: "dialog",
             "aria-label": "Save query",
             onclick: move |e| e.stop_propagation(),
-            onkeydown: move |e| {
-                if e.key() == Key::Escape {
-                    e.stop_propagation();
-                    on_done.call(());
-                }
-            },
             div { class: "menu-title", "Save query" }
             div { class: "field",
                 label { r#for: "ts-save-name", "Name" }
@@ -264,12 +252,6 @@ fn AddToDashboard(on_done: EventHandler<()>) -> Element {
             role: "dialog",
             "aria-label": "Add to dashboard",
             onclick: move |e| e.stop_propagation(),
-            onkeydown: move |e| {
-                if e.key() == Key::Escape {
-                    e.stop_propagation();
-                    on_done.call(());
-                }
-            },
             div { class: "menu-title", "Add to dashboard" }
             AsyncView {
                 loading: state.is_loading(),

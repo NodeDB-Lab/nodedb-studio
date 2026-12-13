@@ -244,7 +244,6 @@ pub fn Toolbar(
                         role: "dialog",
                         "aria-label": "Save as",
                         onclick: move |e| e.stop_propagation(),
-                        onkeydown: move |e| { if e.key() == Key::Escape { save_as.set(None); } },
                         div { class: "field",
                             label { r#for: "save-as-name", "Name" }
                             input {

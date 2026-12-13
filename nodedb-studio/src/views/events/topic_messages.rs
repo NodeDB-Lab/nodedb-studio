@@ -187,7 +187,6 @@ pub fn MessagesPanel(topic: Topic) -> Element {
                         class: "popover align-right",
                         role: "menu",
                         onclick: move |e| e.stop_propagation(),
-                        onkeydown: move |e| { if e.key() == Key::Escape { ui.write().export_open = false; } },
                         button {
                             class: "menu-item",
                             role: "menuitem",

@@ -186,6 +186,13 @@ scripts/            screenshot capture + PR diff report (CI: .github/workflows/s
 - **Lists need stable keys** (`key: "{item.id}"`) — never the array index.
 - Use inline format strings in attributes/text (`"{value}"`); avoid redundant
   closures over existing handlers.
+- **Focus and Esc live in one script** (`FOCUS` in `app.rs`), because WebKit
+  leaves gaps. Mark the first field of a dialog `autofocus`. Put a menu
+  (`.popover`) beside its button in one `anchor`, with `aria-haspopup` or
+  `aria-expanded` on the button, and let a second click close it. Esc then
+  works with no handler of its own.
+- **Scope a screen's styles under its own class** (`.designer-page .inspector`):
+  every sheet loads on every screen.
 - **Forms submit by default in 0.7** — call `e.prevent_default()` in `onsubmit`.
 - **Never block the main thread.** CPU work → `std::thread::spawn`; async IO →
   `use_resource`; event-handler tasks → `spawn_forever` (never scope-bound
