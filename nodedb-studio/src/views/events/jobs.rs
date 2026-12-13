@@ -94,22 +94,12 @@ pub fn JobsTab() -> Element {
     let clock = ListClock::of(jobs.read().as_ref(), *read_at.read());
 
     let selected_id = use_memo(move || {
-        let (chosen, drafting) = {
-            let u = ui.read();
-            (
-                u.selected.clone(),
-                matches!(u.editor.as_ref().map(|e| &e.target), Some(Editing::New)),
-            )
-        };
-        if drafting {
-            return None;
-        }
         let read = jobs.read();
         let list = read.as_ref().and_then(|r| r.as_ref().ok())?;
-        chosen
-            .filter(|id| list.jobs.iter().any(|j| &j.id == id))
-            .or_else(|| list.jobs.first().map(|j| j.id.clone()))
+        ui.read().shown(&list.jobs)
     });
+    // The job an open edit is on, once a read list no longer has it.
+    let gone = list.as_ref().and_then(|l| ui.read().gone(&l.jobs));
     let selected: Option<ScheduledJob> = selected_id
         .read()
         .as_ref()
@@ -235,6 +225,17 @@ pub fn JobsTab() -> Element {
                                 switch_to,
                                 jobs: all.clone(),
                             }
+                        } else if let Some(name) = gone.clone() {
+                            div { class: "callout warn", role: "alert",
+                                Ico { icon: Icon::TriangleAlert, size: 16 }
+                                div { class: "stack",
+                                    strong { "{name} is no longer listed." }
+                                    span { "Another session can have dropped it. Its actions are off, and your edits cannot be saved." }
+                                    div { class: "row",
+                                        button { class: "btn sm", onclick: move |_| ui.write().editor = None, "Discard edits" }
+                                    }
+                                }
+                            }
                         } else {
                             div { class: "async-empty", "Select a job to see its schedule." }
                         }
@@ -275,7 +276,7 @@ pub fn JobsTab() -> Element {
                         }
                     }
                 }
-                if let Some(r) = review {
+                if let Some(r) = review.filter(|_| gone.is_none()) {
                     ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), clock }
                 }
                 if log_open && caps.run_control {

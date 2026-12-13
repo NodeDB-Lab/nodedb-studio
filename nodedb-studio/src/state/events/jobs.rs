@@ -96,6 +96,34 @@ impl JobsUi {
         self.epoch += 1;
     }
 
+    /// The job the details show, from the `listed` jobs: the selected one,
+    /// else the first. None while drafting, and none while an edit's job is
+    /// not listed: an action must not land on another job.
+    pub fn shown(&self, listed: &[ScheduledJob]) -> Option<String> {
+        let is_listed = |id: &String| listed.iter().any(|j| &j.id == id);
+        match self.editor.as_ref().map(|e| &e.target) {
+            Some(Editing::New) => None,
+            Some(Editing::Job { id, .. }) => Some(id.clone()).filter(is_listed),
+            None => self
+                .selected
+                .clone()
+                .filter(is_listed)
+                .or_else(|| listed.first().map(|j| j.id.clone())),
+        }
+    }
+
+    /// The name of the job an open edit is on, when `listed` no longer has
+    /// it.
+    pub fn gone(&self, listed: &[ScheduledJob]) -> Option<String> {
+        let e = self.editor.as_ref()?;
+        match &e.target {
+            Editing::Job { id, .. } if !listed.iter().any(|j| &j.id == id) => {
+                Some(e.form.name.trim().to_string())
+            }
+            Editing::Job { .. } | Editing::New => None,
+        }
+    }
+
     /// Whether the editor holds edits `stored` does not: a new job, or a form
     /// that differs from the job it edits.
     pub fn dirty(&self, stored: Option<&crate::models::jobs::ScheduledJob>) -> bool {
@@ -206,5 +234,23 @@ mod tests {
             .map(|n| n.text.clone())
             .unwrap_or_default();
         assert!(text.contains("It runs on its schedule again"), "{text}");
+    }
+
+    /// An edit whose job is no longer listed keeps no fallback: an action
+    /// must not land on the next job in the list.
+    #[test]
+    fn an_edit_of_a_job_that_is_gone_shows_no_other_job() {
+        let mut others = crate::data::mock::seeded_jobs().jobs;
+        let edited = others.remove(0);
+        let ui = editing(JobForm::of(&edited));
+        assert_eq!(ui.shown(&others), None);
+        assert_eq!(ui.gone(&others), Some(edited.name.clone()));
+        let listed = [edited.clone()];
+        assert_eq!(ui.shown(&listed), Some(edited.id.clone()));
+        assert_eq!(ui.gone(&listed), None);
+        // With no edit open the first listed job shows.
+        let idle = JobsUi::default();
+        assert_eq!(idle.shown(&others), others.first().map(|j| j.id.clone()));
+        assert_eq!(idle.gone(&others), None);
     }
 }
