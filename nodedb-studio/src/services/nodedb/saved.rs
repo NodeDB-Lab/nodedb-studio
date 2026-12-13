@@ -178,10 +178,9 @@ struct File {
 /// What the user knows `connections.json` as.
 const CONNECTIONS_FILE: &str = "saved connections";
 
-/// Studio cannot read the file of its `what`, so it will not write it either.
-pub(super) fn unreadable(what: &str, e: PersistError) -> StudioError {
-    let file = what;
-    let what = match e {
+/// Studio cannot read `file`, so it will not write it either.
+pub(super) fn unreadable(file: &str, e: PersistError) -> StudioError {
+    let why = match e {
         PersistError::NoConfigDir => {
             "Studio finds no per-user config folder, so it saves nothing. Set HOME (or APPDATA \
              on Windows) and restart Studio."
@@ -190,8 +189,13 @@ pub(super) fn unreadable(what: &str, e: PersistError) -> StudioError {
         PersistError::Parse { path, source } => format!(
             "{} cannot be read by this version of Studio, or is damaged ({source}). Studio \
              saves nothing, so the file stays as it is. Restore it or move it away, then \
-             restart Studio.",
-            path.display()
+             restart Studio.{}",
+            path.display(),
+            if file == CONNECTIONS_FILE {
+                " A connection made again does not find its old saved queries and dashboards."
+            } else {
+                ""
+            }
         ),
         other => format!(
             "{other}. Studio saves nothing until the file can be read. Restart Studio once it \
@@ -199,7 +203,7 @@ pub(super) fn unreadable(what: &str, e: PersistError) -> StudioError {
         ),
     };
     StudioError::Refused {
-        reason: format!("Studio cannot use its {file}: {what}"),
+        reason: format!("Studio cannot use its {file}: {why}"),
     }
 }
 
@@ -268,7 +272,15 @@ fn read_list(dir: &Path) -> Result<Vec<SavedConnection>, StudioError> {
     let file: Option<File> = CONNECTIONS
         .read_in(dir)
         .map_err(|e| unreadable(CONNECTIONS_FILE, e))?;
-    let list = file.map(|f| f.connections).unwrap_or_default();
+    let mut list = file.map(|f| f.connections).unwrap_or_default();
+    // An older Studio could make two in one second. Saved queries are filed
+    // by this, so no two entries share it.
+    let mut made = HashSet::new();
+    for c in &mut list {
+        while !made.insert(c.created) {
+            c.created += 1;
+        }
+    }
     let mut names = HashSet::new();
     if let Some(twice) = list.iter().find(|c| !names.insert(c.name.as_str())) {
         return Err(StudioError::Refused {
@@ -310,10 +322,8 @@ struct Written {
 }
 
 /// Store the new secret, write the file, then release the old secret. Runs
-/// off the UI thread. The file is the truth: it is read again for the
-/// write, so what another Studio window added meanwhile stays.
-// ponytail: a window that writes between this read and this write still
-// loses. A lock file lifts that.
+/// off the UI thread. The file is the truth: it is locked and read again for
+/// the write, so what another Studio window added meanwhile stays.
 fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError> {
     let Save {
         draft,
@@ -346,6 +356,7 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
     let not_saved = |e: &dyn std::fmt::Display| StudioError::Refused {
         reason: format!("The connection was not saved: {e}.{held}"),
     };
+    let _lock = CONNECTIONS.lock_in(dir).map_err(|e| not_saved(&e))?;
     let mut list = read_list(dir).map_err(|e| not_saved(&e))?;
     let entry = apply(&mut list, draft, replacing, *now).map_err(|e| not_saved(&e))?;
     let list = write_list(dir, list).map_err(|e| not_saved(&e))?;
@@ -371,12 +382,14 @@ fn commit_seen(
     name: &str,
     seen: (i64, Option<Observation>),
 ) -> Result<Vec<SavedConnection>, StudioError> {
+    let refused = |e: PersistError| StudioError::Refused {
+        reason: e.to_string(),
+    };
+    let _lock = CONNECTIONS.lock_in(dir).map_err(refused)?;
     let mut list = read_list(dir)?;
     if let Some(entry) = list.iter_mut().find(|c| c.name == name) {
         (entry.last_used, entry.observation) = seen;
-        return write_list(dir, list).map_err(|e| StudioError::Refused {
-            reason: e.to_string(),
-        });
+        return write_list(dir, list).map_err(refused);
     }
     Ok(list)
 }
@@ -404,7 +417,7 @@ fn apply(
             Ok(entry.clone())
         }
         None => {
-            // Saved queries are filed by this, so no two entries share it.
+            // Unique, as in `read_list`.
             let newest = list.iter().map(|c| c.created).max();
             let created = newest.map_or(now, |at| now.max(at + 1));
             let entry = SavedConnection {
@@ -1306,6 +1319,24 @@ mod tests {
                 .expect_err("refused");
         }
         assert!(!dir.join("connections.json").exists());
+    }
+
+    #[tokio::test]
+    async fn two_connections_of_one_second_are_told_apart() {
+        let (svc, _fake, dir) = service("twins");
+        let none = Credentials::default;
+        for name in ["a", "b"] {
+            svc.save(draft(name, "h", "u", false), none(), None)
+                .await
+                .expect("saves");
+        }
+        let mut list = read_list(&dir).expect("reads");
+        assert_ne!(list[0].created, list[1].created);
+        // As an older Studio wrote them.
+        list[1].created = list[0].created;
+        write_list(&dir, list).expect("writes");
+        let list = read_list(&dir).expect("reads");
+        assert_eq!(list[1].created, list[0].created + 1);
     }
 
     #[tokio::test]

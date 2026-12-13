@@ -112,6 +112,7 @@ pub fn DashboardsTab() -> Element {
                     Err(e) => {
                         let mut w = dash.write();
                         w.open_id = None;
+                        w.library_epoch += 1;
                         w.notice = Some(crate::state::timeseries::Notice::err(e.to_string()));
                     }
                 }

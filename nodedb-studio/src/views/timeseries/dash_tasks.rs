@@ -12,9 +12,14 @@ use crate::services::error::StudioError;
 use crate::state::timeseries::{After, DashDialog, DashUi, Notice, SaveState};
 use crate::views::timeseries::dash_ops::proceed;
 
-/// Take in what a save of `sent` stored. An edit made while it ran stays on
-/// screen, unsaved.
-fn adopt_saved(ui: &mut DashUi, sent: &Dashboard, saved: Dashboard) {
+/// Take in what a save of `sent` stored, if `sent` is still the open
+/// document, and say whether it is: the user can open another one while the
+/// save runs. An edit made meanwhile stays on screen, unsaved.
+fn adopt_saved(ui: &mut DashUi, sent: &Dashboard, saved: Dashboard) -> bool {
+    if ui.open_id != sent.id {
+        return false;
+    }
+    ui.open_id.clone_from(&saved.id);
     ui.baseline = Some(saved.clone());
     ui.open = Some(match ui.open.take() {
         Some(edited) if edited != *sent => Dashboard {
@@ -26,6 +31,7 @@ fn adopt_saved(ui: &mut DashUi, sent: &Dashboard, saved: Dashboard) {
         },
         _ => saved,
     });
+    true
 }
 
 /// Store the open document over itself. A document with no identity asks
@@ -57,32 +63,37 @@ pub async fn save(
     ui.write().save = SaveState::Saving;
     let result = backend.save_dashboard(&doc).await;
     let mut w = ui.write();
+    w.save = SaveState::Idle;
+    // The library as it is now, also after an error.
+    w.library_epoch += 1;
     match result {
         Ok(saved) => {
             w.notice = Some(Notice::ok(format!(
                 "Saved {} as revision {}.",
                 saved.name, saved.revision
             )));
-            // The user can have opened another one meanwhile.
-            if w.open_id == doc.id {
-                adopt_saved(&mut w, &doc, saved);
-            }
-            w.save = SaveState::Idle;
-            w.dialog = None;
-            w.library_epoch += 1;
-            if let Some(after) = then {
-                proceed(&mut w, &after, range);
+            if adopt_saved(&mut w, &doc, saved) {
+                w.dialog = None;
+                go_on(&mut w, then, range);
             }
         }
-        Err(e @ StudioError::StaleRevision { .. }) => {
-            // Another session saved first. Nothing was overwritten.
-            w.save = SaveState::Failed(e.to_string());
-            w.dialog = Some(DashDialog::Conflict);
-        }
+        Err(e) if w.open_id != doc.id => w.notice = Some(Notice::err(e.to_string())),
         Err(e) => {
+            // Another session saved first. Nothing was overwritten.
+            if matches!(e, StudioError::StaleRevision { .. }) {
+                w.dialog = Some(DashDialog::Conflict);
+            }
             // The draft stays: Retry or Save as are both still open.
             w.save = SaveState::Failed(e.to_string());
         }
+    }
+}
+
+/// What the user asked for after the save. An edit made during the save
+/// keeps the document open instead.
+fn go_on(ui: &mut DashUi, then: Option<After>, range: TimeSpan) {
+    if let Some(after) = then.filter(|_| !ui.modified()) {
+        proceed(ui, &after, range);
     }
 }
 
@@ -103,24 +114,23 @@ pub async fn save_as(
     ui.write().save = SaveState::Saving;
     let result = backend.save_dashboard_as(&name, &doc).await;
     let mut w = ui.write();
+    w.save = SaveState::Idle;
     match result {
         Ok(saved) => {
+            w.library_epoch += 1;
             w.notice = Some(Notice::ok(format!(
                 "Saved {} as a new dashboard.",
                 saved.name
             )));
-            w.open_id.clone_from(&saved.id);
-            w.selected.clone_from(&saved.id);
-            adopt_saved(&mut w, &doc, saved);
-            w.save = SaveState::Idle;
-            w.dialog = None;
-            w.library_epoch += 1;
-            if let Some(after) = then {
-                proceed(&mut w, &after, range);
+            let id = saved.id.clone();
+            if adopt_saved(&mut w, &doc, saved) {
+                w.selected = id;
+                w.dialog = None;
+                go_on(&mut w, then, range);
             }
         }
+        Err(e) if w.open_id != doc.id => w.notice = Some(Notice::err(e.to_string())),
         Err(e) => {
-            w.save = SaveState::Idle;
             w.dialog = Some(DashDialog::SaveAs {
                 name,
                 error: Some(e.to_string()),
@@ -227,6 +237,7 @@ pub async fn reload(mut ui: Signal<DashUi>, backend: Rc<dyn Backend>, id: String
 }
 
 fn adopt_reloaded(ui: &mut DashUi, doc: Dashboard) {
+    ui.library_epoch += 1;
     ui.baseline = Some(doc.clone());
     ui.open = Some(doc);
     ui.dialog = None;
@@ -243,28 +254,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_edit_made_during_a_save_stays_unsaved() {
+    fn a_save_that_lands_late_keeps_what_is_on_screen() {
         let sent = Dashboard::untitled(TimeSpan::new(0, 60));
         let saved = Dashboard {
             id: Some("dash-1".into()),
             revision: 1,
             ..sent.clone()
         };
-        let mut ui = DashUi {
-            open: Some(sent.clone()),
+        let on_screen = |open: &Dashboard| DashUi {
+            open_id: open.id.clone(),
+            open: Some(open.clone()),
             ..DashUi::default()
         };
-        adopt_saved(&mut ui, &sent, saved.clone());
-        assert_eq!(ui.open, Some(saved.clone()));
+        let mut ui = on_screen(&sent);
+        assert!(adopt_saved(&mut ui, &sent, saved.clone()));
+        assert!(!ui.modified());
 
+        // Edited while the save ran.
         let edited = Dashboard {
             range: TimeSpan::new(0, 120),
             ..sent.clone()
         };
-        ui.open = Some(edited.clone());
-        adopt_saved(&mut ui, &sent, saved.clone());
+        let mut ui = on_screen(&edited);
+        assert!(adopt_saved(&mut ui, &sent, saved.clone()));
+        assert!(ui.modified());
         let open = ui.open.expect("still open");
-        assert_eq!((open.range, open.revision), (edited.range, 1));
-        assert_eq!(ui.baseline, Some(saved));
+        assert_eq!((open.range, open.id), (edited.range, saved.id.clone()));
+
+        // Another one opened while the save ran.
+        let other = Dashboard {
+            id: Some("dash-2".into()),
+            ..sent.clone()
+        };
+        let mut ui = on_screen(&other);
+        assert!(!adopt_saved(&mut ui, &sent, saved));
+        assert_eq!(ui, on_screen(&other));
     }
 }
