@@ -7,6 +7,7 @@
 //!   `DIM` differs from its column's.
 //! - A collection name an array already has.
 //! - A bare name with a character outside `sql::ident`: `a-b` creates `a`.
+//! - A columnar collection whose first field is named like an option.
 //! - Text after the parenthesis that closes a CHECK: the server drops it.
 //!   It counts that parenthesis without reading quotes, so `s <> ')'`
 //!   stores half a check.
@@ -18,12 +19,28 @@ use crate::models::collection::Profile;
 use crate::models::designer::change::ChangeKind;
 use crate::models::designer::ddl::{self, Makes};
 use crate::models::designer::new::{Constraint, NewCollection};
-use crate::models::designer::{DesignCollection, DesignIndex, DesignSchema, IndexChoice};
+use crate::models::designer::{DesignIndex, DesignSchema, IndexChoice};
 use crate::models::schema::IndexKind;
 use crate::services::error::StudioError;
 use crate::services::nodedb::designer::apply::request;
 use crate::services::nodedb::sql::ident;
 use crate::state::staged_changes;
+
+/// First words that make NodeDB read a column list as a list of options
+/// (`OPTION_KEYS` in `nodedb-sql/src/ddl_ast/parse/collection/column_list.rs`).
+const OPTION_KEYS: [&str; 11] = [
+    "engine",
+    "profile",
+    "vector_field",
+    "partition_by",
+    "dim",
+    "metric",
+    "payload_indexes",
+    "append_only",
+    "hash_chain",
+    "bitemporal",
+    "signed_deltas",
+];
 
 fn refused(reason: impl Into<String>) -> StudioError {
     StudioError::Refused {
@@ -44,12 +61,7 @@ pub(super) fn check(schema: &DesignSchema, kind: ChangeKind) -> Result<ChangeKin
     })?;
     match &kind {
         ChangeKind::CreateCollection(new) => collection(schema, new)?,
-        ChangeKind::CreateIndex(i) => {
-            let owner = schema
-                .collection(&i.collection)
-                .ok_or_else(|| refused(format!("`{}` is not a collection.", i.collection)))?;
-            index(owner, i)?;
-        }
+        ChangeKind::CreateIndex(i) => index(schema, i)?,
         ChangeKind::AddReference(_) => return Err(no_references()),
     }
     // The last word is on the text itself: it reads as Studio's statements.
@@ -113,15 +125,25 @@ fn collection(schema: &DesignSchema, new: &NewCollection) -> Result<(), StudioEr
             Constraint::Check { expression, .. } => check_expression(expression)?,
         }
     }
-    let design = new.to_design();
-    for (k, i) in design.indexes.iter().enumerate() {
-        if schema.index(&i.name).is_some() || design.indexes[..k].iter().any(|o| o.name == i.name) {
-            return Err(refused(format!(
-                "This collection needs an index named `{}`, and that name is taken. Index names are unique in {}.",
-                i.name, schema.database
-            )));
+    if new.profile() != Profile::Document
+        && let Some(f) = new.fields.first()
+        && OPTION_KEYS.contains(&f.name.as_str())
+    {
+        return Err(refused(format!(
+            "NodeDB reads a first field named `{}` as an option, and creates the collection without its fields. Put another field first, or rename this one.",
+            f.name
+        )));
+    }
+    // Each index it brings passes the checks of a staged one.
+    let mut design = new.to_design();
+    let indexes = std::mem::take(&mut design.indexes);
+    let mut with = schema.clone();
+    with.collections.push(design);
+    for i in indexes {
+        check(&with, ChangeKind::CreateIndex(i.clone()))?;
+        if let Some(owner) = with.collections.last_mut() {
+            owner.indexes.push(i);
         }
-        index(&design, i)?;
     }
     Ok(())
 }
@@ -152,36 +174,28 @@ fn engine_refusal(choice: IndexChoice, profile: Profile) -> Option<String> {
     })
 }
 
-fn index(owner: &DesignCollection, i: &DesignIndex) -> Result<(), StudioError> {
-    ident(&i.name, "index")?;
-    ident(owner.name(), "collection")?;
-    let [field] = i.fields.as_slice() else {
+/// What an index must pass beside `staged_changes::check`.
+fn index(schema: &DesignSchema, i: &DesignIndex) -> Result<(), StudioError> {
+    ident(&i.collection, "collection")?;
+    for field in &i.fields {
+        ident(field, "field")?;
+    }
+    if i.fields.len() != 1 {
         return Err(refused(format!(
             "An index covers one field. `{}` names {}.",
             i.name,
             i.fields.len()
         )));
-    };
-    ident(field, "field")?;
-    let choice = i
-        .choice()
-        .ok_or_else(|| refused("The Designer cannot create this kind of index."))?;
-    if let Some(why) = engine_refusal(choice, owner.profile()) {
-        return Err(refused(why));
     }
-    let declared = owner
-        .field(field)
-        .ok_or_else(|| refused(format!("{} declares no field `{field}`.", owner.name())))?;
-    if !choice.accepts(declared.ty()) {
-        return Err(refused(format!(
-            "A {} index cannot sit on `{field}` ({}).",
-            choice.label().to_lowercase(),
-            declared.ty().keyword()
-        )));
+    if let (Some(owner), Some(choice)) = (schema.collection(&i.collection), i.choice())
+        && let Some(why) = engine_refusal(choice, owner.profile())
+    {
+        return Err(refused(why));
     }
     if i.kind == IndexKind::Vector && i.vector.is_none_or(|v| v.dimensions == 0) {
         return Err(refused(format!(
-            "`{field}` declares no vector dimension, and a vector index needs one."
+            "`{}` declares no vector dimension, and a vector index needs one.",
+            i.fields.join(", ")
         )));
     }
     Ok(())
@@ -315,6 +329,27 @@ mod tests {
                 check(&schema, ChangeKind::CreateCollection(f)).is_err(),
                 "{name}"
             );
+        }
+    }
+
+    /// The server reads a list that starts with one of these as options.
+    #[test]
+    fn a_first_field_is_not_named_like_an_option() {
+        for (profile, taken) in [
+            (Profile::Columnar, false),
+            (Profile::DocumentStrict, false),
+            // No column list goes out for this one.
+            (Profile::Document, true),
+        ] {
+            let mut f = form("a", profile);
+            f.fields[1].name = "metric".into();
+            let first = |f: &NewCollection| {
+                let mut f = f.clone();
+                f.fields.swap(0, 1);
+                check(&DesignSchema::default(), ChangeKind::CreateCollection(f))
+            };
+            assert_eq!(first(&f).is_ok(), taken, "{profile:?}");
+            assert!(check(&DesignSchema::default(), ChangeKind::CreateCollection(f)).is_ok());
         }
     }
 
