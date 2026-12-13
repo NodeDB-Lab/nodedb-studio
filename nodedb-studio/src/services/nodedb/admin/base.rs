@@ -290,6 +290,8 @@ impl AdminData for NodeDbConnectionService {
             roles: dir.roles.into_iter().map(|r| r.name).collect(),
             // The server cannot run a filter as another user, so it offers none.
             test_users: vec![],
+            // `policy::refusals` refuses every change.
+            writable: false,
             policies,
             observed_at: now(),
         })

@@ -98,6 +98,7 @@ pub fn PoliciesTab() -> Element {
     let state = resource_state(&policies);
     let set = state.loaded().cloned();
     let u = ui.read().clone();
+    let no_policy = set.as_ref().is_some_and(|s| s.policies.is_empty());
     let needle = u.filter.trim().to_lowercase();
     let current = set.as_ref().and_then(|s| editing(s, &u));
     let selected_id = current.as_ref().map(|e| match &e.stored {
@@ -145,7 +146,7 @@ pub fn PoliciesTab() -> Element {
                                 oninput: move |e| ui.write().filter = e.value(),
                             }
                         }
-                        button {
+                        if set.as_ref().is_none_or(|s| s.writable) { button {
                             class: "btn primary",
                             disabled: set.is_none(),
                             title: "Create a row policy on a collection",
@@ -165,17 +166,17 @@ pub fn PoliciesTab() -> Element {
                             },
                             Ico { icon: Icon::Plus, size: 16 }
                             "Policy"
-                        }
+                        } }
                     }
                     AsyncView {
                         loading: state.is_loading(),
-                        empty: state.is_empty() && u.creating.is_none(),
+                        empty: no_policy && u.creating.is_none(),
                         error: state.error_message(),
                         retriable: state.is_retriable(),
                         on_retry: move |_| policies.restart(),
                         empty_message: "This database has no row policy. Every role sees the rows its privileges allow.",
                     }
-                    if set.is_some() || u.creating.is_some() {
+                    if (set.is_some() && !no_policy) || u.creating.is_some() {
                         div { class: "dt-wrap",
                             table { class: "dt cl-table ad-table ad-policies",
                                 thead {

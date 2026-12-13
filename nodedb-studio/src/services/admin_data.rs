@@ -131,7 +131,10 @@ mod tests {
     async fn every_list_is_empty_when_the_backend_is() {
         let svc = MockConnectionService::empty();
         assert!(AsyncState::from_value(Some(svc.access_directory().await)).is_empty());
-        assert!(AsyncState::from_value(Some(svc.policy_set("analytics").await)).is_empty());
+        // A set with no policy still holds what the first one needs.
+        let set = svc.policy_set("analytics").await.expect("reads");
+        assert!(set.policies.is_empty() && !set.databases.is_empty());
+        assert!(AsyncState::from_value(Some(Ok(set))).loaded().is_some());
         assert!(AsyncState::from_value(Some(svc.audit_events(&week()).await)).is_empty());
         assert!(AsyncState::from_value(Some(svc.backup_overview().await)).is_empty());
         assert!(AsyncState::from_value(Some(svc.config_view(&node2()).await)).is_empty());

@@ -95,6 +95,7 @@ impl AdminStore {
                 .filter(|p| p.database == database)
                 .cloned()
                 .collect(),
+            writable: true,
             observed_at: self.clock,
         })
     }

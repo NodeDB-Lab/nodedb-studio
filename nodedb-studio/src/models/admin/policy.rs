@@ -117,6 +117,8 @@ pub struct PolicySet {
     pub roles: Vec<String>,
     pub test_users: Vec<TestUser>,
     pub policies: Vec<Policy>,
+    /// The server can store a policy the editor makes.
+    pub writable: bool,
     pub observed_at: i64,
 }
 

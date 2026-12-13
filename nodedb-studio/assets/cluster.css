@@ -21,6 +21,7 @@
   min-width: 0;
   width: auto;
   height: var(--control-h);
+  max-width: 200px;
   padding-right: 30px;
   font-size: var(--fs-md);
 }
