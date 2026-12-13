@@ -16,14 +16,15 @@
 //! - A UNIQUE index whose build finds a duplicate leaves its name taken,
 //!   although no statement lists or drops it.
 //!
-//! Every request runs on one connection of its own, never a pooled one: the
-//! pool sends a statement again when its answer is lost. The connection
-//! closes on every path, and the server rolls back what it left open.
+//! Every request goes out once, on one connection of the apply's own. It
+//! closes on every path, and the server rolls back what it left open. A
+//! pooled one carries the open transaction of a refused create to the next
+//! caller.
 
 use std::cell::RefCell;
 
+use nodedb_client::NodeDbError;
 use nodedb_client::native::connection::NativeConnection;
-use nodedb_client::{NativeClient, NodeDbError};
 use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
@@ -33,6 +34,7 @@ use crate::models::designer::{DesignSchema, FieldsHeading};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::designer::base::Scope;
 use crate::services::nodedb::designer::catalog::read_one;
 use crate::services::nodedb::explorer::decode_indexes;

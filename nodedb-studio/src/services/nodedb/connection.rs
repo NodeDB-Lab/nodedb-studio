@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use nodedb_client::native::pool::PoolConfig;
-use nodedb_client::{NativeClient, NodeDb};
 
 use crate::models::connections::{
     ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTest, Observation, TlsStatus,
@@ -16,6 +15,7 @@ use crate::services::connection_service::ConnectionService;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection};

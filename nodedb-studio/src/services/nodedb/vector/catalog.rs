@@ -19,8 +19,6 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use nodedb_client::NativeClient;
-
 use crate::models::schema::{CollectionSchema, FieldType};
 use crate::models::vector::index::{
     BuildCounters, BuildState, HnswParams, IndexDefinition, IndexKind, IndexStatus, IvfState,
@@ -29,6 +27,7 @@ use crate::models::vector::index::{
 use crate::models::vector::{Metric, VectorSetup, VectorTarget};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::explorer::{IndexRow, decode_indexes, profile_of_describe, schema_of};
 use crate::services::nodedb::sql::quoted;

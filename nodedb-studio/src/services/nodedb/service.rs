@@ -11,13 +11,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nodedb_client::QueryResult;
 use nodedb_client::native::pool::PoolConfig;
-use nodedb_client::{NativeClient, QueryResult};
 use nodedb_types::protocol::AuthMethod as WireAuth;
 
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::designer::DesignKey;
 use crate::services::nodedb::feeds::tail::Tail;
 use crate::services::nodedb::workbench::conn::StmtConn;

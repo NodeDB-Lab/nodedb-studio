@@ -19,7 +19,7 @@
 use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nodedb_client::{NativeClient, NodeDb, NodeDbError, QueryResult};
+use nodedb_client::{NodeDbError, QueryResult};
 use nodedb_types::Value;
 use nodedb_types::error::ErrorDetails;
 
@@ -28,6 +28,7 @@ use crate::models::records::{Record, RecordPage, RecordQuery};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::{NativeClient, answer_lost};
 use crate::services::nodedb::explorer::sql::{
     Meta, Statement, count_of, page_statements, records_of, select_one,
 };
@@ -269,6 +270,11 @@ impl NodeDbConnectionService {
     ) -> Result<T, StudioError> {
         let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
         let answer = tokio::time::timeout(limit, write).await;
+        if let Ok(Err(StudioError::Connection(e))) = &answer
+            && answer_lost(e)
+        {
+            return Err(no_answer(e.message()));
+        }
         answer.unwrap_or_else(|_| {
             if let Some(session) = self.session.borrow_mut().as_mut() {
                 let database = session.database.clone();

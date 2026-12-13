@@ -8,7 +8,6 @@
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use nodedb_client::NativeClient;
 use nodedb_client::native::pool::PoolConfig;
 
 use crate::models::designer::DesignSchema;
@@ -19,6 +18,7 @@ use crate::models::designer::ddl;
 use crate::services::designer_data::DesignerData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::connection::identity_of;
 use crate::services::nodedb::designer::apply::{held, wraps};
 use crate::services::nodedb::designer::catalog::{read, revision};

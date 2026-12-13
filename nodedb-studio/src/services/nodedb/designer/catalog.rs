@@ -13,8 +13,6 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use nodedb_client::NativeClient;
-
 use crate::models::collection::{Collection, Profile};
 use crate::models::designer::change::PendingChange;
 use crate::models::designer::{
@@ -23,6 +21,7 @@ use crate::models::designer::{
 use crate::models::schema::FieldType;
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::designer::base::DesignKey;
 use crate::services::nodedb::explorer::records::{table, view_names};
 use crate::services::nodedb::explorer::{

@@ -14,7 +14,7 @@
 //!   `UndefinedColumn` and names `CREATE SEARCH INDEX`. While the index
 //!   builds it answers `55000`. Both reach the screen in its words.
 
-use nodedb_client::{NativeClient, NodeDb, QueryResult};
+use nodedb_client::QueryResult;
 use nodedb_types::Value;
 
 use crate::models::schema::FieldType;
@@ -22,6 +22,7 @@ use crate::models::search::{
     Excerpt, Hit, Leg, Score, SearchMode, SearchRequest, SearchResult, SearchSql,
 };
 use crate::services::error::StudioError;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::meta;
 use crate::services::nodedb::explorer::sql::{Meta, id_text, refused};
 use crate::services::nodedb::search::catalog::now;
