@@ -202,7 +202,8 @@ impl ConnectionService for NodeDbConnectionService {
             ..
         } = seen.who;
         let database = database_name(&entry.database);
-        // Multi-node only: a single-node server refuses `SHOW CLUSTER`.
+        // Every 0.7.0 node answers `SHOW CLUSTER`, a lone node as a one-node
+        // cluster. Only a superuser may read it: other logins see no Cluster page.
         let cluster = seen.client.query("SHOW CLUSTER").await.is_ok();
 
         let now = now_epoch();
@@ -273,6 +274,7 @@ impl ConnectionService for NodeDbConnectionService {
                 // Schedules and materialized views as 0.7.0 serves them.
                 jobs: crate::state::caps::jobs::JobsCaps::nodedb_0_7(),
                 streams: crate::state::caps::streams::StreamsCaps::nodedb_0_7(),
+                cluster_caps: crate::state::caps::cluster::ClusterCaps::nodedb_0_7(),
             },
             current_database: database,
         })

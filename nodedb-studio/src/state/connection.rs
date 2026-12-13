@@ -39,7 +39,7 @@ pub struct Capabilities {
     pub search: bool,
     /// Lite devices synchronize with this Origin.
     pub sync: bool,
-    /// Multi-node deployment.
+    /// The Cluster page: the login can read the cluster views.
     pub cluster: bool,
     /// Current credentials cannot write.
     pub readonly: bool,
@@ -76,6 +76,9 @@ pub struct Capabilities {
     /// server can serve.
     #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
     pub streams: crate::state::caps::streams::StreamsCaps,
+    /// The parts of the Cluster page the server can serve.
+    #[serde(default = "crate::state::caps::cluster::ClusterCaps::all")]
+    pub cluster_caps: crate::state::caps::cluster::ClusterCaps,
 }
 
 fn yes() -> bool {
@@ -294,6 +297,7 @@ mod tests {
             timeseries_caps: TimeseriesCaps::all(),
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
+            cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
         }
     }
 

@@ -31,6 +31,7 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::all(),
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
+        cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
     }
 }
 
