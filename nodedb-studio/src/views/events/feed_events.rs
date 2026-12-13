@@ -265,6 +265,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             spawn_forever(async move { feed_tasks::select(ui, backend, id).await });
                         }
                     },
+                    if feeds.is_empty() {
+                        option { "No feed" }
+                    }
                     for f in feeds.iter() {
                         option {
                             key: "{f.id}",

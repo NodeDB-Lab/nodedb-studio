@@ -66,7 +66,10 @@ impl SavedConnection {
     /// what the last check saw, or the product alone before a check.
     pub fn summary(&self) -> String {
         match (&self.observation, self.read_only()) {
-            (Some(o), _) => format!("nodedb · {}ms · {} dbs", o.ping_ms, o.db_count),
+            (Some(o), _) => {
+                let s = if o.db_count == 1 { "" } else { "s" };
+                format!("nodedb · {}ms · {} db{s}", o.ping_ms, o.db_count)
+            }
             (None, true) => "nodedb · read-only".to_string(),
             (None, false) => "nodedb".to_string(),
         }
