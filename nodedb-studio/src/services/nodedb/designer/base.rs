@@ -20,7 +20,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::connection::identity_of;
-use crate::services::nodedb::designer::apply::{held, wraps};
+use crate::services::nodedb::designer::apply::{held, refused, wraps};
 use crate::services::nodedb::designer::catalog::{read, revision};
 use crate::services::nodedb::designer::check::{check, warnings};
 use crate::services::nodedb::service::LibraryKey;
@@ -158,7 +158,13 @@ impl DesignerData for NodeDbConnectionService {
         // What is staged on a collection the catalog holds stays.
         let exists = match self.staged(&s.key, |p| p.carries(id)) {
             Some(name) => {
-                let schema = read(&s.client, s.database()).await?;
+                // The outer error is the time limit.
+                let schema = self
+                    .limited(async { Ok(read(&s.client, s.database()).await) })
+                    .await
+                    .map_err(|_| {
+                        refused("The server did not answer in time. Nothing was discarded.")
+                    })??;
                 schema.collection(&name).is_some()
             }
             None => false,
@@ -183,8 +189,12 @@ impl DesignerData for NodeDbConnectionService {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::models::designer::new::NewCollection;
+    use crate::models::designer::{DesignIndex, ObjectState};
+    use crate::models::schema::IndexKind;
     use crate::services::nodedb::service::silent;
 
     fn change(name: &str) -> ChangeKind {
@@ -239,6 +249,34 @@ mod tests {
             assert_eq!(svc.design_scope().expect("a session").key, home);
             assert_eq!(listed().await, 1);
         }
+    }
+
+    /// A discard that reads the catalog ends at the limit and keeps all.
+    #[tokio::test]
+    async fn a_discard_does_not_wait_for_a_silent_server() {
+        let (_server, svc) = silent();
+        let key = svc.design_scope().expect("a session").key;
+        let add = |kind| svc.staged(&key, |p| p.stage(None, kind, |_, k| Ok(k)));
+        let create = add(change("a")).expect("staged");
+        add(ChangeKind::CreateIndex(DesignIndex {
+            name: "ix_a".into(),
+            collection: "a".into(),
+            kind: IndexKind::Secondary,
+            unique: Some(false),
+            fields: vec!["body".into()],
+            vector: None,
+            declared: None,
+            state: ObjectState::Draft,
+        }))
+        .expect("staged");
+        let limit = Duration::from_secs(5);
+        let end = tokio::time::timeout(limit, svc.discard_change(&create.id)).await;
+        let end = end.expect("ends at its limit");
+        assert!(
+            matches!(&end, Err(e) if e.to_string().contains("Nothing was discarded")),
+            "{end:?}"
+        );
+        assert_eq!(svc.pending_changes().await.expect("pending").len(), 2);
     }
 
     #[test]

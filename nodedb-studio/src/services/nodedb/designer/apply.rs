@@ -44,7 +44,7 @@ use crate::services::nodedb::sql::ident;
 use crate::services::nodedb::workbench::conn::open;
 use crate::services::nodedb::workbench::sql;
 
-fn refused(reason: impl Into<String>) -> StudioError {
+pub(super) fn refused(reason: impl Into<String>) -> StudioError {
     StudioError::Refused {
         reason: reason.into(),
     }
