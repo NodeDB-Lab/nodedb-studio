@@ -72,7 +72,7 @@
 .note-footer { color: var(--text-secondary); font-size: var(--fs-sm); gap: 8px; }
 .note-footer .ico { color: var(--text-tertiary); }
 
-.inspector.feed-details, .inspector.topic-details, .inspector.mv-definition { padding: 0 0 16px; }
+.inspector.feed-details, .inspector.topic-details, .inspector.mv-definition { padding: 0 0 16px; gap: 0; }
 .feed-details > .insp-head { padding-bottom: 0; }
 .feed-details .insp-title h3 { font-family: var(--font-sans); }
 .insp-title { justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
@@ -152,7 +152,7 @@
 .definition-sql { margin: 12px 16px 0; max-height: 220px; }
 .dep-list { display: inline-flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .kv-row.stacked-value { align-items: flex-start; padding: 6px 0; }
-.block { display: block; }
+span.block { display: block; }
 .error-row td { white-space: normal; max-width: none; height: auto; padding: 8px 12px; }
 .error-row .callout { margin: 0; }
 
@@ -214,6 +214,7 @@
 .events-sheet .start-option .offset-input { width: 84px; }
 .start-label { white-space: nowrap; }
 .summary-bar { flex-wrap: wrap; }
+.summary-text.whole { white-space: normal; flex: 1 1 60%; }
 .messages-table th:nth-child(1) { width: 56px; }
 .messages-table th:nth-child(2) { width: 196px; }
 .messages-table th:nth-child(3) { width: 64px; }
