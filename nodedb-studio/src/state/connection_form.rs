@@ -7,7 +7,7 @@
 
 use crate::models::connections::{
     AuthMethod, ConnectionDraft, ConnectionKind, ConnectionTarget, ConnectionTest,
-    DEFAULT_ORIGIN_PORT, TlsConfig,
+    DEFAULT_ORIGIN_PORT, TlsConfig, host_leak, pem_leak, url_leak,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
@@ -30,6 +30,8 @@ pub enum Field {
     LitePath,
     Username,
     Secret,
+    Database,
+    ServerName,
 }
 
 /// One check that failed, with the line shown under the field.
@@ -48,6 +50,9 @@ pub enum Purpose {
 
 #[derive(Clone, PartialEq)]
 pub struct ConnectionForm {
+    /// Tells this form from the next one opened. A save that outlives its
+    /// dialog compares it before it writes the form or closes a modal.
+    pub id: u64,
     /// The saved name an edit overwrites. `None` for a new connection.
     pub editing: Option<String>,
     pub name: String,
@@ -92,7 +97,9 @@ impl std::fmt::Debug for ConnectionForm {
 impl ConnectionForm {
     /// An empty New connection form.
     pub fn blank() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             editing: None,
             name: String::new(),
             kind: ConnectionKind::Origin,
@@ -168,6 +175,8 @@ impl ConnectionForm {
         if purpose == Purpose::Save {
             if name.is_empty() {
                 fail(Field::Name, "Enter a name.");
+            } else if let Some(m) = url_leak(name) {
+                fail(Field::Name, m);
             } else if taken.iter().any(|t| t.trim() == name) {
                 fail(Field::Name, "A connection with this name exists.");
             }
@@ -176,6 +185,8 @@ impl ConnectionForm {
             ConnectionKind::Lite => {
                 if self.lite_path.trim().is_empty() {
                     fail(Field::LitePath, "Enter the path of the Lite file.");
+                } else if let Some(m) = pem_leak(&self.lite_path) {
+                    fail(Field::LitePath, m);
                 }
             }
             ConnectionKind::Origin => {
@@ -184,14 +195,26 @@ impl ConnectionForm {
                     fail(Field::Host, "Enter a host.");
                 } else if host.contains(char::is_whitespace) {
                     fail(Field::Host, "A host has no spaces.");
+                } else if let Some(m) = host_leak(host) {
+                    fail(Field::Host, m);
                 }
                 if self.parsed_port().is_none() {
                     fail(Field::Port, "Enter a port from 1 to 65535.");
+                }
+                if let Some(m) = url_leak(&self.database) {
+                    fail(Field::Database, m);
+                }
+                if self.tls_required
+                    && let Some(m) = host_leak(&self.server_name)
+                {
+                    fail(Field::ServerName, m);
                 }
                 match self.auth {
                     AuthMethod::UserPassword => {
                         if self.username.trim().is_empty() {
                             fail(Field::Username, "Enter a user name.");
+                        } else if let Some(m) = url_leak(&self.username) {
+                            fail(Field::Username, m);
                         }
                     }
                     AuthMethod::Token => {
@@ -426,6 +449,56 @@ mod tests {
         assert_eq!(d.target.summary(), "db.staging.example:7432");
         let printed = format!("{d:?} {f:?}");
         assert!(!printed.contains("pw"), "secret leaked: {printed}");
+    }
+
+    /// A save that outlives its dialog compares this id with the open form's.
+    #[test]
+    fn each_form_has_its_own_id_and_an_edit_keeps_it() {
+        let a = ConnectionForm::blank();
+        assert_ne!(a.id, ConnectionForm::blank().id);
+        let typed = ConnectionForm {
+            name: "x".into(),
+            ..a.clone()
+        };
+        assert_eq!(typed.id, a.id);
+    }
+
+    #[test]
+    fn a_host_that_carries_a_login_is_an_error() {
+        let f = ConnectionForm {
+            host: "alice:pw@db.example".into(),
+            ..filled()
+        };
+        let errors = f.errors(Purpose::Save, &[]);
+        assert!(errors.iter().any(|e| e.field == Field::Host));
+    }
+
+    #[test]
+    fn a_url_in_a_plain_field_is_an_error() {
+        let f = ConnectionForm {
+            name: "x".into(),
+            database: "pg://u:pw@h".into(),
+            tls_required: true,
+            server_name: "u:pw@h".into(),
+            ..filled()
+        };
+        let fields: Vec<_> = f
+            .errors(Purpose::Save, &[])
+            .iter()
+            .map(|e| e.field)
+            .collect();
+        assert!(fields.contains(&Field::Database) && fields.contains(&Field::ServerName));
+        let f = ConnectionForm {
+            name: "https://x".into(),
+            username: "a://b".into(),
+            ..filled()
+        };
+        let fields: Vec<_> = f
+            .errors(Purpose::Save, &[])
+            .iter()
+            .map(|e| e.field)
+            .collect();
+        assert!(fields.contains(&Field::Name) && fields.contains(&Field::Username));
     }
 
     #[test]

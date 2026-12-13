@@ -33,6 +33,11 @@ dioxus-ssr = "0.7"
 webkit2gtk = "2.0"
 cairo-rs = { version = "0.18", features = ["png"] }
 
+# OS keychain for saved connection secrets: macOS Keychain, Windows
+# Credential Manager, and the pure-Rust Secret Service client on Linux (no
+# libdbus).
+keyring = "4"
+
 # Serialization: derive on models and persisted workspace/preferences;
 # sonic-rs for runtime JSON.
 serde = { version = "1", features = ["derive"] }

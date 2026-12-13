@@ -140,7 +140,10 @@ pub fn App() -> Element {
         let value = std::env::var(BACKEND_ENV).ok();
         match backend_from(value.as_deref()) {
             BackendKind::Mock => Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>,
-            BackendKind::Native => Rc::new(NodeDbConnectionService::default()) as Rc<dyn Backend>,
+            BackendKind::Native => {
+                let mode = try_consume_context::<PersistMode>().unwrap_or(PersistMode::On);
+                Rc::new(NodeDbConnectionService::with_keychain(mode)) as Rc<dyn Backend>
+            }
         }
     });
     let active = use_context_provider(|| Signal::new(None::<ActiveConnection>));
