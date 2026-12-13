@@ -165,7 +165,7 @@ pub(super) async fn held(
     Ok(if !absent.is_empty() {
         " What exists is not what this change creates."
     } else if shown.iter().any(|m| matches!(m, Makes::Index(_))) {
-        " The catalog lists every part of this change. NodeDB does not list whether an index is unique, its WHERE or COLLATE, or a vector metric. Check it before you discard this."
+        " The catalog lists every part of this change. NodeDB does not list whether an index is unique, its WHERE or COLLATE, or the metric and dimension of a vector index. Check it before you discard this."
     } else {
         " The catalog lists every part of this change. Check it before you discard this."
     })
