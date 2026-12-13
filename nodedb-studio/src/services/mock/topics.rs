@@ -11,30 +11,13 @@ use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{apply, apply_one_result, apply_result, apply_write};
 use crate::services::topic_data::TopicData;
 
-impl MockConnectionService {
-    /// The mock's topics are in the session's current database.
-    fn topics_in_scope(&self) -> Result<(), StudioError> {
-        let database = self.topics.borrow().database();
-        self.in_scope(database)
-    }
-}
-
 #[async_trait(?Send)]
 impl TopicData for MockConnectionService {
     async fn topics(&self) -> Result<Vec<Topic>, StudioError> {
-        apply(self.behavior, || {
-            let store = self.topics.borrow();
-            if self.shows(store.database()) {
-                store.topics()
-            } else {
-                Vec::new()
-            }
-        })
-        .await
+        apply(self.behavior, || self.topics.borrow().topics()).await
     }
 
     async fn consumer_groups(&self, topic: &str) -> Result<Vec<ConsumerGroup>, StudioError> {
-        self.topics_in_scope()?;
         let read = self.topics.borrow().groups(topic);
         apply_result(self.behavior, read).await
     }
@@ -46,7 +29,6 @@ impl TopicData for MockConnectionService {
         from: u64,
         to: u64,
     ) -> Result<MessageRange, StudioError> {
-        self.topics_in_scope()?;
         let read = self.topics.borrow().read(topic, partition, from, to);
         // An empty server answers with an empty range, not an error.
         match (self.behavior, read) {
@@ -67,7 +49,6 @@ impl TopicData for MockConnectionService {
         topic: &str,
         draft: &PublishDraft,
     ) -> Result<TopicMessage, StudioError> {
-        self.topics_in_scope()?;
         apply_write(self.behavior, || {
             self.topics.borrow_mut().publish(topic, draft)
         })
@@ -80,7 +61,6 @@ impl TopicData for MockConnectionService {
         scope: ResetScope,
         target: ResetTarget,
     ) -> Result<ResetPreview, StudioError> {
-        self.topics_in_scope()?;
         let preview = self.topics.borrow().preview_reset(group, scope, target);
         apply_one_result(self.behavior, preview).await
     }
@@ -91,7 +71,6 @@ impl TopicData for MockConnectionService {
         scope: ResetScope,
         target: ResetTarget,
     ) -> Result<ConsumerGroup, StudioError> {
-        self.topics_in_scope()?;
         apply_write(self.behavior, || {
             self.topics.borrow_mut().apply_reset(group, scope, target)
         })

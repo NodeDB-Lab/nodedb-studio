@@ -13,7 +13,6 @@ use crate::models::format::thousands;
 use crate::models::topics::{ConsumerGroup, ResetEffect, ResetScope, ResetTarget, Topic};
 use crate::services::backend::Backend;
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::use_scope;
 use crate::state::events::topics::{PublishSheet, ResetForm, TopicSheet};
 use crate::views::events::common::FormField;
 use crate::views::events::topic_tasks;
@@ -209,7 +208,7 @@ pub fn PublishSheetView(
 #[component]
 pub fn ResetSheet(form: ResetForm, group: Option<ConsumerGroup>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let db_scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<EventsUi>().topics;
     let group = group.filter(|g| g.id == form.group);
     let name = group
@@ -237,7 +236,7 @@ pub fn ResetSheet(form: ResetForm, group: Option<ConsumerGroup>) -> Element {
         let key = (form.group.clone(), scope, target.clone().ok());
         use_resource(use_reactive!(|key| {
             let backend = backend.clone();
-            let _scope = db_scope();
+            let _conn = conn();
             async move {
                 let (group, scope, target) = key;
                 match target {

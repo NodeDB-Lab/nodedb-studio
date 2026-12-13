@@ -3,35 +3,8 @@
 //! The tail is a Studio observation session. Its controls change what this
 //! window shows and never what the server delivers.
 
-use dioxus::prelude::*;
-
 use crate::models::feeds::draft::FeedDraft;
 use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
-use crate::state::connection::ActiveConnection;
-
-/// The connection and database a list or a tail belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Scope {
-    pub connection: String,
-    pub database: String,
-}
-
-impl Scope {
-    pub fn of(active: Option<&ActiveConnection>) -> Option<Scope> {
-        active.map(|c| Scope {
-            connection: c.name.clone(),
-            database: c.current_database.clone(),
-        })
-    }
-}
-
-/// The active connection and database, read reactively. A read of a
-/// database's objects depends on this, not on the connection name alone:
-/// a database pick does not change the name.
-pub fn use_scope() -> Memo<Option<Scope>> {
-    let active = try_use_context::<Signal<Option<ActiveConnection>>>();
-    use_memo(move || active.and_then(|a| Scope::of(a.read().as_ref())))
-}
 
 /// The most events the tail holds on screen. The oldest drop first.
 pub const TAIL_LIMIT: usize = 200;

@@ -18,7 +18,6 @@ use crate::services::error::StudioError;
 use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::Notice;
-use crate::state::events::feeds::use_scope;
 use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::feed_tasks;
@@ -77,7 +76,7 @@ pub fn status_label(running: bool, stopped_with_events: bool, paused: bool, held
 #[component]
 pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<EventsUi>().feeds;
     let copier = use_copier();
     let mut export_open = use_signal(|| false);
@@ -94,7 +93,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         let id = selected_id.clone();
         use_resource(use_reactive!(|id| {
             let backend = backend.clone();
-            let (_scope, _epoch) = (scope(), epoch());
+            let (_conn, _epoch) = (conn(), epoch());
             async move {
                 match id {
                     Some(id) => backend.recent_events(&id).await,
@@ -111,8 +110,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            // A switch drops the loop: the session belongs to the old scope.
-            let (_scope, session) = (scope(), session());
+            let session = session();
             async move {
                 let Some(session) = session else { return };
                 loop {

@@ -39,27 +39,6 @@ pub(in crate::services::nodedb) struct Tail {
     pub cursor: Cursor,
 }
 
-/// A stream, topic or group name as it goes into a statement.
-///
-/// The server lowercases a bare name, so a name with an uppercase letter
-/// (created quoted) would reach another object. Studio refuses it.
-// ponytail: refuses quoted mixed-case names. Quote them when a server
-// statement is checked to take a quoted stream name everywhere.
-pub(in crate::services::nodedb) fn object<'a>(
-    name: &'a str,
-    what: &str,
-) -> Result<&'a str, StudioError> {
-    let name = ident(name, what)?;
-    if name.chars().any(|c| c.is_ascii_uppercase()) {
-        return Err(StudioError::Refused {
-            reason: format!(
-                "Studio cannot put the {what} name `{name}` in a statement: the server lowercases it and would reach another object. Studio writes only lowercase names."
-            ),
-        });
-    }
-    Ok(name)
-}
-
 /// The object name in `id`, an id a list of database `current` issued.
 ///
 /// A list id is `<database>.<name>`. A view can still hold a list read
@@ -83,7 +62,7 @@ pub(in crate::services::nodedb) fn scoped<'a>(
             ),
         });
     }
-    object(name, what)
+    ident(name, what)
 }
 
 /// How many groups of the same user's other Studio runs may sit on one
@@ -423,7 +402,7 @@ mod tests {
         // Any user name gives a bare lowercase identifier.
         for user in ["Alice", "a b", "a;b", "é", "a-b", "a_b"] {
             let g = group_name(user, run);
-            assert_eq!(object(&g, "group").ok(), Some(g.as_str()), "{user}");
+            assert_eq!(ident(&g, "group").ok(), Some(g.as_str()), "{user}");
         }
         assert_eq!(run_id().len(), 8);
         assert_eq!(run_id(), run_id());
@@ -459,17 +438,6 @@ mod tests {
         );
         for bad in ["orders", "prod.Orders", "prod.a-b", ".orders"] {
             assert!(scoped(bad, "prod", "feed").is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn an_object_name_is_a_lowercase_identifier() {
-        assert_eq!(object("orders_cdc", "feed").ok(), Some("orders_cdc"));
-        for bad in ["Orders", "a-b", "", "x;y"] {
-            assert!(
-                matches!(object(bad, "feed"), Err(StudioError::Refused { .. })),
-                "{bad}"
-            );
         }
     }
 

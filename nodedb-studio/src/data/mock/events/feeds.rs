@@ -163,11 +163,6 @@ impl FeedStore {
             })
     }
 
-    /// The database feed `id` lives in.
-    pub fn database_of(&self, id: &str) -> Result<String, StudioError> {
-        Ok(self.find(id)?.database.clone())
-    }
-
     pub fn consumers(&self, id: &str) -> Result<Vec<FeedConsumer>, StudioError> {
         let feed = self.find(id)?;
         Ok(self

@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use crate::data::mock;
 use crate::models::transfer::TransferJob;
-use crate::services::error::StudioError;
 use crate::services::mock_behavior::MockBehavior;
 use crate::state::connections_registry::SavedConnection;
 
@@ -29,9 +28,6 @@ pub struct MockConnectionService {
     /// The saved-connection name the last successful `connect` opened.
     /// Session-scoped reads (`databases`) answer for it, as a server does.
     pub(super) session: Rc<RefCell<Option<String>>>,
-    /// The database the session is on, as `connect` and `select_database`
-    /// set it. `None` before a connect: then no list is scoped.
-    pub(super) database: Rc<RefCell<Option<String>>>,
     /// Change feeds, with Studio's tail session cursors. Only a commit
     /// advances a cursor, mirroring the server: reads are idempotent.
     pub(super) feeds: Rc<RefCell<mock::FeedStore>>,
@@ -81,7 +77,6 @@ impl MockConnectionService {
             read: Rc::default(),
             saved: Rc::new(RefCell::new(mock::connections())),
             session: Rc::default(),
-            database: Rc::default(),
             feeds: Rc::new(RefCell::new(mock::FeedStore::seeded())),
             topics: Rc::new(RefCell::new(mock::TopicStore::seeded())),
             views: Rc::new(RefCell::new(mock::ViewStore::seeded())),
@@ -137,24 +132,6 @@ impl MockConnectionService {
             admin: Rc::new(RefCell::new(mock::AdminStore::without_permission())),
             ..self
         }
-    }
-
-    /// Whether an object listed in `database` is in the session's current
-    /// database. A list read before a switch must not act on the new one.
-    pub(super) fn in_scope(&self, database: &str) -> Result<(), StudioError> {
-        match self.database.borrow().as_deref() {
-            Some(current) if current != database => Err(StudioError::Refused {
-                reason: format!(
-                    "This list is from database `{database}`, and the connection is now on `{current}`. Refresh the list."
-                ),
-            }),
-            Some(_) | None => Ok(()),
-        }
-    }
-
-    /// Whether a list of `database` is the session's to show.
-    pub(super) fn shows(&self, database: &str) -> bool {
-        self.in_scope(database).is_ok()
     }
 
     /// Test-only: a clone that shares this instance's state cells but

@@ -12,39 +12,23 @@ use crate::services::feed_data::FeedData;
 use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{apply, apply_one, apply_result, apply_write};
 
-impl MockConnectionService {
-    /// Feed `id` is in the session's current database.
-    fn feed_in_scope(&self, id: &str) -> Result<(), StudioError> {
-        let database = self.feeds.borrow().database_of(id)?;
-        self.in_scope(&database)
-    }
-}
-
 #[async_trait(?Send)]
 impl FeedData for MockConnectionService {
     async fn change_feeds(&self) -> Result<Vec<ChangeFeed>, StudioError> {
-        apply(self.behavior, || {
-            let mut list = self.feeds.borrow().list();
-            list.retain(|f| self.shows(&f.database));
-            list
-        })
-        .await
+        apply(self.behavior, || self.feeds.borrow().list()).await
     }
 
     async fn feed_consumers(&self, feed: &str) -> Result<Vec<FeedConsumer>, StudioError> {
-        self.feed_in_scope(feed)?;
         let read = self.feeds.borrow().consumers(feed);
         apply_result(self.behavior, read).await
     }
 
     async fn recent_events(&self, feed: &str) -> Result<Vec<FeedEvent>, StudioError> {
-        self.feed_in_scope(feed)?;
         let read = self.feeds.borrow().recent(feed);
         apply_result(self.behavior, read).await
     }
 
     async fn delivery_attempts(&self, feed: &str) -> Result<Vec<DeliveryAttempt>, StudioError> {
-        self.feed_in_scope(feed)?;
         let read = self.feeds.borrow().attempts(feed);
         apply_result(self.behavior, read).await
     }
@@ -54,7 +38,6 @@ impl FeedData for MockConnectionService {
     }
 
     async fn create_feed(&self, draft: &FeedDraft) -> Result<ChangeFeed, StudioError> {
-        self.in_scope(draft.database())?;
         apply_write(self.behavior, || self.feeds.borrow_mut().create(draft)).await
     }
 
@@ -64,7 +47,6 @@ impl FeedData for MockConnectionService {
         revision: u64,
         draft: &FeedDraft,
     ) -> Result<ChangeFeed, StudioError> {
-        self.feed_in_scope(id)?;
         apply_write(self.behavior, || {
             self.feeds.borrow_mut().update(id, revision, draft)
         })
@@ -72,7 +54,6 @@ impl FeedData for MockConnectionService {
     }
 
     async fn set_feed_paused(&self, id: &str, paused: bool) -> Result<ChangeFeed, StudioError> {
-        self.feed_in_scope(id)?;
         apply_write(self.behavior, || {
             self.feeds.borrow_mut().set_paused(id, paused)
         })
@@ -80,7 +61,6 @@ impl FeedData for MockConnectionService {
     }
 
     async fn delete_feed(&self, id: &str) -> Result<(), StudioError> {
-        self.feed_in_scope(id)?;
         apply_write(self.behavior, || self.feeds.borrow_mut().delete(id)).await
     }
 
@@ -90,7 +70,6 @@ impl FeedData for MockConnectionService {
         start: TailStart,
     ) -> Result<FeedSession, StudioError> {
         // Opening a session is not a read: it works while reads fail.
-        self.feed_in_scope(feed)?;
         self.feeds.borrow_mut().open(feed, start)?;
         Ok(FeedSession {
             id: 0,

@@ -17,7 +17,6 @@ use crate::models::feeds::{
 };
 use crate::services::backend::Backend;
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::use_scope;
 use crate::state::events::feeds::{EditorMode, EditorStep, FeedEditor, FeedsUi};
 use crate::views::events::common::{FormField, InfoTip};
 use crate::views::events::feed_preview::{PreviewColumn, ReviewStep};
@@ -58,7 +57,7 @@ pub fn FeedSheet(
     database: String,
 ) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let scope = use_scope();
+    let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<EventsUi>().feeds;
     let draft = editor.draft.clone();
     let issues = draft.issues(&feeds, editor.editing());
@@ -72,7 +71,7 @@ pub fn FeedSheet(
         let draft = draft.clone();
         use_resource(use_reactive!(|draft| {
             let backend = backend.clone();
-            let _scope = scope();
+            let _conn = conn();
             async move { backend.preview_feed(&draft).await }
         }))
     };

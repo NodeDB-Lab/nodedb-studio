@@ -9,8 +9,8 @@ use crate::models::topics::{
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::feeds::tail::{not_applied, object};
-use crate::services::nodedb::sql::literal;
+use crate::services::nodedb::feeds::tail::not_applied;
+use crate::services::nodedb::sql::{ident, literal};
 use crate::services::nodedb::topics::decode;
 use crate::services::topic_data::TopicData;
 
@@ -32,7 +32,7 @@ fn refused(reason: &str) -> StudioError {
 /// and a whole number of days. The server reads `'7d'` as one hour, so
 /// Studio writes `'<n> days'`.
 fn create_statement(form: &NewTopic) -> Result<String, StudioError> {
-    let name = object(form.name.trim(), "topic")?;
+    let name = ident(form.name.trim(), "topic")?;
     if form.partitions_value() != Some(1) {
         return Err(refused(
             "A NodeDB 0.6.2 topic has exactly one partition. Set partitions to 1.",
@@ -51,7 +51,7 @@ fn create_statement(form: &NewTopic) -> Result<String, StudioError> {
 
 /// `PUBLISH` of a JSON value. The server takes no key and no partition.
 fn publish_statement(topic: &str, draft: &PublishDraft) -> Result<String, StudioError> {
-    let topic = object(topic, "topic")?;
+    let topic = ident(topic, "topic")?;
     if draft.partition.is_some() || !draft.key.trim().is_empty() {
         return Err(refused(
             "A NodeDB 0.6.2 topic has one partition and no message key. Clear the partition and the key.",

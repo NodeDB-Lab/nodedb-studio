@@ -110,31 +110,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_action_on_a_topic_of_another_database_is_refused() {
-        use crate::services::connection_service::ConnectionService;
-        use crate::state::connections_registry::Credentials;
-        let svc = MockConnectionService::ready();
-        let creds = Credentials {
-            username: "hana".into(),
-            password: None,
-        };
-        svc.connect("Local development", &creds)
-            .await
-            .expect("connects");
-        svc.select_database("events_log").await.expect("switches");
-        assert!(svc.topics().await.expect("topics").is_empty());
-        assert!(matches!(
-            svc.publish_message("topic_01", &PublishDraft::blank())
-                .await,
-            Err(StudioError::Refused { .. })
-        ));
-        assert!(matches!(
-            svc.consumer_groups("topic_01").await,
-            Err(StudioError::Refused { .. })
-        ));
-    }
-
-    #[tokio::test]
     async fn a_wide_range_is_rejected() {
         let svc = MockConnectionService::ready();
         assert!(matches!(

@@ -11,8 +11,8 @@ use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::feeds::decode;
-use crate::services::nodedb::feeds::tail::{not_applied, object};
-use crate::services::nodedb::sql::literal;
+use crate::services::nodedb::feeds::tail::not_applied;
+use crate::services::nodedb::sql::{ident, literal};
 
 fn check(label: &str, status: CheckStatus, detail: String) -> PreviewCheck {
     PreviewCheck {
@@ -45,8 +45,8 @@ pub(in crate::services::nodedb) fn create_statement(
             reason: "NodeDB 0.6.2 cannot set a feed's filter, projection, before image, start position, consumer alias, retries or retention. Studio creates the feed only with its name, source, operations and endpoint.".to_string(),
         });
     }
-    let name = object(draft.name.trim(), "change feed")?;
-    let collection = object(draft.collection(), "collection")?;
+    let name = ident(draft.name.trim(), "change feed")?;
+    let collection = ident(draft.collection(), "collection")?;
     let mut include = Vec::new();
     for op in &draft.operations {
         match op {
