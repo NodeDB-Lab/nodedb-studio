@@ -189,10 +189,14 @@ pub fn DetailsBody(
     let profile = shown.as_ref().map(|s| s.profile.clone());
     let analyzer = profile
         .as_ref()
-        .map_or(text.analyzer.clone(), |p| p.name.clone());
+        .map(|p| p.name.clone())
+        .or_else(|| text.analyzer.clone())
+        .unwrap_or_else(|| "Not reported".to_string());
     let revision = profile
         .as_ref()
-        .map_or(text.binding_revision, |p| p.binding_revision);
+        .map(|p| p.binding_revision)
+        .or(text.binding_revision)
+        .map_or_else(|| "Not reported".to_string(), |r| r.to_string());
     let stage = |v: Option<&Option<String>>| match v {
         Some(Some(s)) => s.clone(),
         Some(None) => "Not reported".to_string(),

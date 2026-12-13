@@ -10,7 +10,9 @@ use crate::components::icon::{Ico, Icon};
 use crate::models::search::form::{Issue, IssueField, SearchForm};
 use crate::models::search::{SearchCollection, SearchMode, SearchResult, SearchSetup};
 use crate::services::backend::Backend;
+use crate::state::caps::search::search_caps;
 use crate::state::connection::ActiveConnection;
+use crate::state::gates::use_caps;
 use crate::state::query::QueryWorkspace;
 use crate::state::search::{ResultsUi, SearchUi};
 use crate::views::search::query_strip::QueryStrip;
@@ -43,6 +45,7 @@ pub fn QueryBar(
     let has = |f: IssueField| tried && issues.iter().any(|i| i.field == f);
     let names: Vec<String> = setup.collections.iter().map(|c| c.name.clone()).collect();
     let semantic = form.mode == SearchMode::Semantic;
+    let modes = search_caps(use_caps().as_ref()).modes();
 
     let open_query = shown
         .as_ref()
@@ -75,16 +78,14 @@ pub fn QueryBar(
                 "aria-label": "Collection",
                 onchange: move |e| {
                     let name = e.value();
-                    edit(r, |s| {
-                        *s = ResultsUi { collection: Some(name), ..ResultsUi::default() };
-                    });
+                    edit(r, |s| s.switch_to(&name));
                 },
                 for c in names.iter() {
                     option { key: "{c}", value: "{c}", selected: *c == collection.name, "{c}" }
                 }
             }
             div { class: "seg accent", role: "radiogroup", "aria-label": "Retrieval mode",
-                for mode in SearchMode::ALL {
+                for mode in modes {
                     {
                         let supported = collection.supports(mode);
                         let on = form.mode == mode;

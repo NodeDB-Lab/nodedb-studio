@@ -8,5 +8,6 @@
 
 pub mod cluster;
 pub mod jobs;
+pub mod search;
 pub mod streams;
 pub mod timeseries;

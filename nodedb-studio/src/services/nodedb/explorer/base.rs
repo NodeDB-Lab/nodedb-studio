@@ -60,13 +60,15 @@ pub(in crate::services::nodedb) fn profile_of_describe(
 /// One `SHOW INDEXES` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::nodedb) struct IndexRow {
-    name: String,
-    kind: String,
-    collection: String,
-    fields: Vec<String>,
+    pub name: String,
+    pub kind: String,
+    pub collection: String,
+    pub fields: Vec<String>,
 }
 
-fn decode_indexes(table: &Table) -> Result<Vec<IndexRow>, StudioError> {
+pub(in crate::services::nodedb) fn decode_indexes(
+    table: &Table,
+) -> Result<Vec<IndexRow>, StudioError> {
     decode_rows(
         table,
         &["index_name", "type", "collection", "fields"],

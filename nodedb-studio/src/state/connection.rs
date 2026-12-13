@@ -76,6 +76,9 @@ pub struct Capabilities {
     /// server can serve.
     #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
     pub streams: crate::state::caps::streams::StreamsCaps,
+    /// What the Search screen can offer. `search` turns the screen on.
+    #[serde(default = "crate::state::caps::search::SearchCaps::all")]
+    pub search_caps: crate::state::caps::search::SearchCaps,
     /// The parts of the Cluster page the server can serve.
     #[serde(default = "crate::state::caps::cluster::ClusterCaps::all")]
     pub cluster_caps: crate::state::caps::cluster::ClusterCaps,
@@ -297,6 +300,7 @@ mod tests {
             timeseries_caps: TimeseriesCaps::all(),
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
+            search_caps: crate::state::caps::search::SearchCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
         }
     }

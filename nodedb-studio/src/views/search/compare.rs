@@ -134,7 +134,7 @@ pub fn CompareSheet(collection_name: String) -> Element {
                             tbody {
                                 for row in done.rows.iter() {
                                     tr { key: "{row.id}",
-                                        td { title: "{row.title}", "{row.title} " span { class: "srch-id", "{row.id}" } }
+                                        td { title: row.title.clone(), {row.title.clone()} " " span { class: "srch-id", "{row.id}" } }
                                         td { class: "num", {row.keyword.map_or("—".to_string(), |k| k.to_string())} }
                                         td { class: "num", {row.semantic.map_or("—".to_string(), |k| k.to_string())} }
                                         td { class: "num", {row.hybrid.map_or("—".to_string(), |k| k.to_string())} }

@@ -2,9 +2,10 @@
 //! use, ranked retrieval, analyzer tests, index definitions, and builds.
 //!
 //! A search is a read. It never changes a collection, an analyzer, or an
-//! index. Rebuilding an index is the one write: it creates a tracked job from
-//! a plan the caller reviewed, and the server refuses a plan whose target
-//! revision is no longer the index's.
+//! index. The writes create a full-text index and rebuild indexes. A server
+//! that tracks builds creates a job from a plan the caller reviewed, and
+//! refuses a plan whose target revision is no longer the index's. One that
+//! does not rebuilds a collection's indexes in one statement.
 
 use async_trait::async_trait;
 
@@ -47,6 +48,16 @@ pub trait SearchData {
         index: &str,
         target_revision: u32,
     ) -> Result<BuildRun, StudioError>;
+
+    /// Create a full-text index on `field` of `collection`. Ok only when
+    /// the collection's indexes, read back, list one on `field`. Start it
+    /// with `spawn_forever`.
+    async fn search_create_index(&self, collection: &str, field: &str) -> Result<(), StudioError>;
+
+    /// Start a rebuild of every full-text index of `collection`. Returns
+    /// once the rebuild starts, not when it ends. Start it with
+    /// `spawn_forever`.
+    async fn search_reindex(&self, collection: &str) -> Result<(), StudioError>;
 }
 
 #[cfg(test)]
@@ -254,5 +265,19 @@ mod tests {
         let s =
             AsyncState::from_value(Some(svc.search_start_rebuild("idx_articles_text", 7).await));
         assert!(s.error_message().is_some());
+        assert!(svc.search_reindex("articles").await.is_err());
+        assert!(svc.search_create_index("articles", "body").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_reindex_needs_a_known_collection_and_a_second_index_is_refused() {
+        let svc = MockConnectionService::ready();
+        svc.search_reindex("articles").await.expect("rebuilt");
+        assert!(svc.search_reindex("nope").await.is_err());
+        let e = svc
+            .search_create_index("articles", "body")
+            .await
+            .expect_err("has one");
+        assert!(matches!(e, StudioError::Refused { .. }), "{e}");
     }
 }

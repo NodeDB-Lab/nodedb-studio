@@ -8,6 +8,8 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::models::search::{Hit, SearchMode, SearchResult};
+use crate::state::caps::search::search_caps;
+use crate::state::gates::use_caps;
 use crate::state::search::{ResultsUi, ResultsView, SearchUi};
 use crate::views::search::query_bar::edit;
 
@@ -51,6 +53,7 @@ pub fn RankedBody(
     on_open_compare: EventHandler<()>,
 ) -> Element {
     let running = state.pending.is_some();
+    let compares = search_caps(use_caps().as_ref()).vector_modes;
     let mode = state.form.mode;
     let idle_hint = match mode {
         SearchMode::Keyword => "Enter words, then press Search. Nothing runs until you do.",
@@ -129,6 +132,7 @@ pub fn RankedBody(
                 }
                 button {
                     class: "btn",
+                    hidden: !compares,
                     disabled: compare_blocked.is_some() || running,
                     title: compare_blocked.clone().unwrap_or_else(|| "Run this query in Keyword, Semantic, and Hybrid with the same source, filters, and limit, and compare the three rankings".to_string()),
                     onclick: move |_| on_open_compare.call(()),
@@ -177,7 +181,9 @@ fn HitRow(hit: Hit, on: bool, r: Signal<ResultsUi>) -> Element {
             },
             span { class: "srch-rank", "{hit.rank}" }
             div { class: "srch-main",
-                span { class: "srch-title", title: "{hit.title}", "{hit.title}" }
+                if let Some(t) = hit.title.clone() {
+                    span { class: "srch-title", title: "{t}", "{t}" }
+                }
                 span { class: "srch-id", "ID: {hit.id}" }
             }
             p { class: "srch-excerpt",
@@ -238,7 +244,7 @@ fn HitTable(result: SearchResult, selected: Option<String>) -> Element {
                                     },
                                     td { class: "num", "{h.rank}" }
                                     td { class: "mono", "{h.id}" }
-                                    td { title: "{h.title}", "{h.title}" }
+                                    td { title: h.title.clone(), {h.title.clone()} }
                                     td { class: "num mono", "{h.score.text()}" }
                                     if mode == SearchMode::Hybrid {
                                         td { class: "num", {h.keyword.map_or("—".to_string(), |l| l.rank.to_string())} }
