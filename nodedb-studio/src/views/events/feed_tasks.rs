@@ -363,36 +363,38 @@ mod tests {
         assert_eq!(read, new_first, "the late tail stayed open");
     }
 
+    /// The mounted app closes the studio's tail when the studio closes.
     #[tokio::test]
     async fn a_closed_studio_closes_its_tail() {
-        let mock = Rc::new(MockConnectionService::ready());
-        let session = mock
+        use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount};
+        use crate::state::connection::ActiveConnection;
+
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let backend: Rc<dyn Backend> = at_app(&dom);
+        let session = backend
             .open_feed_session("feed_01", TailStart::Now)
             .await
             .expect("opens");
-        let first = mock.read_feed_events(&session, 1).await.expect("reads");
-        mock.commit_feed_offsets(&session).await.expect("commits");
+        let first = backend.read_feed_events(&session, 1).await.expect("reads");
+        backend
+            .commit_feed_offsets(&session)
+            .await
+            .expect("commits");
         assert_ne!(
-            mock.read_feed_events(&session, 1).await.ok(),
+            backend.read_feed_events(&session, 1).await.ok(),
             Some(first.clone())
         );
+        let mut ui = in_studio::<EventsUi>(&dom).expect("a studio").feeds;
+        dom.in_runtime(|| ui.write().tail.session = Some(session.clone()));
 
-        let backend: Rc<dyn Backend> = mock.clone();
-        let mut dom = VirtualDom::new_with_props(
-            App,
-            Root {
-                backend,
-                session: session.clone(),
-            },
-        );
-        dom.rebuild_in_place();
-        let mut open = dom.in_scope(ScopeId::APP, consume_context::<Signal<bool>>);
-        dom.in_runtime(|| open.set(false));
+        let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
+        dom.in_runtime(|| active.set(None));
         dom.render_immediate(&mut NoOpMutations);
         let _ = tokio::time::timeout(Duration::from_millis(200), dom.wait_for_work()).await;
 
         // The mock's close resets the cursor: the first event reads again.
-        let again = mock.read_feed_events(&session, 1).await.expect("reads");
+        let again = backend.read_feed_events(&session, 1).await.expect("reads");
         assert_eq!(again, first, "the studio's close reached the backend");
     }
 }
