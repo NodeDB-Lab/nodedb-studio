@@ -32,6 +32,9 @@ async fn run(
     let mut state = env.state;
     state.write().busy = true;
     let out = backend.console_run(protocol, &database, &text).await;
+    let mut epoch = env.tx.0;
+    let next = *epoch.peek() + 1;
+    epoch.set(next);
     if !stamp.live() {
         return;
     }
@@ -48,9 +51,6 @@ async fn run(
             Err(e) => s.push(protocol, &text, Err(e.to_string())),
         }
     }
-    let mut epoch = env.tx.0;
-    let next = *epoch.peek() + 1;
-    epoch.set(next);
 }
 
 /// Run the prompt. An empty prompt does nothing.

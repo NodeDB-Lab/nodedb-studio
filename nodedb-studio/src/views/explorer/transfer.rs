@@ -149,6 +149,8 @@ pub fn DataTransferPage() -> Element {
             let stamp = Stamp::now();
             spawn_forever(async move {
                 let out = backend.start_export(&req).await;
+                let next = *epoch.peek() + 1;
+                epoch.set(next);
                 if !stamp.live() {
                     return;
                 }
@@ -156,8 +158,6 @@ pub fn DataTransferPage() -> Element {
                     Ok(_) => {}
                     Err(e) => notice.set(Some(e.to_string())),
                 }
-                let next = *epoch.peek() + 1;
-                epoch.set(next);
             });
         }
     };
@@ -170,14 +170,14 @@ pub fn DataTransferPage() -> Element {
             let stamp = Stamp::now();
             spawn_forever(async move {
                 let out = backend.cancel_job(&id).await;
+                let next = *epoch.peek() + 1;
+                epoch.set(next);
                 if !stamp.live() {
                     return;
                 }
                 if let Err(e) = out {
                     notice.set(Some(e.to_string()));
                 }
-                let next = *epoch.peek() + 1;
-                epoch.set(next);
             });
         }
     };

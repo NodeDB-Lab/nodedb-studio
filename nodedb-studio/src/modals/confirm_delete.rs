@@ -66,13 +66,15 @@ pub fn ConfirmDelete() -> Element {
                     } => backend.delete_record(collection, id, *revision).await,
                     DeleteTarget::Edge { graph, id } => backend.delete_edge(graph, id).await,
                 };
+                if result.is_ok() {
+                    let next = *epoch.peek() + 1;
+                    epoch.set(next);
+                }
                 if !stamp.live() {
                     return;
                 }
                 match result {
                     Ok(()) => {
-                        let next = *epoch.peek() + 1;
-                        epoch.set(next);
                         modal.set(None);
                     }
                     Err(e) => {

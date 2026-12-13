@@ -1,6 +1,7 @@
 //! The page's writes. Each runs under `spawn_forever` and touches root
 //! state only, so it finishes when the user leaves the page mid-run. What
-//! lands after the scope ended is dropped: see `Stamp`.
+//! lands after the scope ended is dropped: see `Stamp`. A counter bump is
+//! never dropped: it only makes readers read again.
 
 use std::rc::Rc;
 
@@ -91,6 +92,7 @@ pub async fn run(env: Env, backend: Rc<dyn Backend>, id: u32, request: QueryRequ
 
 /// Keep a run's outcome in tab `id`, unless its scope ended.
 fn land_run(env: Env, id: u32, out: Result<QueryRun, StudioError>) {
+    env.bump_tx();
     if !env.stamp.live() {
         return;
     }
@@ -101,7 +103,6 @@ fn land_run(env: Env, id: u32, out: Result<QueryRun, StudioError>) {
             Err(e) => RunState::Failed(e.to_string()),
         };
     }
-    env.bump_tx();
 }
 
 /// Plan `request` in tab `id`. Analyze runs the statement, so the
@@ -120,6 +121,7 @@ pub async fn explain(
         tab.selected_op = None;
     }
     let out = backend.explain(&request, mode).await;
+    env.bump_tx();
     if !env.stamp.live() {
         return;
     }
@@ -129,7 +131,6 @@ pub async fn explain(
             Err(e) => PlanState::Failed(e.to_string()),
         };
     }
-    env.bump_tx();
 }
 
 /// What to do with the session's transaction.
@@ -147,11 +148,11 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
         TxOp::Commit => backend.commit_transaction().await,
         TxOp::Rollback => backend.rollback_transaction().await,
     };
+    env.bump_tx();
     if !env.stamp.live() {
         return;
     }
     ws.write().notice = out.err().map(|e| e.to_string());
-    env.bump_tx();
 }
 
 /// Store tab `id` as a saved query. `save.id` names the query to version,
@@ -159,6 +160,7 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
 pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) {
     let mut ws = env.ws;
     let out = backend.save_query(&save).await;
+    ws.write().library_epoch += 1;
     if !env.stamp.live() {
         return;
     }
@@ -169,7 +171,6 @@ pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) 
                 tab.mark_saved(&saved);
             }
             w.library_selected = Some(saved.id);
-            w.library_epoch += 1;
             w.notice = None;
         }
         Err(e) => ws.write().notice = Some(e.to_string()),
@@ -179,6 +180,7 @@ pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) 
 pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
     let mut ws = env.ws;
     let out = backend.delete_saved_query(&id).await;
+    ws.write().library_epoch += 1;
     if !env.stamp.live() {
         return;
     }
@@ -186,7 +188,6 @@ pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
         Ok(()) => {
             let mut w = ws.write();
             w.unbind(&id);
-            w.library_epoch += 1;
             w.notice = None;
         }
         Err(e) => ws.write().notice = Some(e.to_string()),
@@ -196,17 +197,11 @@ pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
 pub async fn create_folder(env: Env, backend: Rc<dyn Backend>, name: String) {
     let mut ws = env.ws;
     let out = backend.create_query_folder(&name).await;
+    ws.write().library_epoch += 1;
     if !env.stamp.live() {
         return;
     }
-    match out {
-        Ok(()) => {
-            let mut w = ws.write();
-            w.library_epoch += 1;
-            w.notice = None;
-        }
-        Err(e) => ws.write().notice = Some(e.to_string()),
-    }
+    ws.write().notice = out.err().map(|e| e.to_string());
 }
 
 /// Why the tab cannot run or explain now, if it cannot.
@@ -272,7 +267,8 @@ mod tests {
     use crate::state::connection::ScopeEpoch;
 
     /// A run that answers after the scope ended leaves the tab as the new
-    /// studio left it. One that answers in its scope lands.
+    /// studio left it. One that answers in its scope lands. Both move the
+    /// transaction counter: the statement can change the transaction.
     #[test]
     fn a_run_that_lands_after_the_scope_ended_is_dropped() {
         let mut dom = VirtualDom::new(|| rsx! {});
@@ -284,6 +280,7 @@ mod tests {
             let tx = TxEpoch(Signal::new(0));
             let id = ws.write().new_tab("main");
             let run_state = move || ws.peek().active().map(|t| t.run.clone());
+            let tx_now = move || *tx.0.peek();
 
             // The run starts, then the studio mounts again.
             let env = Env::new(ws, tx);
@@ -294,10 +291,12 @@ mod tests {
             ws.write().enter_scope(None);
             land_run(env, id, Err(StudioError::NotConnected));
             assert_eq!(run_state(), Some(RunState::Idle));
+            assert_eq!(tx_now(), 1);
 
             let env = Env::new(ws, tx);
             land_run(env, id, Err(StudioError::NotConnected));
             assert!(matches!(run_state(), Some(RunState::Failed(_))));
+            assert_eq!(tx_now(), 2);
         });
     }
 }

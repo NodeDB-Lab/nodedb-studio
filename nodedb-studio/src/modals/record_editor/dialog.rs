@@ -58,13 +58,15 @@ async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
                 .await
         }
     };
+    if result.is_ok() {
+        let next = *epoch.peek() + 1;
+        epoch.set(next);
+    }
     if !stamp.live() {
         return;
     }
     match result {
         Ok(saved) => {
-            let next = *epoch.peek() + 1;
-            epoch.set(next);
             view.write().record = Some(saved.id);
             modal.set(None);
         }
