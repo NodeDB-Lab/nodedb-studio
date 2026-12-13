@@ -98,7 +98,9 @@ impl DesignerStore {
 
     /// Remove a staged change, and any staged change that needs it.
     pub fn discard(&mut self, id: &str) -> Result<(), StudioError> {
-        self.staged.discard(id)?;
+        let exists =
+            (self.staged.carries(id)).is_some_and(|n| self.schema().collection(&n).is_some());
+        self.staged.discard(id, exists)?;
         self.revision += 1;
         Ok(())
     }

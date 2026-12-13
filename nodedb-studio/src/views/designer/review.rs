@@ -13,6 +13,7 @@ use dioxus::prelude::*;
 use crate::components::async_view::AsyncView;
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
+use crate::models::designer::DesignSchema;
 use crate::models::designer::change::{ChangeReview, DryRun, PendingChange};
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
@@ -33,6 +34,8 @@ fn jump(anchor: &str) {
 
 #[component]
 pub fn ReviewPanel(
+    /// The schema without the staged changes.
+    catalog: DesignSchema,
     pending: Vec<PendingChange>,
     review: AsyncState<ChangeReview>,
     state_of: ReviewState,
@@ -173,7 +176,7 @@ pub fn ReviewPanel(
                                                     }
                                                 },
                                                 Ico { icon: Icon::Trash, size: 16 }
-                                                "{discard_text(&pending, change)}"
+                                                "{discard_text(&catalog, &pending, change)}"
                                             }
                                         }
                                     }
@@ -422,6 +425,7 @@ mod tests {
             };
             rsx! {
                 ReviewPanel {
+                    catalog: DesignSchema::default(),
                     pending: vec![],
                     review: AsyncState::Loaded(review),
                     state_of: ReviewState::default(),

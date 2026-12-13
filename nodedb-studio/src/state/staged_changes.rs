@@ -118,8 +118,14 @@ fn needs(kind: &ChangeKind, name: &str) -> bool {
 }
 
 /// The text of the button that discards `change`, with what goes along.
-pub fn discard_text(pending: &[PendingChange], change: &PendingChange) -> String {
+/// `catalog` is the schema without the staged changes.
+pub fn discard_text(
+    catalog: &DesignSchema,
+    pending: &[PendingChange],
+    change: &PendingChange,
+) -> String {
     let along = match &change.kind {
+        ChangeKind::CreateCollection(c) if catalog.collection(&c.name).is_some() => 0,
         ChangeKind::CreateCollection(c) => {
             pending.iter().filter(|p| needs(&p.kind, &c.name)).count()
         }
@@ -177,14 +183,30 @@ impl StagedChanges {
         Ok(change)
     }
 
-    /// Remove a staged change, and any staged change that needs it.
-    pub fn discard(&mut self, id: &str) -> Result<(), StudioError> {
+    /// The collection that change `id` creates, when another staged change
+    /// works on it.
+    pub fn carries(&self, id: &str) -> Option<String> {
+        let change = self.pending.iter().find(|p| p.id == id)?;
+        let ChangeKind::CreateCollection(c) = &change.kind else {
+            return None;
+        };
+        (self.pending.iter())
+            .any(|p| needs(&p.kind, &c.name))
+            .then(|| c.name.clone())
+    }
+
+    /// Remove a staged change, and any staged change that needs it. With
+    /// `exists`, the catalog holds the collection the change creates, so
+    /// what is staged on it stays.
+    pub fn discard(&mut self, id: &str, exists: bool) -> Result<(), StudioError> {
         let at = self
             .pending
             .iter()
             .position(|p| p.id == id)
             .ok_or_else(|| StudioError::UnknownChange(id.to_string()))?;
-        if let ChangeKind::CreateCollection(c) = self.pending.remove(at).kind {
+        if let ChangeKind::CreateCollection(c) = self.pending.remove(at).kind
+            && !exists
+        {
             self.pending.retain(|p| !needs(&p.kind, &c.name));
         }
         Ok(())
@@ -227,12 +249,22 @@ mod tests {
             }));
         }
         let pending = staged.pending().to_vec();
+        assert_eq!(staged.carries(&create.id).as_deref(), Some("a"));
+        assert_eq!(staged.carries(&pending[1].id), None);
+        let empty = DesignSchema::default();
+        let text = |catalog, change| discard_text(catalog, &pending, change);
         assert_eq!(
-            discard_text(&pending, &create),
+            text(&empty, &create),
             "Remove from draft, with the 2 staged changes on it"
         );
-        assert_eq!(discard_text(&pending, &pending[1]), "Remove from draft");
-        staged.discard(&create.id).expect("discarded");
+        assert_eq!(text(&empty, &pending[1]), "Remove from draft");
+        // A create whose answer was lost: the catalog holds the collection.
+        let held = empty.with_pending(&pending[..1]);
+        assert_eq!(text(&held, &create), "Remove from draft");
+        let mut kept = staged.clone();
+        kept.discard(&create.id, true).expect("discarded");
+        assert_eq!(kept.pending(), &pending[1..]);
+        staged.discard(&create.id, false).expect("discarded");
         assert_eq!(staged.pending(), &pending[3..]);
     }
 }

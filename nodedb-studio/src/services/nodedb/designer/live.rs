@@ -737,6 +737,35 @@ async fn live_designer_a_plain_index_is_not_called_the_unique_one() {
     purge(&svc, &[name]).await;
 }
 
+/// What is staged on a collection the catalog holds stays when the change
+/// that creates it is discarded.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_discarding_a_create_keeps_the_index_on_what_exists() {
+    let name = "studio_probe_ds_keep";
+    let svc = live().await;
+    for exists in [false, true] {
+        purge(&svc, &[name]).await;
+        let create = stage(&svc, strict(name)).await;
+        let ix = format!("ix_{name}");
+        let on = stage(&svc, index(&ix, name, IndexChoice::Secondary, "body")).await;
+        if exists {
+            run(
+                &svc,
+                &format!("CREATE COLLECTION {name} (id TEXT PRIMARY KEY, body TEXT)"),
+            )
+            .await;
+        }
+        svc.discard_change(&create).await.expect("discarded");
+        let left = if exists { vec![on] } else { vec![] };
+        assert_eq!(staged_ids(&svc).await, left);
+        if exists {
+            applied(&svc).await;
+        }
+    }
+    purge(&svc, &[name]).await;
+}
+
 /// A name another person took since the staging: Studio does not say their
 /// collection is this change, and gives no statement to run on it.
 #[tokio::test]

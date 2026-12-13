@@ -111,6 +111,7 @@ pub fn DesignerPage() -> Element {
                 }
                 if let Some(rs) = review_open {
                     ReviewPanel {
+                        catalog: applied.clone(),
                         pending: staged.clone(),
                         review: review_state,
                         state_of: rs,

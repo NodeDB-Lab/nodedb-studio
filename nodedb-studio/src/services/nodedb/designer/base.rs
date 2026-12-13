@@ -155,7 +155,15 @@ impl DesignerData for NodeDbConnectionService {
 
     async fn discard_change(&self, id: &str) -> Result<(), StudioError> {
         let s = self.design_scope()?;
-        self.staged(&s.key, |p| p.discard(id))
+        // What is staged on a collection the catalog holds stays.
+        let exists = match self.staged(&s.key, |p| p.carries(id)) {
+            Some(name) => {
+                let schema = read(&s.client, s.database()).await?;
+                schema.collection(&name).is_some()
+            }
+            None => false,
+        };
+        self.staged(&s.key, |p| p.discard(id, exists))
     }
 
     async fn discard_all_changes(&self) -> Result<(), StudioError> {
