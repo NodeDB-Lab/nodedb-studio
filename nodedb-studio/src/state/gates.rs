@@ -111,6 +111,7 @@ pub fn test_caps() -> Capabilities {
         explain_analyze: true,
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
+        search_caps: crate::state::caps::search::SearchCaps::all(),
     }
 }
 

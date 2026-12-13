@@ -30,6 +30,7 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         explain_analyze: true,
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
+        search_caps: crate::state::caps::search::SearchCaps::all(),
     }
 }
 

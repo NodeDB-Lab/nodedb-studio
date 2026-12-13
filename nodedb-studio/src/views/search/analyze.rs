@@ -114,6 +114,10 @@ pub fn AnalyzeTab(setup: SearchSetup) -> Element {
     let stale = state.shown.as_ref().is_some_and(|s| s.request != request);
     let running = state.pending.is_some();
     let names: Vec<String> = setup.collections.iter().map(|c| c.name.clone()).collect();
+    let analyzer = text
+        .analyzer
+        .clone()
+        .unwrap_or_else(|| "Not reported".to_string());
 
     rsx! {
         div { class: "toolbar nowrap srch-bar",
@@ -153,7 +157,7 @@ pub fn AnalyzeTab(setup: SearchSetup) -> Element {
                 class: "input srch-profile",
                 readonly: true,
                 disabled: true,
-                value: "{text.analyzer} (bound)",
+                value: "{analyzer} (bound)",
                 title: "The analyzer bound to the index. Change the binding in the Designer.",
             }
             div { class: "toolbar-spacer" }

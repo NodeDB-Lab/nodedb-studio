@@ -12,7 +12,7 @@ use crate::models::search::{SearchMode, SearchResult};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompareRow {
     pub id: String,
-    pub title: String,
+    pub title: Option<String>,
     pub keyword: Option<u32>,
     pub semantic: Option<u32>,
     pub hybrid: Option<u32>,
@@ -132,10 +132,9 @@ mod tests {
                 .map(|(i, id)| Hit {
                     rank: i as u32 + 1,
                     id: (*id).into(),
-                    title: format!("Title {id}"),
+                    title: Some(format!("Title {id}")),
                     excerpt: Excerpt::default(),
-                    body: String::new(),
-                    language: None,
+                    fields: Vec::new(),
                     score: Score::Bm25(1.0),
                     keyword: None,
                     vector: None,

@@ -40,14 +40,14 @@ pub fn overview(collection: &str) -> Result<IndexOverview, StudioError> {
                 collection: collection.into(),
                 kind: IndexKind::FullText,
                 fields: vec!["title".into(), "body".into()],
-                state: IndexState::Ready,
+                state: Observed::Value(IndexState::Ready),
                 definition: Definition::FullText {
-                    analyzer: "English".into(),
-                    binding_revision: 7,
+                    analyzer: Some("English".into()),
+                    binding_revision: Some(7),
                 },
-                ddl: format!(
+                ddl: Some(format!(
                     "CREATE FULLTEXT INDEX {TEXT_INDEX}\nON {collection} (title, body)\nANALYZER 'english';"
-                ),
+                )),
                 observed_at: observed_at(),
                 indexed_documents: Observed::NotReported,
                 eligible_documents: Observed::NotReported,
@@ -57,15 +57,15 @@ pub fn overview(collection: &str) -> Result<IndexOverview, StudioError> {
                 collection: collection.into(),
                 kind: IndexKind::Vector,
                 fields: vec!["embedding".into()],
-                state: IndexState::Ready,
+                state: Observed::Value(IndexState::Ready),
                 definition: Definition::Vector {
                     dimensions: 768,
                     metric: Metric::Cosine,
                     model: Some("support-embed-v2".into()),
                 },
-                ddl: format!(
+                ddl: Some(format!(
                     "CREATE VECTOR INDEX {VECTOR_INDEX}\nON {collection} (embedding)\nMETRIC cosine DIM 768;"
-                ),
+                )),
                 observed_at: observed_at(),
                 indexed_documents: Observed::NotReported,
                 eligible_documents: Observed::NotReported,
@@ -281,7 +281,7 @@ mod tests {
         let names: Vec<&str> = o.indexes.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, vec![TEXT_INDEX, VECTOR_INDEX]);
         for i in &o.indexes {
-            assert_eq!(i.state, IndexState::Ready);
+            assert_eq!(i.state, Observed::Value(IndexState::Ready));
             assert_eq!(
                 i.indexed_documents,
                 Observed::NotReported,

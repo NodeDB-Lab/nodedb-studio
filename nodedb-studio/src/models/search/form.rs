@@ -387,8 +387,8 @@ mod tests {
             text: Some(SearchText {
                 index: "idx_articles_text".into(),
                 fields: vec!["title".into(), "body".into()],
-                analyzer: "English".into(),
-                binding_revision: 7,
+                analyzer: Some("English".into()),
+                binding_revision: Some(7),
             }),
             vector: Some(SearchVector {
                 field: "embedding".into(),
@@ -397,6 +397,7 @@ mod tests {
                 metric: Metric::Cosine,
             }),
             filter_fields: vec!["language".into()],
+            text_columns: vec!["title".into(), "body".into()],
         }
     }
 

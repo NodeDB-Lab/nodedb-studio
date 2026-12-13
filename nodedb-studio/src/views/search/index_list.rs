@@ -7,7 +7,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
-use crate::models::search::index::{IndexState, SearchIndex};
+use crate::models::search::index::{IndexState, Observed, SearchIndex};
 use crate::services::backend::Backend;
 use crate::state::designer::DesignerState;
 use crate::state::search::SearchUi;
@@ -15,11 +15,12 @@ use crate::state::workspace::Workspace;
 use crate::views::search::indexes::edit;
 use crate::views::search::tasks::open_new_index;
 
-pub fn state_dot(s: IndexState) -> &'static str {
+pub fn state_dot(s: Observed<IndexState>) -> &'static str {
     match s {
-        IndexState::Ready => "status-dot ok",
-        IndexState::Building => "status-dot info",
-        IndexState::Error => "status-dot err",
+        Observed::Value(IndexState::Ready) => "status-dot ok",
+        Observed::Value(IndexState::Building) => "status-dot info",
+        Observed::Value(IndexState::Error) => "status-dot err",
+        Observed::NotReported => "status-dot idle",
     }
 }
 
@@ -128,7 +129,7 @@ pub fn IndexListBody(
                                         td {
                                             span { class: "status",
                                                 span { class: "{state_dot(x.state)}" }
-                                                "{x.state.label()}"
+                                                {x.state.text(|s| s.label().to_string())}
                                             }
                                         }
                                     }

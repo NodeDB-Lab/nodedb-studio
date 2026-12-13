@@ -11,6 +11,8 @@ use crate::models::search::{SearchCollection, SearchSetup};
 use crate::routes::Route;
 use crate::routes::tabs::SearchTab;
 use crate::services::backend::Backend;
+use crate::state::caps::search::search_caps;
+use crate::state::gates::use_caps;
 use crate::views::search::analyze::AnalyzeTab;
 use crate::views::search::indexes::IndexesTab;
 use crate::views::search::results::ResultsTab;
@@ -27,6 +29,8 @@ pub fn SearchPage(tab: SearchTab) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
     let nav = use_navigator();
+    let caps = search_caps(use_caps().as_ref());
+    let tab = caps.tab(tab);
 
     let mut setup_read = {
         let backend = backend.clone();
@@ -41,7 +45,7 @@ pub fn SearchPage(tab: SearchTab) -> Element {
 
     rsx! {
         RouteTabs {
-            items: tab_items(SearchTab::ALL, |t| t.label(), |tab| Route::Search { tab }),
+            items: tab_items(&caps.tabs(), |t| t.label(), |tab| Route::Search { tab }),
             current: Route::Search { tab },
         }
         div { class: "page-body srch-page",
@@ -57,7 +61,7 @@ pub fn SearchPage(tab: SearchTab) -> Element {
                     Ico { icon: Icon::Search, size: 24 }
                     h2 { "No searchable collection" }
                     p {
-                        "No collection has a full-text or vector index. Add one in the Designer, and the collection appears here."
+                        "This database has no collection Search can read. Add a collection or an index in the Designer, and it appears here."
                     }
                     div { class: "actions",
                         button {

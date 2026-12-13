@@ -72,6 +72,9 @@ pub struct Capabilities {
     /// server can serve.
     #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
     pub streams: crate::state::caps::streams::StreamsCaps,
+    /// What the Search screen can offer. `search` turns the screen on.
+    #[serde(default = "crate::state::caps::search::SearchCaps::all")]
+    pub search_caps: crate::state::caps::search::SearchCaps,
 }
 
 fn yes() -> bool {
@@ -289,6 +292,7 @@ mod tests {
             explain_analyze: true,
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
+            search_caps: crate::state::caps::search::SearchCaps::all(),
         }
     }
 
