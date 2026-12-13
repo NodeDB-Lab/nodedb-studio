@@ -68,9 +68,10 @@ pub fn ReviewPanel(
     };
     let dry_run = designer_caps(use_caps().as_ref()).dry_run;
     let checks = if dry_run { "Dry run" } else { "Checks" };
-    let title_of = |id: &String| {
-        let change = pending.iter().find(|c| c.id == *id);
-        change.map_or_else(|| id.clone(), PendingChange::title)
+    // A change discarded since the apply has no title, and is not staged.
+    let failed_as = |id: &String| match pending.iter().find(|c| c.id == *id) {
+        Some(c) => (c.title(), " What did not apply stays staged."),
+        None => ("A discarded change".to_string(), ""),
     };
     let reviewed = loaded.as_ref().map(|r| r.revision);
     let apply = {
@@ -325,14 +326,15 @@ pub fn ReviewPanel(
                 if let Some(result) = state_of.result.clone() {
                     match result {
                         ApplyResult::Applied(_) => rsx! {},
-                        ApplyResult::Partial { applied, failed, reason } => rsx! {
-                            div { class: "callout err", role: "alert",
-                                Ico { icon: Icon::CircleAlert, size: 16 }
-                                span {
-                                    "{applied} applied. {title_of(&failed)}: {reason} What did not apply stays staged."
+                        ApplyResult::Partial { applied, failed, reason } => {
+                            let (title, rest) = failed_as(&failed);
+                            rsx! {
+                                div { class: "callout err", role: "alert",
+                                    Ico { icon: Icon::CircleAlert, size: 16 }
+                                    span { "{applied} applied. {title}: {reason}{rest}" }
                                 }
                             }
-                        },
+                        }
                         ApplyResult::Stale(reason) => rsx! {
                             div { class: "callout err", role: "alert",
                                 Ico { icon: Icon::CircleAlert, size: 16 }
@@ -393,8 +395,12 @@ mod tests {
     use crate::state::gates::test_caps;
 
     fn render(caps: DesignerCaps, dry_run: DryRun) -> String {
+        render_after(caps, dry_run, None)
+    }
+
+    fn render_after(caps: DesignerCaps, dry_run: DryRun, result: Option<ApplyResult>) -> String {
         #[derive(Clone, PartialEq)]
-        struct Seed(DesignerCaps, DryRun);
+        struct Seed(DesignerCaps, DryRun, Option<ApplyResult>);
         fn app(seed: Seed) -> Element {
             let mut caps = test_caps();
             caps.designer_caps = seed.0;
@@ -428,12 +434,12 @@ mod tests {
                     catalog: DesignSchema::default(),
                     pending: vec![],
                     review: AsyncState::Loaded(review),
-                    state_of: ReviewState::default(),
+                    state_of: ReviewState { result: seed.2, ..ReviewState::default() },
                     on_retry: |_| {},
                 }
             }
         }
-        let mut dom = VirtualDom::new_with_props(app, Seed(caps, dry_run));
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, dry_run, result));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -452,6 +458,28 @@ mod tests {
         let html = render(DesignerCaps::all(), passed());
         assert!(html.contains("Dry run") && !html.contains("has no dry run"));
     }
+
+    /// A change discarded while the apply ran has no title, and is not
+    /// staged.
+    #[test]
+    fn a_change_discarded_during_the_apply_is_not_called_staged() {
+        let end = ApplyResult::Partial {
+            applied: 1,
+            failed: "chg-12".into(),
+            reason: "It was not sent.".into(),
+        };
+        let passed = DryRun::Completed { warnings: vec![] };
+        let html = render_after(DesignerCaps::nodedb_0_7(), passed, Some(end));
+        assert!(
+            html.contains("1 applied. A discarded change: It was not sent."),
+            "{html}"
+        );
+        assert!(
+            !html.contains("chg-12") && !html.contains("stays staged"),
+            "{html}"
+        );
+    }
+
     /// The checks know nothing about an earlier apply, so they do not say
     /// what is in the database.
     #[test]
