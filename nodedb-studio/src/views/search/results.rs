@@ -73,10 +73,11 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 if !keep {
                     s.selected = result.hits.first().map(|h| h.id.clone());
                 }
+                s.index_error
+                    .retain(|(c, _)| *c != result.request.collection);
                 s.shown = Some(result);
                 s.error = None;
                 s.cancelled = false;
-                s.index_error = None;
             }
             Err(e) => s.error = Some(e.to_string()),
         }
@@ -133,7 +134,7 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
         }
         // Drawn here, not in NeedsIndex: an index the server registered
         // ends the needs-index state, and the reason must stay.
-        if let Some((_, e)) = state.index_error.as_ref().filter(|(c, _)| *c == collection_name) {
+        if let Some((_, e)) = state.index_error.iter().find(|(c, _)| *c == collection_name) {
             div { class: "callout err srch-note", role: "alert",
                 Ico { icon: Icon::CircleAlert, size: 16 }
                 span { "Creating the full-text index failed: {e}" }

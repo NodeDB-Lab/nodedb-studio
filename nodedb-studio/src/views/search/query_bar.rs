@@ -78,9 +78,7 @@ pub fn QueryBar(
                 "aria-label": "Collection",
                 onchange: move |e| {
                     let name = e.value();
-                    edit(r, |s| {
-                        *s = ResultsUi { collection: Some(name), ..ResultsUi::default() };
-                    });
+                    edit(r, |s| s.switch_to(&name));
                 },
                 for c in names.iter() {
                     option { key: "{c}", value: "{c}", selected: *c == collection.name, "{c}" }

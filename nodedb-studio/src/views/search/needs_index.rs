@@ -19,7 +19,7 @@ fn claim(mut r: Signal<ResultsUi>, collection: &str) -> bool {
         return false;
     }
     s.indexing.push(collection.to_string());
-    s.index_error = s.index_error.take().filter(|(c, _)| c != collection);
+    s.index_error.retain(|(c, _)| c != collection);
     true
 }
 
@@ -36,8 +36,9 @@ async fn create(
     {
         let mut s = r.write();
         s.indexing.retain(|c| *c != collection);
+        s.index_error.retain(|(c, _)| *c != collection);
         if let Err(e) = out {
-            s.index_error = Some((collection, e.to_string()));
+            s.index_error.push((collection, e.to_string()));
         }
     }
     i.write().epoch += 1;
