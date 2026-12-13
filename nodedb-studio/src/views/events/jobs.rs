@@ -232,7 +232,7 @@ pub fn JobsTab() -> Element {
                                     strong { "{name} is no longer listed." }
                                     span { "Another session can have dropped it. Its actions are off, and your edits cannot be saved." }
                                     div { class: "row",
-                                        button { class: "btn sm", onclick: move |_| ui.write().editor = None, "Discard edits" }
+                                        button { class: "btn sm", onclick: move |_| ui.write().discard(), "Discard edits" }
                                     }
                                 }
                             }
@@ -314,9 +314,7 @@ fn JobRow(job: ScheduledJob, selected: bool, dirty: bool) -> Element {
                         // Unsaved edits stay until the person decides.
                         w.switch_to = Some(id.clone());
                     } else {
-                        w.selected = Some(id.clone());
-                        w.selected_run = None;
-                        w.editor = None;
+                        w.select(id.clone());
                     }
                 }
             },
@@ -326,9 +324,7 @@ fn JobRow(job: ScheduledJob, selected: bool, dirty: bool) -> Element {
                     if dirty {
                         w.switch_to = Some(id.clone());
                     } else {
-                        w.selected = Some(id.clone());
-                        w.selected_run = None;
-                        w.editor = None;
+                        w.select(id.clone());
                     }
                 }
             },

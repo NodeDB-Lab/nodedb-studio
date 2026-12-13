@@ -96,6 +96,20 @@ impl JobsUi {
         self.epoch += 1;
     }
 
+    /// Show job `id` with no edit open and nothing pending.
+    pub fn select(&mut self, id: String) {
+        self.discard();
+        self.selected = Some(id);
+        self.selected_run = None;
+    }
+
+    /// Drop the open edit, and the switch and confirm it can have pending.
+    pub fn discard(&mut self) {
+        self.editor = None;
+        self.switch_to = None;
+        self.confirm_enable = None;
+    }
+
     /// What a click on Enable or Disable of job `id` sends: the state to
     /// set, or `None` when Enable waits for a confirm. `catch_up` as in
     /// `enabled_set`: then Enable records `id` in `confirm_enable`.
@@ -276,5 +290,28 @@ mod tests {
         assert_eq!(ui.toggle("a", true, true), Some(false));
         assert_eq!(ui.toggle("a", false, false), Some(true));
         assert_eq!(ui.confirm_enable, None);
+    }
+
+    /// Discard and a switch to another job leave no confirm or switch
+    /// pending: going back to a job must not reopen "Enable A?".
+    #[test]
+    fn discard_and_select_leave_nothing_pending() {
+        let mut ui = editing(JobForm::of(&job()));
+        ui.switch_to = Some("b".into());
+        ui.confirm_enable = Some("a".into());
+        ui.discard();
+        assert_eq!(
+            (ui.editor.is_none(), &ui.switch_to, &ui.confirm_enable),
+            (true, &None, &None)
+        );
+        let mut ui = editing(JobForm::of(&job()));
+        ui.switch_to = Some("b".into());
+        ui.confirm_enable = Some("a".into());
+        ui.select("b".into());
+        assert_eq!(ui.selected.as_deref(), Some("b"));
+        assert_eq!(
+            (ui.editor.is_none(), &ui.switch_to, &ui.confirm_enable),
+            (true, &None, &None)
+        );
     }
 }

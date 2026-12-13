@@ -186,9 +186,7 @@ pub fn JobDetails(
                                 onclick: move |_| {
                                     let mut w = ui.write();
                                     if let Some(id) = w.switch_to.take() {
-                                        w.selected = Some(id);
-                                        w.selected_run = None;
-                                        w.editor = None;
+                                        w.select(id);
                                     }
                                 },
                                 "Discard changes"
