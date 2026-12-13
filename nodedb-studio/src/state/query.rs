@@ -162,7 +162,7 @@ impl QueryTab {
         }
     }
 
-    fn blank(id: u32, title: &str, sql: &str, database: &str) -> Self {
+    pub(crate) fn blank(id: u32, title: &str, sql: &str, database: &str) -> Self {
         let params = synced(sql, &[]);
         Self {
             id,

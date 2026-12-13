@@ -277,6 +277,10 @@ pub fn blocked(tab: &QueryTab, active_db: &str) -> Option<String> {
             tab.database
         ));
     }
+    // A second run is refused, and its refusal replaces the first answer.
+    if tab.run == RunState::Running || tab.plan == PlanState::Running {
+        return Some("The statement of this tab is still running".to_string());
+    }
     None
 }
 
@@ -337,6 +341,15 @@ mod tests {
             .build()
             .expect("a runtime")
             .block_on(fut)
+    }
+
+    /// A second run would show its refusal in place of the first answer.
+    #[test]
+    fn a_tab_runs_one_statement_at_a_time() {
+        let mut tab = QueryTab::blank(1, "t", "SELECT 1", "db");
+        assert_eq!(blocked(&tab, "db"), None);
+        tab.run = RunState::Running;
+        assert!(blocked(&tab, "db").is_some_and(|why| why.contains("still running")));
     }
 
     /// A library write and a plan that answer after the session ended say
