@@ -107,12 +107,12 @@ pub fn RecordPanel(
                         match tab {
                             InspectorTab::Content => rsx! {
                                 dl { class: "vec-fields",
-                                    dt { "title" }
-                                    dd { "{r.title}" }
-                                    dt { "language" }
-                                    dd { {r.language.clone().unwrap_or_else(|| "Missing".to_string())} }
-                                    dt { "body" }
-                                    dd { class: "vec-body", "“{r.body}”" }
+                                    for (name, value) in r.fields.iter() {
+                                        div { key: "{name}",
+                                            dt { "{name}" }
+                                            dd { {value.clone().unwrap_or_else(|| "Missing".to_string())} }
+                                        }
+                                    }
                                 }
                                 h4 { class: "vec-section", "Embedding" }
                                 p { class: "vec-values", "{thousands(r.vector.len() as u64)} values" }
@@ -129,11 +129,11 @@ pub fn RecordPanel(
                                 div { class: "kv kv-compact",
                                     div { class: "kv-row", span { "Dimensions" } span { "{r.vector.len()}" } }
                                     div { class: "kv-row", span { "Length" } span { class: "mono", "{r.norm():.4}" } }
-                                    div { class: "kv-row", span { "Model" } span { {r.model.clone().unwrap_or_else(|| "Not recorded".to_string())} } }
+                                    div { class: "kv-row", span { "Model" } span { {r.model.clone().unwrap_or_else(|| "Not reported".to_string())} } }
                                     div { class: "kv-row", span { "Embedded at" }
                                         span {
                                             {r.embedded_at.map_or_else(
-                                                || "Not recorded".to_string(),
+                                                || "Not reported".to_string(),
                                                 |t| format!("{} {}", date_second(t, offset), offset_label(offset)),
                                             )}
                                         }

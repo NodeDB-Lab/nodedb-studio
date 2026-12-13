@@ -11,3 +11,4 @@ pub mod jobs;
 pub mod search;
 pub mod streams;
 pub mod timeseries;
+pub mod vector;

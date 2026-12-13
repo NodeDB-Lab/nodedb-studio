@@ -78,7 +78,6 @@
 .vec-fields { margin: 14px 0 0; }
 .vec-fields dt { color: var(--text-secondary); font-size: var(--fs-sm); }
 .vec-fields dd { margin: 2px 0 12px; font-size: var(--fs-md); overflow-wrap: anywhere; }
-.vec-fields dd.vec-body { line-height: 1.5; }
 .vec-section { margin: 6px 0 0; padding-top: 14px; border-top: 1px solid var(--border-soft); font-size: var(--fs-lg); font-weight: 600; }
 .vec-values { margin: 2px 0 8px; color: var(--text-secondary); font-size: var(--fs-sm); }
 .vec-preview-btn {

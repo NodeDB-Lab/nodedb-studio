@@ -1,7 +1,8 @@
 //! The Index tab: a snapshot of one vector index's counts, builds, and
 //! definition, read from the server.
 //!
-//! A value the server does not report reads `Unavailable`, never zero. A
+//! A value the server does not report reads `Unavailable` ("Not
+//! reported"), never zero. A
 //! statistic the connection cannot read reads `Unsupported`. A snapshot that
 //! only some shards answered is `Incomplete` and never shows as a total.
 
@@ -31,7 +32,7 @@ impl<T: Copy> Reported<T> {
     pub fn text(self, show: impl FnOnce(T) -> String) -> String {
         match self {
             Reported::Value(v) => show(v),
-            Reported::Unavailable => "Unavailable".to_string(),
+            Reported::Unavailable => "Not reported".to_string(),
             Reported::Unsupported => "Unsupported on this connection".to_string(),
         }
     }
@@ -195,29 +196,16 @@ impl BuildState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The server's own counts. Live and the ratio also count vectors in
+/// segments under construction, so they are read, never derived.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorCounts {
+    pub live: u64,
     pub sealed: u64,
     pub growing: u64,
     pub tombstoned: u64,
-}
-
-impl VectorCounts {
-    /// Live vectors: sealed and growing, less the tombstoned. Sealed and
-    /// growing counts include the tombstoned vectors.
-    pub fn live(self) -> u64 {
-        (self.sealed + self.growing).saturating_sub(self.tombstoned)
-    }
-
     /// Tombstoned vectors as a share of every stored vector, 0 to 1.
-    pub fn tombstone_ratio(self) -> f64 {
-        let stored = self.sealed + self.growing;
-        if stored == 0 {
-            0.0
-        } else {
-            self.tombstoned as f64 / stored as f64
-        }
-    }
+    pub tombstone_ratio: f64,
 }
 
 /// Build counters. Completed and failed count since the core opened the
@@ -256,12 +244,12 @@ impl Coverage {
 pub struct IndexStatus {
     pub collection: String,
     pub field: String,
-    pub index: String,
-    /// The index revision this snapshot describes.
-    pub revision: u64,
-    /// Seconds since the Unix epoch.
+    /// `None`: the field's own index, which has no name.
+    pub index: Option<String>,
+    /// When Studio read it, in seconds since the Unix epoch.
     pub snapshot_at: i64,
-    pub coverage: Coverage,
+    /// `None`: the server does not report which shards answered.
+    pub coverage: Option<Coverage>,
     pub counts: VectorCounts,
     pub sealed_segments: Reported<u32>,
     /// Approximate resident memory, in bytes.
@@ -305,29 +293,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_vectors_are_sealed_plus_growing_less_tombstoned() {
-        let c = VectorCounts {
-            sealed: 1_100_000,
-            growing: 10_492,
-            tombstoned: 2_000,
-        };
-        assert_eq!(c.live(), 1_108_492);
-    }
-
-    #[test]
     fn the_tombstone_ratio_rounds_to_two_decimals() {
-        let c = VectorCounts {
-            sealed: 1_100_000,
-            growing: 10_492,
-            tombstoned: 2_000,
-        };
-        assert_eq!(percent(c.tombstone_ratio()), "0.18%");
-        let empty = VectorCounts {
-            sealed: 0,
-            growing: 0,
-            tombstoned: 0,
-        };
-        assert_eq!(empty.tombstone_ratio(), 0.0);
+        assert_eq!(percent(2_000.0 / 1_110_492.0), "0.18%");
+        assert_eq!(percent(0.0), "0.00%");
     }
 
     #[test]
@@ -342,7 +310,7 @@ mod tests {
     fn a_missing_statistic_never_reads_zero() {
         assert_eq!(
             Reported::<u32>::Unavailable.text(|v| v.to_string()),
-            "Unavailable"
+            "Not reported"
         );
         assert!(
             Reported::<u32>::Unsupported
