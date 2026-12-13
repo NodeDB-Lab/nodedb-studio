@@ -284,8 +284,8 @@ pub struct Hit {
     /// not read one.
     pub title: Option<String>,
     pub excerpt: Excerpt,
-    /// The fields the search read, in order, as display text. `None`: the
-    /// record holds no value there.
+    /// The fields the search read, in order, the searched text last, as
+    /// display text. `None`: the record holds no value there.
     pub fields: Vec<(String, Option<String>)>,
     pub score: Score,
     /// Set when the keyword leg holds the record.

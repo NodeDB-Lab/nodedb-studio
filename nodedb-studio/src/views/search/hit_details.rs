@@ -106,9 +106,12 @@ fn RecordBody(hit: Hit, id_field: String) -> Element {
         dl { class: "srch-fields",
             dt { "{id_field}" }
             dd { class: "mono", "{hit.id}" }
-            for (name, value) in hit.fields.iter() {
+            // The last field is the text searched: the one set as body text.
+            for (n, (name, value)) in hit.fields.iter().enumerate() {
                 dt { key: "{name}", "{name}" }
-                dd { class: "srch-body-text", {value.clone().unwrap_or_else(|| "Missing".to_string())} }
+                dd { class: if n + 1 == hit.fields.len() { "srch-body-text" },
+                    {value.clone().unwrap_or_else(|| "Missing".to_string())}
+                }
             }
         }
         p { class: "srch-note-text", "Read from the collection. Edit the record in Explorer." }
