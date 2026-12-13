@@ -389,6 +389,9 @@ impl DesignSchema {
                         .iter_mut()
                         .find(|c| c.name() == index.collection)
                     {
+                        // The catalog can hold one of this name by now. The
+                        // draft takes its place: a list shows a name once.
+                        owner.indexes.retain(|i| i.name != index.name);
                         owner.indexes.push(DesignIndex {
                             state: ObjectState::Draft,
                             ..index.clone()
@@ -409,6 +412,7 @@ impl DesignSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::designer::new::NewCollection;
 
     #[test]
     fn a_primary_key_shows_pk_and_nothing_else() {
@@ -429,6 +433,37 @@ mod tests {
         assert!(!IndexChoice::FullText.accepts(FieldType::Int64));
         assert!(IndexChoice::Vector.accepts(FieldType::Vector { dimensions: 4 }));
         assert!(!IndexChoice::Secondary.accepts(FieldType::Json));
+    }
+
+    /// The canvas keys its list by name. Two of one name unmount the app in
+    /// a debug build.
+    #[test]
+    fn a_draft_takes_the_place_of_the_index_of_its_name() {
+        let mut new = NewCollection::blank("default");
+        new.name = "a".into();
+        let mut owner = new.to_design();
+        let mut index = DesignIndex {
+            name: "ix".into(),
+            collection: "a".into(),
+            kind: IndexKind::Secondary,
+            unique: None,
+            fields: vec!["id".into()],
+            vector: None,
+            declared: None,
+            state: ObjectState::Applied,
+        };
+        owner.indexes = vec![index.clone()];
+        let catalog = DesignSchema {
+            collections: vec![owner],
+            ..DesignSchema::default()
+        };
+        (index.unique, index.state) = (Some(true), ObjectState::Draft);
+        let staged = PendingChange {
+            id: "chg-1".into(),
+            kind: ChangeKind::CreateIndex(index.clone()),
+        };
+        let drawn = catalog.with_pending(&[staged]);
+        assert_eq!(drawn.collections[0].indexes, [index]);
     }
 
     #[test]
