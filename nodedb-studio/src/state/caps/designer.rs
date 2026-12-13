@@ -13,6 +13,9 @@ pub struct DesignerCaps {
     /// The server runs a change without applying it. Off: the review says
     /// the checks are Studio's own.
     pub dry_run: bool,
+    /// The statement of an object that exists. Off: the DDL tab is there for
+    /// a staged object only.
+    pub ddl: bool,
 }
 
 impl DesignerCaps {
@@ -21,6 +24,7 @@ impl DesignerCaps {
         Self {
             references: true,
             dry_run: true,
+            ddl: true,
         }
     }
 
@@ -32,6 +36,9 @@ impl DesignerCaps {
             references: false,
             // No statement checks a DDL statement without running it.
             dry_run: false,
+            // No statement returns the DDL of an object, and the catalog
+            // does not list all of it.
+            ddl: false,
         }
     }
 
@@ -64,9 +71,9 @@ mod tests {
     }
 
     #[test]
-    fn nodedb_0_7_has_no_reference_and_no_dry_run() {
+    fn nodedb_0_7_has_no_reference_no_dry_run_and_no_ddl() {
         let c = DesignerCaps::nodedb_0_7();
-        assert!(!c.references && !c.dry_run);
+        assert!(!c.references && !c.dry_run && !c.ddl);
         assert!(
             c.constraints()
                 .eq([ConstraintKind::Unique, ConstraintKind::Check])

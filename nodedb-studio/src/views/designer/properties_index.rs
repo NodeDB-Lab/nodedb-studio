@@ -14,7 +14,7 @@ use crate::services::backend::Backend;
 use crate::state::designer::{DesignerState, Inspector, InspectorTab};
 use crate::views::designer::card::index_icon;
 use crate::views::designer::ddl_view::Ddl;
-use crate::views::designer::properties::{InspectorHead, InspectorTabs, change_of_index};
+use crate::views::designer::properties::{InspectorHead, InspectorTabs, change_of_index, use_tab};
 use crate::views::designer::tasks;
 
 fn metric_of(label: &str) -> VectorMetric {
@@ -363,10 +363,13 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
     let change_id = change_of_index(&pending, &name).map(|c| c.id.clone());
-    let (tab, error, staging) = {
+    let (error, staging) = {
         let s = state.read();
-        (s.tab, s.form_error.clone(), s.staging)
+        (s.form_error.clone(), s.staging)
     };
+    // An index a staged collection brings is a draft with no change of its own.
+    let draft = index.state.is_draft();
+    let (tab, ddl) = use_tab(draft);
     let form = IndexForm::of(&index, change_id.as_deref().unwrap_or_default());
     let editable = change_id.is_some();
     let lines = ddl::index_lines(&index);
@@ -411,7 +414,7 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 title: index.name.clone(),
                 state: index.state,
             }
-            InspectorTabs {}
+            InspectorTabs { active: tab, ddl }
             match tab {
                 InspectorTab::Definition => rsx! {
                     div { class: "insp-form",
@@ -426,14 +429,16 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                         if let Some(e) = error {
                             div { class: "field-error", role: "alert", "{e}" }
                         }
-                        div { class: "insp-label", "DDL preview" }
-                        Ddl { lines }
+                        if ddl {
+                            div { class: "insp-label", "DDL preview" }
+                            Ddl { lines }
+                        }
                     }
                 },
                 InspectorTab::Ddl => rsx! {
                     div { class: "insp-form",
                         Ddl { lines }
-                        if !editable {
+                        if !draft {
                             p { class: "insp-sub",
                                 "Generated from the catalog. The server does not store the statement."
                             }
@@ -442,12 +447,14 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 },
             }
             div { class: "inspector-note insp-note",
-                if editable {
+                if draft {
                     span { class: "insp-status",
                         crate::components::icon::Ico { icon: crate::components::icon::Icon::Info, size: 16 }
                         "Not applied to database"
                     }
-                    button { class: "link-btn", onclick: discard, "Discard draft" }
+                    if editable {
+                        button { class: "link-btn", onclick: discard, "Discard draft" }
+                    }
                 } else {
                     span { class: "insp-status",
                         crate::components::icon::Ico { icon: crate::components::icon::Icon::CircleCheck, size: 16 }
@@ -462,5 +469,76 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::collection::Attached;
+    use crate::models::designer::new::NewCollection;
+    use crate::models::schema::FieldType;
+    use crate::services::nodedb::NodeDbConnectionService;
+    use crate::state::caps::designer::DesignerCaps;
+    use crate::state::connection::ActiveConnection;
+    use crate::state::gates::test_caps;
+
+    fn render(caps: DesignerCaps, applied: bool) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Seed(DesignerCaps, bool);
+        fn app(seed: Seed) -> Element {
+            let mut caps = test_caps();
+            caps.designer_caps = seed.0;
+            use_context_provider(|| {
+                Signal::new(Some(ActiveConnection {
+                    name: "c".into(),
+                    sub: String::new(),
+                    display_name: "alice".into(),
+                    user: "alice".into(),
+                    role: "readwrite".into(),
+                    capabilities: caps,
+                    current_database: "default".into(),
+                }))
+            });
+            // The tab stays open from an object that has one.
+            use_context_provider(|| {
+                Signal::new(DesignerState {
+                    tab: InspectorTab::Ddl,
+                    ..DesignerState::default()
+                })
+            });
+            use_context_provider(|| Rc::new(NodeDbConnectionService::default()) as Rc<dyn Backend>);
+            let mut form = NewCollection::blank("default");
+            form.name = "a".into();
+            form.add_field("body", FieldType::String { max: None }, false, false);
+            form.set_attached(Attached::FullText, true);
+            let mut c = form.to_design();
+            if seed.1 {
+                c = c.applied();
+            }
+            let schema = DesignSchema {
+                collections: vec![c],
+                ..DesignSchema::default()
+            };
+            rsx! { IndexInspector { name: "idx_a_body", schema, pending: vec![] } }
+        }
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, applied));
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    /// NodeDB returns no DDL of an object, so Studio shows none of its own
+    /// for one that exists. A staged one shows what goes out.
+    #[test]
+    fn an_index_that_exists_on_a_server_shows_no_statement() {
+        let real = DesignerCaps::nodedb_0_7();
+        let html = render(real, true);
+        assert!(html.contains("Applied to database"), "{html}");
+        assert!(!html.contains("DDL") && !html.contains("CREATE"), "{html}");
+        let html = render(real, false);
+        assert!(html.contains("Not applied to database"), "{html}");
+        assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
+        let html = render(DesignerCaps::all(), true);
+        assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
     }
 }

@@ -147,32 +147,10 @@ fn index_of(i: &DesignIndex) -> Result<Statement, String> {
     })
 }
 
-/// The statement that makes `i`, for a preview. What the catalog does not
-/// list is said in a comment, never guessed.
+/// The statement that makes `i`, for a preview. Blank while the form lacks
+/// a part.
 pub fn index_lines(i: &DesignIndex) -> Vec<String> {
-    if let Some(kind) = &i.declared {
-        return vec![format!(
-            "-- Index {} on {} is {kind}. Studio has no statement for that kind.",
-            i.name,
-            i.fields.join(", ")
-        )];
-    }
-    let mut out = Vec::new();
-    if i.kind == IndexKind::Secondary && i.unique.is_none() {
-        out.push(format!(
-            "-- NodeDB does not report whether {} is unique.",
-            i.name
-        ));
-    }
-    match index_of(i) {
-        Ok(s) => out.extend(s.lines()),
-        Err(_) if i.kind == IndexKind::Vector && !i.state.is_draft() => out.push(format!(
-            "-- {}: the catalog does not list the metric and dimension of a vector index.",
-            i.name
-        )),
-        Err(_) => {}
-    }
-    out
+    index_of(i).map_or_else(|_| Vec::new(), |s| s.lines().collect())
 }
 
 /// The name of the `n`th check of `collection`, from 1.
@@ -184,7 +162,7 @@ fn check_name(collection: &str, n: usize) -> String {
 /// and the indexes its constraints and capabilities need.
 fn create_collection(new: &NewCollection) -> Result<Vec<Statement>, String> {
     let design = new.to_design();
-    let mut out = definition(&new.name, new.profile(), &design.fields, true)?;
+    let mut out = definition(&new.name, new.profile(), &design.fields)?;
     // NodeDB refuses a CHECK inside CREATE COLLECTION.
     let checks = new.constraints.iter().filter_map(|c| match c {
         Constraint::Check { expression, .. } => Some(expression.trim()),
@@ -210,27 +188,13 @@ fn create_collection(new: &NewCollection) -> Result<Vec<Statement>, String> {
 }
 
 /// The statements that recreate an applied collection, for the Properties
-/// DDL tab. Generated from the catalog read, not stored by the server. What
-/// Studio does not know is a comment in the server's own words.
+/// DDL tab. The mock knows every part of one. A NodeDB server does not list
+/// them all, so the tab is not there (`DesignerCaps::ddl`).
 pub fn describe(c: &DesignCollection) -> Vec<String> {
-    let mut out = vec![
-        "-- Not shown: column defaults and other column options, checks, and typeguard checks."
-            .to_string(),
-    ];
-    let (known, unknown): (Vec<_>, Vec<_>) = c.fields.iter().cloned().partition(DesignField::known);
-    out.extend(unknown.iter().map(|f| {
-        format!(
-            "-- Field {} is {}. Studio has no type for it, so the statement leaves it out.",
-            f.name(),
-            f.type_word()
-        )
-    }));
-    // A flexible collection can declare columns and have no typeguard.
-    let guarded = c.heading.is_some();
-    match definition(c.name(), c.profile(), &known, guarded) {
-        Ok(made) => out.extend(script(&made)),
+    let mut out = match definition(c.name(), c.profile(), &c.fields) {
+        Ok(made) => script(&made),
         Err(why) => return vec![format!("-- {why}")],
-    }
+    };
     for index in &c.indexes {
         let lines = index_lines(index);
         if !lines.is_empty() {
@@ -242,8 +206,7 @@ pub fn describe(c: &DesignCollection) -> Vec<String> {
 }
 
 fn column(f: &DesignField) -> String {
-    let ty = f.declared.clone().unwrap_or_else(|| f.ty().ddl());
-    let mut s = format!("{} {ty}", f.name());
+    let mut s = format!("{} {}", f.name(), f.ty().ddl());
     if f.primary {
         s.push_str(" PRIMARY KEY");
     } else if f.schema.required {
@@ -255,13 +218,12 @@ fn column(f: &DesignField) -> String {
     s
 }
 
-/// The create, and for a `guarded` flexible document the typeguard that
-/// enforces its declared fields.
+/// The create, and for a flexible document the typeguard that enforces its
+/// declared fields.
 fn definition(
     name: &str,
     profile: Profile,
     fields: &[DesignField],
-    guarded: bool,
 ) -> Result<Vec<Statement>, String> {
     let list = |rows: Vec<String>| rows.join(",\n  ");
     let create = |sql: String| Statement {
@@ -270,17 +232,10 @@ fn definition(
     };
     let engine = match profile {
         Profile::Document => {
-            if !guarded && !fields.is_empty() {
-                let columns = list(fields.iter().map(column).collect());
-                return Ok(vec![create(format!(
-                    "CREATE COLLECTION {name} (\n  {columns}\n)"
-                ))]);
-            }
             let mut out = vec![create(format!("CREATE COLLECTION {name}"))];
             if !fields.is_empty() {
                 let guards = fields.iter().map(|f| {
-                    let ty = (f.declared.clone())
-                        .unwrap_or_else(|| f.ty().ddl().replace("TEXT", "STRING"));
+                    let ty = f.ty().ddl().replace("TEXT", "STRING");
                     let required = if f.schema.required || f.primary {
                         " REQUIRED"
                     } else {
@@ -456,45 +411,14 @@ mod tests {
         assert!(index_of(&index(IndexKind::Spatial)).is_err());
     }
 
-    /// What the catalog does not list is a comment, never a guess.
+    /// A vector field without a dimension fits no statement yet.
     #[test]
-    fn an_applied_index_says_what_the_catalog_does_not_list() {
-        let mut secondary = index(IndexKind::Secondary);
-        secondary.unique = None;
-        assert_eq!(
-            index_lines(&secondary),
-            [
-                "-- NodeDB does not report whether idx_articles_body is unique.",
-                "CREATE INDEX idx_articles_body ON articles(body);"
-            ]
-        );
-        let vector = DesignIndex {
+    fn a_draft_index_that_lacks_a_part_shows_no_statement() {
+        let draft = DesignIndex {
             vector: None,
-            state: ObjectState::Applied,
             ..index(IndexKind::Vector)
         };
-        let lines = index_lines(&vector);
-        assert!(lines.len() == 1 && lines[0].starts_with("-- "), "{lines:?}");
-        // A draft without a dimension shows nothing: no field fits it yet.
-        let draft = DesignIndex {
-            state: ObjectState::Draft,
-            ..vector
-        };
         assert!(index_lines(&draft).is_empty());
-    }
-
-    /// A flexible collection can declare columns with no typeguard.
-    #[test]
-    fn a_flexible_collection_without_a_typeguard_shows_none() {
-        let mut c = shipments().to_design();
-        c.collection.profile = Profile::Document;
-        assert!(
-            describe(&c)
-                .join("\n")
-                .contains("\nCREATE COLLECTION shipments (\n  id UUID PRIMARY KEY,")
-        );
-        c.heading = Some(crate::models::designer::FieldsHeading::Declared);
-        assert!(describe(&c).join("\n").contains("CREATE TYPEGUARD"));
     }
 
     #[test]

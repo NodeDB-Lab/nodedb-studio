@@ -222,7 +222,6 @@ pub(super) fn revision(key: &DesignKey, schema: &DesignSchema, pending: &[Pendin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::designer::ddl;
     use crate::models::schema::IndexKind;
 
     fn t(columns: &[&str], rows: &[&[&str]]) -> Table {
@@ -338,7 +337,10 @@ mod tests {
 
     /// Each text is what 0.7.0 lists, checked live.
     #[test]
-    fn the_ddl_of_a_collection_invents_nothing() {
+    fn a_type_studio_has_no_word_for_keeps_the_servers() {
+        let words = |fields: &[DesignField]| -> Vec<String> {
+            fields.iter().map(DesignField::type_word).collect()
+        };
         let strict = drawn(
             &[
                 &["id", "TEXT PRIMARY KEY", "false", "true"],
@@ -349,18 +351,13 @@ mod tests {
             ],
             Vec::new(),
         );
-        let lines = ddl::describe(&strict);
-        assert!(lines[0].starts_with("-- Not shown: column defaults"));
-        let text = lines.join("\n");
-        assert!(
-            text.contains(
-                "CREATE COLLECTION a (\n  id TEXT PRIMARY KEY,\n  n BIGINT,\n  p DECIMAL(10, 2) NOT NULL\n)"
-            ),
-            "{text}"
+        assert_eq!(
+            words(&strict.fields),
+            ["TEXT", "BIGINT", "DECIMAL(10, 2)", "DURATION"]
         );
-        assert!(text.contains("\n-- Field d is DURATION."), "{text}");
-        assert_eq!(text.matches("CREATE INDEX").count(), 1, "{text}");
-        assert!(text.contains("\n-- Index so on body is sorted."), "{text}");
+        let sorted = strict.index("so").expect("listed");
+        assert_eq!(sorted.summary(), "sorted · body");
+        assert_eq!(sorted.choice(), None);
 
         let guard = guarded(&t(
             &GUARD,
@@ -372,25 +369,12 @@ mod tests {
             ],
         ))
         .expect("typeguard");
+        assert_eq!(
+            words(&guard),
+            ["TEXT", "STRING|NULL", "ARRAY<STRING>", "INT|STRING"]
+        );
         // A nullable string takes a full-text index.
         assert_eq!(guard[1].ty(), FieldType::String { max: None });
-        let bare: &[&[&str]] = &[
-            &["id", "TEXT", "false", "true"],
-            &["document", "JSON", "true", "false"],
-            &["__storage", "document_schemaless", "false", "false"],
-        ];
-        let text = ddl::describe(&drawn(bare, guard)).join("\n");
-        assert!(
-            text.contains("CREATE TYPEGUARD ON a (\n  id STRING REQUIRED,\n  body STRING|NULL\n)"),
-            "{text}"
-        );
-        for said in [
-            "-- Field tags is ARRAY<STRING>.",
-            "-- Field age is INT|STRING.",
-        ] {
-            assert!(text.contains(said), "{text}");
-        }
-        assert!(!text.contains("JSON"), "{text}");
     }
 
     #[test]

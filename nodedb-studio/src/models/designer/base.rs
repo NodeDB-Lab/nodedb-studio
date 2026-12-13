@@ -110,16 +110,6 @@ impl DesignField {
         self.declared.clone().unwrap_or_else(|| self.ty().keyword())
     }
 
-    /// Whether Studio has a type for what the server declares. Any other
-    /// type reads as JSON.
-    pub fn known(&self) -> bool {
-        self.ty() != FieldType::Json
-            || self
-                .declared
-                .as_ref()
-                .is_none_or(|d| d.to_ascii_uppercase().starts_with("JSON"))
-    }
-
     /// The markers a row shows. A primary key implies not null, so it
     /// shows `PK` alone.
     pub fn flags(&self, profile: Profile) -> Vec<FieldFlag> {

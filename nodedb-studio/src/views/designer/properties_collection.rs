@@ -19,12 +19,16 @@ use crate::state::gates::use_caps;
 use crate::state::workspace::Workspace;
 use crate::views::designer::card::{index_icon, letter_tone};
 use crate::views::designer::ddl_view::Ddl;
-use crate::views::designer::properties::{InspectorHead, InspectorTabs};
+use crate::views::designer::properties::{InspectorHead, InspectorTabs, use_tab};
 use crate::views::designer::tasks;
 use crate::views::designer::toolbar::{open_index_form, open_reference_form};
 
 #[component]
-pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
+pub fn CollectionInspector(
+    name: String,
+    schema: DesignSchema,
+    pending: Vec<PendingChange>,
+) -> Element {
     let nav = use_navigator();
     let mut state = use_context::<Signal<DesignerState>>();
     let mut layout = use_context::<Signal<Workspace>>();
@@ -34,13 +38,22 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
     let references = designer_caps(use_caps().as_ref()).references;
-    let tab = state.read().tab;
+    let (tab, ddl) = use_tab(c.state.is_draft());
     let profile = c.profile();
     let rows = c
         .collection
         .rows
         .map_or("Not reported".to_string(), thousands);
-    let lines = ddl::describe(&c);
+    // A staged one shows the statements that go out.
+    let staged = (pending.into_iter())
+        .find(|p| matches!(&p.kind, ChangeKind::CreateCollection(n) if n.name == name))
+        .filter(|_| c.state.is_draft());
+    let lines = match staged {
+        Some(change) => (ddl::blocks(&[change]).0.into_iter())
+            .flat_map(|b| b.lines)
+            .collect(),
+        None => ddl::describe(&c),
+    };
     let (s1, s2, owner, owner2) = (schema.clone(), schema.clone(), name.clone(), name.clone());
     rsx! {
         div { class: "inspector",
@@ -50,7 +63,7 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
                 title: c.name().to_string(),
                 state: c.state,
             }
-            InspectorTabs {}
+            InspectorTabs { active: tab, ddl }
             match tab {
                 InspectorTab::Definition => rsx! {
                     div { class: "kv insp-kv",
@@ -143,8 +156,10 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
                 InspectorTab::Ddl => rsx! {
                     div { class: "insp-form",
                         Ddl { lines }
-                        p { class: "insp-sub",
-                            "Generated from the catalog. The server does not store the statement."
+                        if !c.state.is_draft() {
+                            p { class: "insp-sub",
+                                "Generated from the catalog. The server does not store the statement."
+                            }
                         }
                     }
                 },
@@ -167,7 +182,7 @@ pub fn ReferenceInspector(
     let staged = pending
         .iter()
         .any(|p| p.id == id && matches!(p.kind, ChangeKind::AddReference(_)));
-    let tab = state.read().tab;
+    let (tab, ddl) = use_tab(r.state.is_draft());
     let discard = {
         let (backend, id) = (backend.clone(), id.clone());
         move |_| {
@@ -183,7 +198,7 @@ pub fn ReferenceInspector(
                 title: r.label(),
                 state: r.state,
             }
-            InspectorTabs {}
+            InspectorTabs { active: tab, ddl }
             match tab {
                 InspectorTab::Definition => rsx! {
                     div { class: "kv insp-kv",

@@ -432,6 +432,15 @@ mod tests {
             .push(DesignField::new("Body", TEXT));
         let e = why(check(&schema, on(IndexChoice::Secondary, "Body")));
         assert!(e.contains("field name `Body`"), "{e}");
+        // Neither does a bare name reach a collection that needs quotes.
+        schema.collections[0].collection.name = "My Coll".into();
+        let mut quoted = on(IndexChoice::Secondary, "body");
+        if let ChangeKind::CreateIndex(i) = &mut quoted {
+            i.collection = "My Coll".into();
+        }
+        let e = why(check(&schema, quoted));
+        assert!(e.contains("collection name `My Coll`"), "{e}");
+        let schema = holding(Profile::DocumentStrict);
         let mut two = on(IndexChoice::Secondary, "body");
         if let ChangeKind::CreateIndex(i) = &mut two {
             i.fields.push("id".into());

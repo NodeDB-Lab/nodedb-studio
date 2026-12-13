@@ -7,7 +7,9 @@ use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize};
 use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::{DesignSchema, ObjectState};
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{DesignerState, Inspector, InspectorTab, Target};
+use crate::state::gates::use_caps;
 use crate::views::designer::properties_collection::{CollectionInspector, ReferenceInspector};
 use crate::views::designer::properties_index::{IndexInspector, NewIndexForm, NewReferenceForm};
 
@@ -33,14 +35,21 @@ pub fn InspectorHead(icon: Icon, kind: String, title: String, state: ObjectState
     }
 }
 
+/// The open tab of an object, and whether it has a DDL tab: a staged one
+/// has, and one that exists where the server knows its statement.
+pub fn use_tab(draft: bool) -> (InspectorTab, bool) {
+    let ddl = draft || designer_caps(use_caps().as_ref()).ddl;
+    let tab = use_context::<Signal<DesignerState>>().read().tab;
+    (if ddl { tab } else { InspectorTab::Definition }, ddl)
+}
+
 /// Definition and DDL.
 #[component]
-pub fn InspectorTabs() -> Element {
+pub fn InspectorTabs(active: InspectorTab, ddl: bool) -> Element {
     let mut state = use_context::<Signal<DesignerState>>();
-    let active = state.read().tab;
     rsx! {
         div { class: "tab-bar sub insp-tabs", role: "tablist",
-            for tab in InspectorTab::ALL {
+            for tab in InspectorTab::ALL.into_iter().filter(|t| ddl || *t != InspectorTab::Ddl) {
                 button {
                     key: "{tab.label()}",
                     class: if tab == active { "tab active" } else { "tab" },
@@ -79,7 +88,7 @@ pub fn PropertiesPanel(schema: DesignSchema, pending: Vec<PendingChange>) -> Ele
                 Inspector::NewReference(form) => rsx! { NewReferenceForm { form, schema } },
                 Inspector::Selection => match selected {
                     Some(Target::Index(name)) => rsx! { IndexInspector { name, schema, pending } },
-                    Some(Target::Collection(name)) => rsx! { CollectionInspector { name, schema } },
+                    Some(Target::Collection(name)) => rsx! { CollectionInspector { name, schema, pending } },
                     Some(Target::Reference(id)) => rsx! { ReferenceInspector { id, schema, pending } },
                     None => rsx! {
                         div { class: "async-empty",
