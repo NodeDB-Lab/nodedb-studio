@@ -11,14 +11,16 @@ use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
 use crate::models::collection::{Attached, Collection};
-use crate::models::format::date;
-use crate::models::graph::{GraphEdge, GraphNode, GraphPath, GraphResult, value_text};
+use crate::models::graph::{GraphEdge, GraphNode, GraphResult, value_text};
 use crate::routes::Route;
 use crate::services::backend::Backend;
 use crate::state::explorer::{
     CollectionTab, RecordView, Selected, select_collection, select_record,
 };
 use crate::state::graph::{CanvasState, EXPAND_LIMIT, Notice, PATH_HOPS, Pick, target_kind};
+use crate::views::graph::facts::{
+    EDGE_UNREAD, PathSteps, edge_date, node_rows, step_label, step_other,
+};
 use crate::views::graph::glyphs::{LegendShape, kind_tone};
 
 /// Which sections the inspector shows.
@@ -28,93 +30,6 @@ pub enum Flavor {
     Selection,
     /// The Builder tab: actions, Open record, and the node's relations.
     Details,
-}
-
-/// The properties a node lists, without the name its title already shows.
-fn rows(node: &GraphNode) -> Vec<(String, String)> {
-    let mut out = vec![("_id".to_string(), node.id().to_string())];
-    match &node.properties {
-        None => out.push(("properties".to_string(), NODE_UNREAD.to_string())),
-        Some(properties) => {
-            for (k, v) in properties {
-                if k == "name" && node.name.is_some() {
-                    continue;
-                }
-                out.push((k.clone(), value_text(v)));
-            }
-        }
-    }
-    out.push((
-        "degree".to_string(),
-        node.degree.map_or_else(
-            || "Not reported".to_string(),
-            |d| format!("out: {} · in: {}", d.out, d.inbound),
-        ),
-    ));
-    out
-}
-
-/// What stands in for properties a graph read does not bring.
-const NODE_UNREAD: &str = "Not read here. Open the record.";
-const EDGE_UNREAD: &str = "Not read here. Expand either end.";
-
-/// `User(u44182)`, or the bare id of a node with no reported kind.
-fn step_label(graph: &GraphResult, path: &str) -> String {
-    graph.node(path).map_or_else(
-        || path.to_string(),
-        |n| match n.kind {
-            Some(k) => format!("{}({})", k.label(), n.id()),
-            None => n.id().to_string(),
-        },
-    )
-}
-
-fn edge_date(e: &GraphEdge) -> String {
-    e.properties
-        .iter()
-        .flatten()
-        .find(|(k, _)| k == "created_at")
-        .and_then(|(_, v)| match v {
-            nodedb_types::Value::DateTime(t) | nodedb_types::Value::NaiveDateTime(t) => {
-                Some(date(t.unix_secs(), 0))
-            }
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-#[component]
-fn PathSteps(graph: GraphResult, path: GraphPath) -> Element {
-    rsx! {
-        ol { class: "path-steps",
-            for (i, node) in path.nodes.iter().enumerate() {
-                {
-                    let kind = graph.node(node).and_then(|n| n.kind);
-                    let relation = path
-                        .edges
-                        .get(i)
-                        .and_then(|id| graph.edge(id))
-                        .map(|e| e.relation.clone());
-                    rsx! {
-                        li { key: "{node}",
-                            span { class: "path-node",
-                                if let Some(k) = kind {
-                                    LegendShape { kind: k }
-                                }
-                                "{step_label(&graph, node)}"
-                            }
-                            if let Some(rel) = relation {
-                                span { class: "path-hop",
-                                    Ico { icon: Icon::ArrowDown, size: 14 }
-                                    span { class: "badge gray", "{rel}" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[component]
@@ -381,7 +296,7 @@ pub fn GraphInspector(
                 h3 { class: "inspector-title", "{title}" }
             }
             div { class: "kv",
-                for (k, v) in rows(&node) {
+                for (k, v) in node_rows(&node) {
                     div { key: "{k}", class: "kv-row",
                         span { "{k}" }
                         span { class: "mono", "{v}" }
@@ -503,10 +418,4 @@ pub fn GraphInspector(
             }
         }
     }
-}
-
-/// The id at the far end of `e` from `path`.
-fn step_other(e: &GraphEdge, path: &str) -> String {
-    let other = if e.from == path { &e.to } else { &e.from };
-    other.rsplit('/').next().unwrap_or(other).to_string()
 }
