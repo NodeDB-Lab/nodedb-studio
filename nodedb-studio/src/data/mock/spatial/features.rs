@@ -2,7 +2,6 @@
 //! a validity check.
 
 use nodedb_types::Value;
-use nodedb_types::geometry::Geometry;
 
 use crate::data::mock::Overlay;
 use crate::data::mock::explorer::{all_records, collection_schema, plain_text};
@@ -19,16 +18,7 @@ pub(super) fn shape_of(value: &Value) -> Option<Shape> {
     let Value::Geometry(g) = value else {
         return None;
     };
-    match g.geometry() {
-        Geometry::Point { coordinates } => Some(Shape::Point(coordinates[0], coordinates[1])),
-        Geometry::Polygon { coordinates } => Some(Shape::Polygon(
-            coordinates
-                .iter()
-                .map(|ring| ring.iter().map(|c| (c[0], c[1])).collect())
-                .collect(),
-        )),
-        _ => None,
-    }
+    Shape::of_geometry(g.geometry())
 }
 
 fn unknown_source(source: &SourceRef) -> StudioError {
