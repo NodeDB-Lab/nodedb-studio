@@ -75,17 +75,15 @@ pub fn DetailsBody(index: Option<SearchIndex>, tab: IndexTab) -> Element {
                 }
             }
             div { class: "srch-details-actions",
-                if caps.designer {
-                    button {
-                        class: "btn",
-                        title: "Open {ix.name} in the Designer, where its definition changes",
-                        onclick: {
-                            let name = name.clone();
-                            move |_| open_index_in_designer(designer, nav, &name)
-                        },
-                        Ico { icon: Icon::ExternalLink, size: 16 }
-                        "Open in Designer"
-                    }
+                button {
+                    class: "btn",
+                    title: "Show {ix.name} in the Designer",
+                    onclick: {
+                        let name = name.clone();
+                        move |_| open_index_in_designer(designer, nav, &name)
+                    },
+                    Ico { icon: Icon::ExternalLink, size: 16 }
+                    "Open in Designer"
                 }
                 if caps.index_reports {
                     button {

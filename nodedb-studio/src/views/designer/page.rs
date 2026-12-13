@@ -11,8 +11,8 @@ use dioxus::prelude::*;
 
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::panel::{ResizeHandle, Side};
-use crate::models::designer::DesignSchema;
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
 use crate::state::designer::DesignerState;
 use crate::state::workspace::Workspace;
 use crate::views::designer::canvas::Canvas;
@@ -45,18 +45,29 @@ pub fn DesignerPage() -> Element {
             async move { backend.pending_changes().await }
         }
     });
+    // A review reads the whole catalog, so it runs only for the open panel.
+    let reviewing = use_memo(move || state.read().review.is_some());
     let mut review = use_resource({
         let backend = backend.clone();
         move || {
             let backend = backend.clone();
-            let (_conn, _epoch) = (conn(), epoch());
-            async move { backend.review_changes().await }
+            let (_conn, _epoch, open) = (conn(), epoch(), reviewing());
+            async move {
+                if !open {
+                    std::future::pending::<()>().await;
+                }
+                backend.review_changes().await
+            }
         }
     });
 
-    let schema_state = resource_state(&schema);
     let review_state = resource_state(&review);
-    let applied: DesignSchema = schema_state.loaded().cloned().unwrap_or_default();
+    // The last catalog stays on screen while it reloads after a write, and a
+    // database with no collection still takes the first one.
+    let read = schema.read().clone();
+    let loading = read.is_none();
+    let error = read.as_ref().and_then(|r| r.as_ref().err()).cloned();
+    let applied = read.and_then(Result::ok).unwrap_or_default();
     let staged = pending
         .read()
         .clone()
@@ -75,7 +86,7 @@ pub fn DesignerPage() -> Element {
         div { class: "page-body designer-page",
             Toolbar { schema: drawn.clone(), pending: staged.len(), database }
             div { class: "workbench designer-body",
-                if schema_state.loaded().is_some() {
+                if !loading && error.is_none() {
                     Canvas {
                         schema: drawn.clone(),
                         on_add_index: {
@@ -90,16 +101,17 @@ pub fn DesignerPage() -> Element {
                 } else {
                     div { class: "designer-canvas",
                         AsyncView {
-                            loading: schema_state.is_loading(),
+                            loading,
                             empty: false,
-                            error: schema_state.error_message(),
-                            retriable: schema_state.is_retriable(),
+                            error: error.as_ref().map(StudioError::to_string),
+                            retriable: error.as_ref().is_some_and(StudioError::is_retriable),
                             on_retry: move |_| schema.restart(),
                         }
                     }
                 }
                 if let Some(rs) = review_open {
                     ReviewPanel {
+                        catalog: applied.clone(),
                         pending: staged.clone(),
                         review: review_state,
                         state_of: rs,

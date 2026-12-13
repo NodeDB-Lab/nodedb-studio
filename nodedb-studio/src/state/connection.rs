@@ -91,6 +91,9 @@ pub struct Capabilities {
     /// The parts of the Spatial page the server can serve.
     #[serde(default = "crate::state::caps::spatial::SpatialCaps::all")]
     pub spatial_caps: crate::state::caps::spatial::SpatialCaps,
+    /// The parts of the Designer the server can serve.
+    #[serde(default = "crate::state::caps::designer::DesignerCaps::all")]
+    pub designer_caps: crate::state::caps::designer::DesignerCaps,
 }
 
 fn yes() -> bool {
@@ -314,6 +317,7 @@ mod tests {
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
             graph_caps: crate::state::caps::graph::GraphCaps::all(),
             spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
+            designer_caps: crate::state::caps::designer::DesignerCaps::all(),
         }
     }
 

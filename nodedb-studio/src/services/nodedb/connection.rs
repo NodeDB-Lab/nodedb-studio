@@ -35,13 +35,13 @@ struct Probe {
 }
 
 /// Who the server says the session is.
-struct Identity {
+pub(super) struct Identity {
     user: String,
     /// The tenant the user belongs to. Two tenants can each have a user of
     /// the same name.
     tenant_id: String,
     /// The role line: `superuser`, or the roles the user holds.
-    role: String,
+    pub(super) role: String,
     /// A superuser or a tenant admin. Only they may list databases.
     admin: bool,
 }
@@ -91,7 +91,7 @@ fn database_name(saved: &str) -> String {
     }
 }
 
-async fn identity_of(client: &NativeClient) -> Result<Identity, StudioError> {
+pub(super) async fn identity_of(client: &NativeClient) -> Result<Identity, StudioError> {
     let table = to_table(&client.query("SHOW SESSION").await?);
     let rows = decode_rows(
         &table,
@@ -309,6 +309,7 @@ impl ConnectionService for NodeDbConnectionService {
                 // Cypher patterns, neighbors and paths as 0.7.0 serves them.
                 graph_caps: crate::state::caps::graph::GraphCaps::nodedb_0_7(),
                 spatial_caps: crate::state::caps::spatial::SpatialCaps::nodedb_0_7(),
+                designer_caps: crate::state::caps::designer::DesignerCaps::nodedb_0_7(),
             },
             current_database: database,
         })

@@ -7,8 +7,10 @@ use crate::models::collection::Profile;
 use crate::models::designer::{DesignCollection, DesignIndex};
 use crate::models::schema::IndexKind;
 use crate::routes::Route;
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::Target;
 use crate::state::explorer::{RecordView, Selected, select_collection};
+use crate::state::gates::use_caps;
 use crate::views::designer::layout::{FIELD_H, HEADER_H, INDEX_H, SECTION_H, SETTINGS_H};
 
 /// The tone of the one-letter square. Strict is amber, as the design shows.
@@ -28,8 +30,8 @@ pub fn index_icon(i: &DesignIndex) -> Icon {
     match (i.kind, i.unique) {
         (IndexKind::Vector, _) => Icon::Grid3x3,
         (IndexKind::FullText, _) => Icon::Search,
-        (IndexKind::Secondary, true) => Icon::Key,
-        (IndexKind::Secondary, false) | (IndexKind::Primary, _) => Icon::Hash,
+        (IndexKind::Secondary, Some(true)) => Icon::Key,
+        (IndexKind::Secondary, Some(false) | None) | (IndexKind::Primary, _) => Icon::Hash,
         (IndexKind::Spatial, _) => Icon::MapPin,
     }
 }
@@ -50,6 +52,7 @@ pub fn Card(
     let mut explorer = use_context::<Signal<Option<Selected>>>();
     let mut view = use_context::<Signal<RecordView>>();
     let mut menu = use_signal(|| false);
+    let references = designer_caps(use_caps().as_ref()).references;
     let name = collection.name().to_string();
     let profile = collection.profile();
     let card_selected = selected == Some(Target::Collection(name.clone()))
@@ -120,18 +123,20 @@ pub fn Card(
                                 Ico { icon: Icon::Plus, size: 16 }
                                 "Add index"
                             }
-                            button {
-                                class: "menu-item",
-                                role: "menuitem",
-                                onclick: {
-                                    let name = name.clone();
-                                    move |_| {
-                                        menu.set(false);
-                                        on_add_reference.call(name.clone());
-                                    }
-                                },
-                                Ico { icon: Icon::Link, size: 16 }
-                                "Add reference"
+                            if references {
+                                button {
+                                    class: "menu-item",
+                                    role: "menuitem",
+                                    onclick: {
+                                        let name = name.clone();
+                                        move |_| {
+                                            menu.set(false);
+                                            on_add_reference.call(name.clone());
+                                        }
+                                    },
+                                    Ico { icon: Icon::Link, size: 16 }
+                                    "Add reference"
+                                }
                             }
                             button {
                                 class: "menu-item",
@@ -164,7 +169,7 @@ pub fn Card(
                         move |_| on_select.call(Target::Collection(name.clone()))
                     },
                     span { class: "dcard-fname", "{f.name()}" }
-                    span { class: "dcard-ftype", "{f.ty().keyword()}" }
+                    span { class: "dcard-ftype", "{f.type_word()}" }
                     span { class: "dcard-flags",
                         for flag in f.flags(profile) {
                             span { key: "{flag.label()}", class: "badge", "{flag.label()}" }

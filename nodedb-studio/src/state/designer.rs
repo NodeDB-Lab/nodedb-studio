@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::form::{IndexForm, ReferenceForm};
 use crate::models::designer::new::{ConstraintKind, NewCollection};
 
@@ -16,6 +17,17 @@ pub enum Target {
     Index(String),
     /// A reference, by its id (a staged one by its change id).
     Reference(String),
+}
+
+impl Target {
+    /// The object a staged change makes.
+    pub fn of(change: &PendingChange) -> Self {
+        match &change.kind {
+            ChangeKind::CreateCollection(c) => Target::Collection(c.name.clone()),
+            ChangeKind::CreateIndex(i) => Target::Index(i.name.clone()),
+            ChangeKind::AddReference(_) => Target::Reference(change.id.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,6 +157,9 @@ pub struct DesignerState {
     pub zoom: u16,
     pub create: Option<CreateState>,
     pub review: Option<ReviewState>,
+    /// A Properties form is staging. The button or field that starts it
+    /// claims this, and the forms wait.
+    pub staging: bool,
     /// Bumped after a write, so the reads that depend on it run again.
     pub epoch: u32,
     /// One line about the last action: a copy, a refusal.
@@ -162,6 +177,7 @@ impl Default for DesignerState {
             zoom: 100,
             create: None,
             review: None,
+            staging: false,
             epoch: 0,
             notice: None,
             form_error: None,
@@ -205,6 +221,50 @@ impl DesignerState {
         self.form_error = None;
     }
 
+    /// What Properties shows. A task notes it before it waits.
+    pub fn shown(&self) -> (Inspector, Option<Target>) {
+        (self.inspector.clone(), self.selected.clone())
+    }
+
+    /// A change the Properties form `form` made ended its staging: Properties
+    /// selects its object, or shows the error under the form. Another form
+    /// opened meanwhile stays as it is.
+    pub fn staged(&mut self, form: &(Inspector, Option<Target>), ended: Result<Target, String>) {
+        self.staging = false;
+        let mine = self.shown() == *form;
+        match ended {
+            Ok(target) => {
+                if mine {
+                    self.select(target);
+                }
+                self.bump();
+            }
+            Err(e) if mine => self.form_error = Some(e),
+            Err(e) => self.notice = Some(format!("Not staged: {e}")),
+        }
+    }
+
+    /// The create form `form` ended its staging. Its drawer closes and the
+    /// review opens, or the error shows in it. A draft the user opened
+    /// meanwhile stays as it is.
+    pub fn created(&mut self, form: &NewCollection, ended: Result<(), String>) {
+        let mine = (self.create.as_ref()).is_some_and(|c| c.busy && c.form == *form);
+        match (ended, &mut self.create) {
+            (Err(e), Some(c)) if mine => {
+                c.busy = false;
+                c.error = Some(e);
+            }
+            (Err(e), _) => self.notice = Some(format!("{} is not staged: {e}", form.name)),
+            (Ok(()), Some(_)) if !mine => self.bump(),
+            (Ok(()), _) => {
+                self.create = None;
+                self.select(Target::Collection(form.name.clone()));
+                self.review = Some(ReviewState::default());
+                self.bump();
+            }
+        }
+    }
+
     /// Note that a write happened, so dependent reads run again.
     pub fn bump(&mut self) {
         self.epoch += 1;
@@ -214,6 +274,81 @@ impl DesignerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::designer::DesignSchema;
+
+    /// A staging that ends late closes only the draft it staged.
+    #[test]
+    fn a_late_staging_leaves_the_next_draft_open() {
+        let draft = |name: &str, busy| {
+            let mut c = CreateState::new("default");
+            (c.form.name, c.busy) = (name.into(), busy);
+            c
+        };
+        let a = draft("a", true);
+        for ended in [Ok(()), Err("taken".to_string())] {
+            for next in [draft("b", false), draft("b", true)] {
+                let mut s = DesignerState {
+                    create: Some(next.clone()),
+                    ..DesignerState::default()
+                };
+                s.created(&a.form, ended.clone());
+                assert_eq!((s.create, s.review), (Some(next), None));
+                assert_eq!(s.notice.is_some(), ended.is_err());
+            }
+        }
+        let open = || DesignerState {
+            create: Some(a.clone()),
+            ..DesignerState::default()
+        };
+        let mut s = open();
+        s.created(&a.form, Ok(()));
+        assert!(s.create.is_none() && s.review.is_some());
+        let mut s = open();
+        s.created(&a.form, Err("taken".into()));
+        let c = s.create.expect("still open");
+        assert!(!c.busy && c.error.as_deref() == Some("taken"));
+    }
+
+    /// A late end changes Properties only while it shows the same form.
+    #[test]
+    fn a_late_staging_leaves_the_next_form_alone() {
+        let schema = DesignSchema::default();
+        let new = |name: &str| {
+            let mut f = IndexForm::new(&schema, None);
+            f.name = name.into();
+            Inspector::NewIndex(f)
+        };
+        let index = |name: &str| Target::Index(name.into());
+        // What a form stages from: a new one, or a staged index in place.
+        for (inspector, selected) in [(new("a"), None), (Inspector::Selection, Some(index("old")))]
+        {
+            let mut open = DesignerState {
+                inspector,
+                selected,
+                staging: true,
+                ..DesignerState::default()
+            };
+            let form = open.shown();
+            let mut s = open.clone();
+            s.staged(&form, Ok(index("a")));
+            assert_eq!(s.shown(), (Inspector::Selection, Some(index("a"))));
+            let mut s = open.clone();
+            s.staged(&form, Err("taken".into()));
+            assert_eq!(s.form_error.as_deref(), Some("taken"));
+            assert!(s.shown() == form && !s.staging);
+
+            for next in [(new("b"), None), (Inspector::Selection, Some(index("b")))] {
+                (open.inspector, open.selected) = next.clone();
+                let mut s = open.clone();
+                s.staged(&form, Ok(index("a")));
+                assert_eq!((s.shown(), s.epoch), (next.clone(), open.epoch + 1));
+                let mut s = open.clone();
+                s.staged(&form, Err("taken".into()));
+                assert_eq!((s.shown(), s.form_error), (next, None));
+                assert_eq!(s.notice.as_deref(), Some("Not staged: taken"));
+            }
+        }
+    }
 
     #[test]
     fn zoom_steps_stop_at_the_ends() {

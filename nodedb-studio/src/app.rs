@@ -412,6 +412,7 @@ mod backend_tests {
 #[cfg(test)]
 pub(crate) mod scope_tests {
     use std::rc::Rc;
+    use std::time::Duration;
 
     use dioxus::dioxus_core::NoOpMutations;
     use dioxus::prelude::*;
@@ -462,6 +463,17 @@ pub(crate) mod scope_tests {
         let mut id = at_app::<SessionId>(dom).0;
         dom.in_runtime(|| apply_connect(&mut active.write(), &mut id.write(), result));
         dom.render_immediate(&mut NoOpMutations);
+    }
+
+    /// Draw until nothing is left to do.
+    pub(crate) async fn settle(dom: &mut VirtualDom) {
+        dom.render_immediate(&mut NoOpMutations);
+        while tokio::time::timeout(Duration::from_millis(20), dom.wait_for_work())
+            .await
+            .is_ok()
+        {
+            dom.render_immediate(&mut NoOpMutations);
+        }
     }
 
     /// State that names the open scope's objects: a Query result bound to a

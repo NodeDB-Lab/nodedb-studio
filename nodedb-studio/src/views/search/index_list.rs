@@ -9,9 +9,7 @@ use dioxus::prelude::*;
 use crate::components::icon::{Ico, Icon};
 use crate::models::search::index::{IndexState, Observed, SearchIndex};
 use crate::services::backend::Backend;
-use crate::state::caps::search::search_caps;
 use crate::state::designer::DesignerState;
-use crate::state::gates::use_caps;
 use crate::state::search::SearchUi;
 use crate::state::workspace::Workspace;
 use crate::views::search::indexes::edit;
@@ -94,7 +92,6 @@ pub fn IndexListBody(
             }
             button {
                 class: "btn primary",
-                hidden: !search_caps(use_caps().as_ref()).designer,
                 title: "Open the Designer's New index form on {collection}",
                 disabled: collection.is_empty(),
                 onclick: {

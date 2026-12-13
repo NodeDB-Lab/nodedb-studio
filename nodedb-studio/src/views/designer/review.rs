@@ -13,10 +13,14 @@ use dioxus::prelude::*;
 use crate::components::async_view::AsyncView;
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
+use crate::models::designer::DesignSchema;
 use crate::models::designer::change::{ChangeReview, DryRun, PendingChange};
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{ApplyResult, DesignerState, ReviewState, ReviewTab};
+use crate::state::gates::use_caps;
+use crate::state::staged_changes::discard_text;
 use crate::views::designer::ddl_view::Ddl;
 use crate::views::designer::tasks;
 
@@ -30,6 +34,8 @@ fn jump(anchor: &str) {
 
 #[component]
 pub fn ReviewPanel(
+    /// The schema without the staged changes.
+    catalog: DesignSchema,
     pending: Vec<PendingChange>,
     review: AsyncState<ChangeReview>,
     state_of: ReviewState,
@@ -54,10 +60,18 @@ pub fn ReviewPanel(
                     .then(|| "A staged change cannot be generated".to_string())
             })
             .or_else(|| {
-                matches!(r.dry_run, DryRun::Failed { .. }).then(|| "The dry run failed".to_string())
+                matches!(r.dry_run, DryRun::Failed { .. })
+                    .then(|| "The review found an error".to_string())
             })
             .unwrap_or_else(|| "Apply the staged changes to the database".to_string()),
         (None, _) => "Waiting for the review".to_string(),
+    };
+    let dry_run = designer_caps(use_caps().as_ref()).dry_run;
+    let checks = if dry_run { "Dry run" } else { "Checks" };
+    // A change discarded since the apply has no title, and is not staged.
+    let failed_as = |id: &String| match pending.iter().find(|c| c.id == *id) {
+        Some(c) => (c.title(), " What did not apply stays staged."),
+        None => ("A discarded change".to_string(), ""),
     };
     let reviewed = loaded.as_ref().map(|r| r.revision);
     let apply = {
@@ -66,6 +80,10 @@ pub fn ReviewPanel(
             let (backend, Some(reviewed)) = (backend.clone(), reviewed) else {
                 return;
             };
+            if let Some(r) = state.write().review.as_mut() {
+                r.busy = true;
+                r.result = None;
+            }
             spawn_forever(async move { tasks::apply(state, backend, reviewed).await });
         }
     };
@@ -95,7 +113,7 @@ pub fn ReviewPanel(
                     }
                     button {
                         class: "link-btn review-discard",
-                        disabled: n == 0,
+                        disabled: n == 0 || state_of.busy,
                         onclick: {
                             let backend = backend.clone();
                             move |_| {
@@ -150,6 +168,7 @@ pub fn ReviewPanel(
                                             }
                                             button {
                                                 class: "link-btn",
+                                                disabled: state_of.busy,
                                                 onclick: {
                                                     let (backend, id) = (backend.clone(), id.clone());
                                                     move |_| {
@@ -158,7 +177,7 @@ pub fn ReviewPanel(
                                                     }
                                                 },
                                                 Ico { icon: Icon::Trash, size: 16 }
-                                                "Remove from draft"
+                                                "{discard_text(&catalog, &pending, change)}"
                                             }
                                         }
                                     }
@@ -180,7 +199,7 @@ pub fn ReviewPanel(
                                 }
                                 jump(tab.anchor());
                             },
-                            "{tab.label()}"
+                            if tab == ReviewTab::DryRun { "{checks}" } else { "{tab.label()}" }
                         }
                     }
                 }
@@ -246,7 +265,12 @@ pub fn ReviewPanel(
                         }
                     }
                     section { id: "review-dry-run", class: "review-section",
-                        h3 { "Dry run" }
+                        h3 { "{checks}" }
+                        if !dry_run {
+                            p { class: "insp-sub",
+                                "Studio checked the names, types and engines. NodeDB has no dry run."
+                            }
+                        }
                         match r.dry_run.clone() {
                             DryRun::Completed { warnings } if warnings.is_empty() => rsx! {
                                 div { class: "review-check ok",
@@ -265,20 +289,31 @@ pub fn ReviewPanel(
                                     }
                                 }
                             },
-                            DryRun::Failed { errors } => rsx! {
+                            DryRun::Failed { errors, warnings } => rsx! {
                                 div { class: "review-check err",
                                     Ico { icon: Icon::CircleAlert, size: 16 }
-                                    "Failed. Nothing was applied."
+                                    "The checks found an error."
                                 }
                                 ul { class: "review-bullets",
                                     for e in errors.iter() {
                                         li { key: "{e}", "{e}" }
                                     }
                                 }
+                                if !warnings.is_empty() {
+                                    div { class: "review-check warn",
+                                        Ico { icon: Icon::TriangleAlert, size: 16 }
+                                        "{warnings.len()} warning(s)"
+                                    }
+                                    ul { class: "review-bullets",
+                                        for w in warnings.iter() {
+                                            li { key: "{w}", "{w}" }
+                                        }
+                                    }
+                                }
                             },
                         }
                         p { class: "insp-sub",
-                            "Statements run one after another, not as one transaction. If one fails, the ones before it stay applied."
+                            "Changes run one after another. If one fails, the ones before it stay applied."
                         }
                     }
                     if let Some(why) = r.blocked.clone() {
@@ -291,14 +326,15 @@ pub fn ReviewPanel(
                 if let Some(result) = state_of.result.clone() {
                     match result {
                         ApplyResult::Applied(_) => rsx! {},
-                        ApplyResult::Partial { applied, failed, reason } => rsx! {
-                            div { class: "callout err", role: "alert",
-                                Ico { icon: Icon::CircleAlert, size: 16 }
-                                span {
-                                    "{applied} applied, then {failed} failed: {reason} The earlier changes stay applied. The rest stay staged."
+                        ApplyResult::Partial { applied, failed, reason } => {
+                            let (title, rest) = failed_as(&failed);
+                            rsx! {
+                                div { class: "callout err", role: "alert",
+                                    Ico { icon: Icon::CircleAlert, size: 16 }
+                                    span { "{applied} applied. {title}: {reason}{rest}" }
                                 }
                             }
-                        },
+                        }
                         ApplyResult::Stale(reason) => rsx! {
                             div { class: "callout err", role: "alert",
                                 Ico { icon: Icon::CircleAlert, size: 16 }
@@ -347,5 +383,116 @@ pub fn ReviewPanel(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::nodedb::NodeDbConnectionService;
+    use crate::state::caps::designer::DesignerCaps;
+    use crate::state::connection::ActiveConnection;
+    use crate::state::gates::test_caps;
+
+    fn render(caps: DesignerCaps, dry_run: DryRun) -> String {
+        render_after(caps, dry_run, None)
+    }
+
+    fn render_after(caps: DesignerCaps, dry_run: DryRun, result: Option<ApplyResult>) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Seed(DesignerCaps, DryRun, Option<ApplyResult>);
+        fn app(seed: Seed) -> Element {
+            let mut caps = test_caps();
+            caps.designer_caps = seed.0;
+            use_context_provider(|| {
+                Signal::new(Some(ActiveConnection {
+                    name: "c".into(),
+                    sub: String::new(),
+                    display_name: "alice".into(),
+                    user: "alice".into(),
+                    role: "readwrite".into(),
+                    capabilities: caps,
+                    current_database: "default".into(),
+                }))
+            });
+            use_context_provider(|| Signal::new(DesignerState::default()));
+            use_context_provider(|| Rc::new(NodeDbConnectionService::default()) as Rc<dyn Backend>);
+            let review = ChangeReview {
+                revision: 1,
+                blocks: vec![],
+                unsupported: vec![],
+                dependents: vec![],
+                scan: None,
+                locks: None,
+                dry_run: seed.1,
+                permission: "readwrite".into(),
+                target: "default".into(),
+                blocked: None,
+            };
+            rsx! {
+                ReviewPanel {
+                    catalog: DesignSchema::default(),
+                    pending: vec![],
+                    review: AsyncState::Loaded(review),
+                    state_of: ReviewState { result: seed.2, ..ReviewState::default() },
+                    on_retry: |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, dry_run, result));
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    /// NodeDB has no dry run, so nothing on screen says the server ran one.
+    #[test]
+    fn the_review_names_who_checked() {
+        let passed = || DryRun::Completed { warnings: vec![] };
+        let html = render(DesignerCaps::nodedb_0_7(), passed());
+        assert!(
+            html.contains("Studio checked the names, types and engines. NodeDB has no dry run."),
+            "{html}"
+        );
+        assert!(!html.contains("Dry run"), "{html}");
+        assert_eq!(html.matches(NOT_REPORTED).count(), 2, "scan and locks");
+        let html = render(DesignerCaps::all(), passed());
+        assert!(html.contains("Dry run") && !html.contains("has no dry run"));
+    }
+
+    /// A change discarded while the apply ran has no title, and is not
+    /// staged.
+    #[test]
+    fn a_change_discarded_during_the_apply_is_not_called_staged() {
+        let end = ApplyResult::Partial {
+            applied: 1,
+            failed: "chg-12".into(),
+            reason: "It was not sent.".into(),
+        };
+        let passed = DryRun::Completed { warnings: vec![] };
+        let html = render_after(DesignerCaps::nodedb_0_7(), passed, Some(end));
+        assert!(
+            html.contains("1 applied. A discarded change: It was not sent."),
+            "{html}"
+        );
+        assert!(
+            !html.contains("chg-12") && !html.contains("stays staged"),
+            "{html}"
+        );
+    }
+
+    /// The checks know nothing about an earlier apply, so they do not say
+    /// what is in the database.
+    #[test]
+    fn an_error_of_the_checks_says_nothing_about_the_database() {
+        let errors = vec!["Create collection a: the name is taken.".to_string()];
+        let warnings = vec!["NodeDB says not whether it is unique.".to_string()];
+        let html = render(
+            DesignerCaps::nodedb_0_7(),
+            DryRun::Failed { errors, warnings },
+        );
+        assert!(html.contains("The checks found an error."), "{html}");
+        assert!(html.contains("not whether it is unique"), "{html}");
+        assert!(html.contains("the name is taken"));
+        assert!(!html.contains("Nothing was applied"), "{html}");
     }
 }

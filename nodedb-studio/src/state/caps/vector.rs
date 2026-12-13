@@ -10,7 +10,7 @@ use crate::state::connection::Capabilities;
 pub struct VectorCaps {
     /// The Projection tab: a sample of an index drawn in two dimensions.
     pub projection: bool,
-    /// The Designer links that create or edit a vector index.
+    /// The Designer links that edit a vector index.
     pub index_edits: bool,
 }
 
@@ -29,7 +29,7 @@ impl VectorCaps {
             // ponytail: the server has no sample statement, and Studio's
             // reduction is not wired to a read. Add it when someone asks.
             projection: false,
-            // Studio does not create, tune or drop a vector index on 0.7.
+            // Studio does not tune or drop a vector index on 0.7.
             index_edits: false,
         }
     }

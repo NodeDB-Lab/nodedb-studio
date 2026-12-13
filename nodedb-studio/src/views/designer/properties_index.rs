@@ -6,7 +6,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
-use crate::models::designer::change::PendingChange;
+use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::ddl;
 use crate::models::designer::form::{IndexForm, ReferenceForm};
 use crate::models::designer::{DesignSchema, IndexChoice, VectorMetric};
@@ -14,7 +14,7 @@ use crate::services::backend::Backend;
 use crate::state::designer::{DesignerState, Inspector, InspectorTab};
 use crate::views::designer::card::index_icon;
 use crate::views::designer::ddl_view::Ddl;
-use crate::views::designer::properties::{InspectorHead, InspectorTabs, change_of_index};
+use crate::views::designer::properties::{InspectorHead, InspectorTabs, staged_index, use_tab};
 use crate::views::designer::tasks;
 
 fn metric_of(label: &str) -> VectorMetric {
@@ -37,6 +37,8 @@ fn IndexFields(
     form: IndexForm,
     schema: DesignSchema,
     disabled: bool,
+    /// Off: an index of the catalog, which lists no metric.
+    metric_known: bool,
     on_name: EventHandler<String>,
     on_change: EventHandler<IndexForm>,
 ) -> Element {
@@ -139,11 +141,14 @@ fn IndexFields(
                         let v = metric_of(&e.value());
                         e4(Box::new(move |f| f.metric = v));
                     },
+                    if !metric_known {
+                        option { value: "", selected: true, "Not reported" }
+                    }
                     for m in VectorMetric::ALL {
                         option {
                             key: "{m.ddl()}",
                             value: "{m.ddl()}",
-                            selected: m == form.metric,
+                            selected: metric_known && m == form.metric,
                             "{m.ddl()}"
                         }
                     }
@@ -154,7 +159,7 @@ fn IndexFields(
 }
 
 fn preview(form: &IndexForm, schema: &DesignSchema) -> Vec<String> {
-    ddl::index_statement(&form.to_index(schema)).unwrap_or_default()
+    ddl::index_lines(&form.to_index(schema))
 }
 
 /// The New index form.
@@ -168,8 +173,8 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
     let stage = {
         let (form, schema) = (form.clone(), schema.clone());
         move |_| {
-            let (backend, index) = (backend.clone(), form.to_index(&schema));
-            spawn_forever(async move { tasks::stage_new_index(state, backend, index).await });
+            let kind = ChangeKind::CreateIndex(form.to_index(&schema));
+            tasks::stage(state, backend.clone(), None, kind);
         }
     };
     rsx! {
@@ -182,6 +187,7 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
                 form: form.clone(),
                 schema: schema.clone(),
                 disabled: false,
+                metric_known: true,
                 on_name: {
                     let form = form.clone();
                     move |name: String| {
@@ -203,7 +209,7 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
             div { class: "inspector-actions",
                 button {
                     class: "btn primary",
-                    disabled: !issues.is_empty(),
+                    disabled: !issues.is_empty() || state.read().staging,
                     onclick: stage,
                     "Stage index"
                 }
@@ -251,8 +257,8 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
     let stage = {
         let form = form.clone();
         move |_| {
-            let (backend, reference) = (backend.clone(), form.to_reference());
-            spawn_forever(async move { tasks::stage_reference(state, backend, reference).await });
+            let kind = ChangeKind::AddReference(form.to_reference());
+            tasks::stage(state, backend.clone(), None, kind);
         }
     };
     rsx! {
@@ -328,7 +334,7 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
             div { class: "inspector-actions",
                 button {
                     class: "btn primary",
-                    disabled: !issues.is_empty(),
+                    disabled: !issues.is_empty() || state.read().staging,
                     onclick: stage,
                     "Stage reference"
                 }
@@ -351,17 +357,22 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
 pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingChange>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let state = use_context::<Signal<DesignerState>>();
-    let Some(index) = schema.index(&name).cloned() else {
+    // The catalog can hold an index of the same name. An edit starts from
+    // what is staged.
+    let (change_id, index) = staged_index(&pending, &name).unzip();
+    let Some(index) = index.or_else(|| schema.index(&name).cloned()) else {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
-    let change_id = change_of_index(&pending, &name).map(|c| c.id.clone());
-    let (tab, error) = {
+    let (error, staging) = {
         let s = state.read();
-        (s.tab, s.form_error.clone())
+        (s.form_error.clone(), s.staging)
     };
+    // An index a staged collection brings is a draft with no change of its own.
+    let draft = index.state.is_draft();
+    let (tab, ddl) = use_tab(draft);
     let form = IndexForm::of(&index, change_id.as_deref().unwrap_or_default());
     let editable = change_id.is_some();
-    let lines = preview(&form, &schema);
+    let lines = ddl::index_lines(&index);
     let kind = index
         .choice()
         .map(|c| format!("{} index", c.label()))
@@ -371,11 +382,8 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
     let restage = {
         let (backend, schema) = (backend.clone(), schema.clone());
         move |next: IndexForm| {
-            let (backend, index) = (backend.clone(), next.to_index(&schema));
-            let next_form = next.clone();
-            spawn_forever(
-                async move { tasks::restage_index(state, backend, next_form, index).await },
-            );
+            let kind = ChangeKind::CreateIndex(next.to_index(&schema));
+            tasks::stage(state, backend.clone(), next.replace, kind);
         }
     };
     let rename = {
@@ -402,28 +410,31 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 title: index.name.clone(),
                 state: index.state,
             }
-            InspectorTabs {}
+            InspectorTabs { active: tab, ddl }
             match tab {
                 InspectorTab::Definition => rsx! {
                     div { class: "insp-form",
                         IndexFields {
                             form: form.clone(),
                             schema: schema.clone(),
-                            disabled: !editable,
+                            disabled: !editable || staging,
+                            metric_known: index.vector.is_some(),
                             on_name: rename,
                             on_change: restage,
                         }
                         if let Some(e) = error {
                             div { class: "field-error", role: "alert", "{e}" }
                         }
-                        div { class: "insp-label", "DDL preview" }
-                        Ddl { lines }
+                        if ddl {
+                            div { class: "insp-label", "DDL preview" }
+                            Ddl { lines }
+                        }
                     }
                 },
                 InspectorTab::Ddl => rsx! {
                     div { class: "insp-form",
                         Ddl { lines }
-                        if !editable {
+                        if !draft {
                             p { class: "insp-sub",
                                 "Generated from the catalog. The server does not store the statement."
                             }
@@ -432,12 +443,14 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 },
             }
             div { class: "inspector-note insp-note",
-                if editable {
+                if draft {
                     span { class: "insp-status",
                         crate::components::icon::Ico { icon: crate::components::icon::Icon::Info, size: 16 }
                         "Not applied to database"
                     }
-                    button { class: "link-btn", onclick: discard, "Discard draft" }
+                    if editable {
+                        button { class: "link-btn", onclick: discard, "Discard draft" }
+                    }
                 } else {
                     span { class: "insp-status",
                         crate::components::icon::Ico { icon: crate::components::icon::Icon::CircleCheck, size: 16 }
@@ -452,5 +465,107 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::collection::Attached;
+    use crate::models::designer::new::NewCollection;
+    use crate::models::designer::{DesignIndex, ObjectState};
+    use crate::models::schema::{FieldType, IndexKind};
+    use crate::services::nodedb::NodeDbConnectionService;
+    use crate::state::caps::designer::DesignerCaps;
+    use crate::state::connection::ActiveConnection;
+    use crate::state::gates::test_caps;
+
+    fn render(caps: DesignerCaps, applied: bool, pending: Vec<PendingChange>) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Seed(DesignerCaps, bool, Vec<PendingChange>);
+        fn app(seed: Seed) -> Element {
+            let mut caps = test_caps();
+            caps.designer_caps = seed.0;
+            use_context_provider(|| {
+                Signal::new(Some(ActiveConnection {
+                    name: "c".into(),
+                    sub: String::new(),
+                    display_name: "alice".into(),
+                    user: "alice".into(),
+                    role: "readwrite".into(),
+                    capabilities: caps,
+                    current_database: "default".into(),
+                }))
+            });
+            // The tab stays open from an object that has one.
+            use_context_provider(|| {
+                Signal::new(DesignerState {
+                    tab: InspectorTab::Ddl,
+                    ..DesignerState::default()
+                })
+            });
+            use_context_provider(|| Rc::new(NodeDbConnectionService::default()) as Rc<dyn Backend>);
+            let mut form = NewCollection::blank("default");
+            form.name = "a".into();
+            form.add_field("body", FieldType::String { max: None }, false, false);
+            let mut other = form.clone();
+            other.name = "b".into();
+            let other = other.to_design().applied();
+            form.set_attached(Attached::FullText, true);
+            let mut c = form.to_design();
+            if seed.1 {
+                c = c.applied();
+            }
+            let schema = DesignSchema {
+                collections: vec![c, other],
+                ..DesignSchema::default()
+            };
+            // As the page draws it.
+            let schema = schema.with_pending(&seed.2);
+            rsx! { IndexInspector { name: "idx_a_body", schema, pending: seed.2 } }
+        }
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, applied, pending));
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    /// NodeDB returns no DDL of an object, so Studio shows none of its own
+    /// for one that exists. A staged one shows what goes out.
+    #[test]
+    fn an_index_that_exists_on_a_server_shows_no_statement() {
+        let real = DesignerCaps::nodedb_0_7();
+        let html = render(real, true, vec![]);
+        assert!(html.contains("Applied to database"), "{html}");
+        assert!(!html.contains("DDL") && !html.contains("CREATE"), "{html}");
+        let html = render(real, false, vec![]);
+        assert!(html.contains("Not applied to database"), "{html}");
+        assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
+        let html = render(DesignerCaps::all(), true, vec![]);
+        assert!(html.contains("DDL") && html.contains("CREATE"), "{html}");
+    }
+
+    /// The catalog can hold an index of the staged one's name: another
+    /// session made it, or an apply lost its answer. A rename starts from
+    /// what Properties shows, and the catalog does not list UNIQUE.
+    #[test]
+    fn a_staged_index_shows_itself_not_the_one_of_its_name() {
+        let staged = PendingChange {
+            id: "chg-1".into(),
+            kind: ChangeKind::CreateIndex(DesignIndex {
+                name: "idx_a_body".into(),
+                collection: "b".into(),
+                kind: IndexKind::Secondary,
+                unique: Some(true),
+                fields: vec!["body".into()],
+                vector: None,
+                declared: None,
+                state: ObjectState::Draft,
+            }),
+        };
+        let html = render(DesignerCaps::nodedb_0_7(), true, vec![staged]);
+        assert!(html.contains("Unique index"), "{html}");
+        assert!(html.contains("Not applied to database"), "{html}");
+        assert!(html.contains("Discard draft"), "{html}");
+        assert!(html.contains("CREATE UNIQUE INDEX"), "{html}");
     }
 }

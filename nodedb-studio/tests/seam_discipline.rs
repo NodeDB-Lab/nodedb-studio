@@ -222,6 +222,87 @@ fn views_components_and_modals_never_use_scope_bound_spawn() {
     );
 }
 
+/// The part of `line` that runs only when the left side of a `&&` or `||`
+/// allows it calls a hook. An empty closure (`use_signal(|| 0)`) is no
+/// operator, and the next argument or statement is not part of either.
+fn skips_a_hook(line: &str) -> bool {
+    let code = code_part(line);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut operators = code.match_indices("&&").chain(code.match_indices("||"));
+    operators.any(|(at, op)| {
+        let before = code[..at].trim_end();
+        if op == "||" && (before.ends_with(['(', ',', '=', '{']) || before.ends_with("move")) {
+            return false;
+        }
+        let mut depth = 0;
+        let mut parts = code[at + op.len()..].split(|c| {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            depth < 0 || (depth == 0 && matches!(c, ',' | ';'))
+        });
+        let right = parts.next().unwrap_or_default();
+        right.match_indices("use_").any(|(i, _)| {
+            let head = right[..i].trim_end_matches("try_");
+            let call = right[i..].trim_start_matches(word);
+            !head.ends_with(|c| word(c) || c == '.')
+                && (call.starts_with('(') || call.starts_with("::<"))
+        })
+    })
+}
+
+/// No hook after `&&` or `||` in views, components or modals.
+///
+/// Dioxus finds a hook by its place in the call order. `draft || use_caps()`
+/// skips the hook for a draft, so the next render of the same component
+/// finds another hook in its place, panics, and the whole app unmounts with
+/// all that is not saved. Call the hook first: `use_caps() || draft`.
+#[test]
+fn views_components_and_modals_never_skip_a_hook() {
+    for bad in [
+        "let ddl = draft || designer_caps(use_caps().as_ref()).ddl;",
+        "    && try_use_context::<Memo<bool>>().is_some()",
+        "if open && ready { use_effect(run) }",
+    ] {
+        assert!(skips_a_hook(bad), "{bad}");
+    }
+    for good in [
+        "let ddl = designer_caps(use_caps().as_ref()).ddl || draft;",
+        "let (a, b) = (use_signal(|| 0), use_signal(|| 1));",
+        "let (a, b) = (x || y, use_caps());",
+        "let run = move || state.use_index(1);",
+        "let both = a && reuse_row(b); // || use_caps()",
+    ] {
+        assert!(!skips_a_hook(good), "{good}");
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for root in SCANNED_ROOTS {
+        collect_rs_files(&manifest_dir.join(root), &mut files);
+    }
+    assert!(!files.is_empty(), "no .rs files under {SCANNED_ROOTS:?}");
+    let mut violations: Vec<String> = Vec::new();
+    for file in &files {
+        let contents = fs::read_to_string(file).expect("a source file reads");
+        for (idx, line) in contents.lines().enumerate() {
+            if skips_a_hook(line) {
+                let file = file.display();
+                violations.push(format!("{file}:{} : {}", idx + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "found {} hook(s) after `&&` or `||`. The render that skips one unmounts the app. \
+         Call the hook first:\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
+
 /// No `use_action` in views, components or modals.
 ///
 /// `use_action` hides the same scope-bound `spawn` the rule above bans, so

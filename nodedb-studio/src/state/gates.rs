@@ -117,6 +117,7 @@ pub fn test_caps() -> Capabilities {
         cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
         graph_caps: crate::state::caps::graph::GraphCaps::all(),
         spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
+        designer_caps: crate::state::caps::designer::DesignerCaps::all(),
     }
 }
 

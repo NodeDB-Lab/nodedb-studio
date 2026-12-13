@@ -1,10 +1,11 @@
 //! Designer reads and writes at the backend seam.
 //!
 //! A change is staged first. Staging leaves the live database as it was and
-//! the server validates it against the catalog and the other staged changes.
-//! Review generates the DDL and dry-runs it. Apply runs the statements one
-//! after another: a failure leaves the earlier statements applied, so the
-//! caller reads the report instead of assuming one transaction.
+//! the backend checks it against the catalog and the other staged changes.
+//! Review generates the DDL and checks it: a dry run where the server has
+//! one, Studio's own checks where it has none. Apply sends the changes one
+//! after another and stops at the first error. The earlier changes stay
+//! applied, so the caller reads the report.
 
 use async_trait::async_trait;
 
@@ -29,14 +30,15 @@ pub trait DesignerData {
         kind: ChangeKind,
     ) -> Result<PendingChange, StudioError>;
 
-    /// Remove a staged change, and the staged changes that need it.
+    /// Remove a staged change, and the staged changes that need it. What is
+    /// staged on a collection the catalog holds stays.
     /// `StudioError::UnknownChange` when it is not staged.
     async fn discard_change(&self, id: &str) -> Result<(), StudioError>;
 
     /// Remove every staged change.
     async fn discard_all_changes(&self) -> Result<(), StudioError>;
 
-    /// The DDL of the staged changes and what a dry run of it reports. The
+    /// The DDL of the staged changes and what the checks of it report. The
     /// review carries the revision of the catalog and the staged set.
     async fn review_changes(&self) -> Result<ChangeReview, StudioError>;
 
@@ -62,9 +64,10 @@ mod tests {
             name: name.into(),
             collection: "articles".into(),
             kind: IndexKind::FullText,
-            unique: false,
+            unique: Some(false),
             fields: vec!["title".into()],
             vector: None,
+            declared: None,
             state: ObjectState::Draft,
         })
     }

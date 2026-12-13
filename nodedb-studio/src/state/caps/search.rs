@@ -18,8 +18,6 @@ pub struct SearchCaps {
     pub index_reports: bool,
     /// Semantic and Hybrid search, and Compare modes. Off: Keyword only.
     pub vector_modes: bool,
-    /// The Designer answers on this backend: the links that open it.
-    pub designer: bool,
 }
 
 impl SearchCaps {
@@ -29,7 +27,6 @@ impl SearchCaps {
             analyze: true,
             index_reports: true,
             vector_modes: true,
-            designer: true,
         }
     }
 
@@ -44,8 +41,6 @@ impl SearchCaps {
             // ponytail: Studio serves keyword search only. The server ranks
             // by vector and fuses (`rrf_score`). Add both when asked.
             vector_modes: false,
-            // The Designer has no NodeDB backend yet.
-            designer: false,
         }
     }
 }
@@ -132,7 +127,6 @@ mod tests {
         assert_eq!(c.tab(SearchTab::Analyze), SearchTab::Results);
         assert_eq!(c.tab(SearchTab::Indexes), SearchTab::Indexes);
         assert_eq!(c.index_tab(IndexTab::Activity), IndexTab::Definition);
-        assert!(!c.designer);
     }
 
     #[test]

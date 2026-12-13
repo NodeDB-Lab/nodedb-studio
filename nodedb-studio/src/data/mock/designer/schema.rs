@@ -23,9 +23,10 @@ fn index(name: &str, collection: &str, kind: IndexKind, unique: bool, field: &st
         name: name.to_string(),
         collection: collection.to_string(),
         kind,
-        unique,
+        unique: Some(unique),
         fields: vec![field.to_string()],
         vector: None,
+        declared: None,
         state: ObjectState::Applied,
     }
 }

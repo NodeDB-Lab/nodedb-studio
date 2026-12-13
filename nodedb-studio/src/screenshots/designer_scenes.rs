@@ -46,9 +46,10 @@ fn body_index() -> ChangeKind {
         name: "idx_articles_body".into(),
         collection: "articles".into(),
         kind: IndexChoice::FullText.kind(),
-        unique: false,
+        unique: Some(false),
         fields: vec!["body".into()],
         vector: None,
+        declared: None,
         state: ObjectState::Draft,
     })
 }

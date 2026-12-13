@@ -7,6 +7,7 @@
 //! it talks to.
 
 pub mod cluster;
+pub mod designer;
 pub mod graph;
 pub mod jobs;
 pub mod search;

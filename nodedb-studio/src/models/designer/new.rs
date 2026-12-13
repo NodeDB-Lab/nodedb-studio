@@ -352,9 +352,10 @@ impl NewCollection {
                 name,
                 collection: self.name.clone(),
                 kind,
-                unique,
+                unique: Some(unique),
                 fields: vec![field.to_string()],
                 vector,
+                declared: None,
                 state: ObjectState::Draft,
             });
         };

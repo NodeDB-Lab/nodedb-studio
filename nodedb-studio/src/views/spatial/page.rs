@@ -84,9 +84,9 @@ pub fn SpatialPage(tab: SpatialTab) -> Element {
                     h2 { "No spatial data" }
                     p {
                         if offers_raster(caps.as_ref()) {
-                            "This database has no collection with a geometry field and no georeferenced array. Add a geometry field in the Designer, and it appears here."
+                            "This database has no collection with a geometry field and no georeferenced array. Create one with a statement in the Query workbench, and it appears here."
                         } else {
-                            "This database has no collection with a geometry field. Add a geometry field in the Designer, and it appears here."
+                            "This database has no collection with a geometry field. Create one with a statement in the Query workbench, and it appears here."
                         }
                     }
                 }

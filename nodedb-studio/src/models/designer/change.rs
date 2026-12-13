@@ -79,14 +79,17 @@ pub struct Unsupported {
     pub reason: String,
 }
 
-/// How a dry run ended.
+/// How the checks of a review ended. A server with no dry run leaves them
+/// to Studio, and the review says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DryRun {
-    /// Every statement parsed and passed the server's checks. Warnings are
-    /// listed, and may be none.
+    /// Every statement passed. Warnings are listed, and can be none.
     Completed { warnings: Vec<String> },
-    /// A statement did not pass. Nothing was applied.
-    Failed { errors: Vec<String> },
+    /// A statement did not pass. What the checks noted is still listed.
+    Failed {
+        errors: Vec<String>,
+        warnings: Vec<String>,
+    },
 }
 
 /// What a review reports about staged changes.
@@ -132,9 +135,8 @@ impl ChangeReview {
     }
 }
 
-/// What applying did. The statements run one after another, and the server
-/// does not promise they run as one transaction: a failure leaves the
-/// earlier ones applied.
+/// What applying did. The changes run one after another: an error leaves
+/// the earlier ones applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyReport {
     /// Ids of the changes now in the database or the workspace.
@@ -191,7 +193,8 @@ mod tests {
         assert!(
             !review(
                 DryRun::Failed {
-                    errors: vec!["x".into()]
+                    errors: vec!["x".into()],
+                    warnings: vec![],
                 },
                 None
             )
