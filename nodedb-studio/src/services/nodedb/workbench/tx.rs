@@ -741,22 +741,26 @@ mod tests {
 
         #[tokio::test]
         #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-        async fn live_tx_ddl_error_keeps_the_transaction_open() {
+        async fn live_tx_ddl_error_fails_the_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_ddl";
             seed(&svc, t).await;
             svc.begin_transaction(TxAccess::ReadWrite)
                 .await
                 .expect("begins");
-            // 0.6.2 refuses the DDL and keeps the block open: Studio reports
-            // what the server holds.
+            // 0.7.0 fails the block on a DDL error, as on any other error:
+            // Studio reports what the server holds.
             assert!(
                 svc.run_query(&q(&format!("CREATE COLLECTION {t}")))
                     .await
                     .is_err()
             );
-            assert_eq!(svc.transaction().await.expect("state"), active(0));
+            assert_eq!(svc.transaction().await.expect("state"), TxState::Failed);
+            svc.rollback_transaction().await.expect("rolls back");
             // DDL inside a transaction is buffered until COMMIT.
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins");
             let inner = "studio_probe_w_tx_ddl_inner";
             svc.run_query(&q(&format!("CREATE COLLECTION {inner}")))
                 .await
@@ -817,7 +821,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
         async fn live_tx_read_only_refuses_writes() {
             let svc = live().await;
             let t = "studio_probe_w_tx_ro";
@@ -954,7 +958,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
         async fn live_tx_several_statements_never_move_the_transaction_unseen() {
             use crate::models::workbench::query_plan::ExplainMode;
             let svc = live().await;
