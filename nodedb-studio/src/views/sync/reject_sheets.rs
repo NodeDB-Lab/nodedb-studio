@@ -147,12 +147,13 @@ pub fn CompensationSheet(rejection: Rejection) -> Element {
     let conn = use_context::<Memo<Option<String>>>();
     let ui = use_context::<SyncUi>().rejects;
     let mutation = rejection.mutation.clone();
+    let epoch = use_memo(move || ui.read().epoch);
     let mut state = use_resource({
         let mutation = mutation.clone();
         move || {
             let backend = backend.clone();
             let _conn = conn();
-            let _epoch = ui.read().epoch;
+            let _epoch = epoch();
             let mutation = mutation.clone();
             async move { backend.compensation_state(&mutation).await }
         }

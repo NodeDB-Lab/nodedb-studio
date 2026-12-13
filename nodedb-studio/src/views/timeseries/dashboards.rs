@@ -52,6 +52,7 @@ pub fn DashboardsTab() -> Element {
         .unwrap_or_default();
 
     // The library and the catalog belong to the database in scope.
+    let epoch = use_memo(move || dash.read().library_epoch);
     let mut library_read = {
         let backend = backend.clone();
         use_resource(move || {
@@ -60,7 +61,7 @@ pub fn DashboardsTab() -> Element {
                 conn(),
                 active.read().as_ref().map(|c| c.current_database.clone()),
             );
-            let _epoch = dash.read().library_epoch;
+            let _epoch = epoch();
             async move { backend.dashboards().await }
         })
     };
