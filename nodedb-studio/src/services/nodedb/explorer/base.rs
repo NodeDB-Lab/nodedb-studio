@@ -132,7 +132,7 @@ fn parse_type(raw: &str) -> FieldType {
             precision: Some(typmod.precision()),
             scale: Some(typmod.scale()),
         },
-        // Checked live on 0.6.2: a bare DECIMAL or NUMERIC stores `3.14159`
+        // Checked live on 0.7.0: a bare DECIMAL or NUMERIC stores `3.14159`
         // as given, so it has no limit for the editor to enforce.
         ColumnType::Decimal(None) => FieldType::Decimal {
             precision: None,
@@ -501,7 +501,7 @@ mod tests {
                 },
             ),
             // `DESCRIBE` prints a bare DECIMAL or NUMERIC as written (live,
-            // 0.6.2): no limit.
+            // 0.7.0): no limit.
             (
                 "DECIMAL",
                 FieldType::Decimal {

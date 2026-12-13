@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn an_unknown_or_empty_role_set_is_an_error_not_a_guess() {
-        // `admin` is no built-in role on 0.6.2: it parses as a custom role
+        // `admin` is no built-in role on 0.7.0: it parses as a custom role
         for roles in [
             "",
             "analyst",

@@ -200,7 +200,7 @@ impl NodeDbConnectionService {
         sql: &str,
         values: &[Value],
     ) -> Result<Ran, StudioError> {
-        // 0.6.2 reads a closing `;` into the value of SET, SHOW and RESET:
+        // 0.7.0 reads a closing `;` into the value of SET, SHOW and RESET:
         // `SET x = 'a';` stores `a';`.
         let sql = sql.trim_end().trim_end_matches(';').trim_end();
         if carries_mask(sql) {

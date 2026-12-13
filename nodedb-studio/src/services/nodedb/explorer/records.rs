@@ -1,6 +1,6 @@
 //! Record reads and writes against a live server.
 //!
-//! 0.6.2 exposes no per-record revision. `Record.revision` is a fingerprint of
+//! 0.7.0 exposes no per-record revision. `Record.revision` is a fingerprint of
 //! the record's content (`explorer::sql::revision`). A write reads the record
 //! again, compares fingerprints, and refuses a stale one with
 //! `StudioError::RevisionConflict`. The write itself then names, in its

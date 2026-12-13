@@ -671,8 +671,8 @@ mod tests {
         use crate::services::connection_service::ConnectionService;
         let svc = live().await;
         let c = svc.client(None).expect("a client");
-        // 0.6.2 plans `CREATE SEQUENCE IF NOT EXISTS` for a new sequence and
-        // refuses it. The plain form fails when an earlier run made it.
+        // 0.7.0 does not support `CREATE SEQUENCE IF NOT EXISTS`. The plain
+        // form fails when an earlier run made it.
         let _ = c.query("CREATE SEQUENCE studio_probe_w_seq").await;
         let busy = || async {
             let (a, b) = tokio::join!(svc.databases(), svc.databases());
@@ -1133,7 +1133,7 @@ mod tests {
         let plan = svc
             .explain(&request, ExplainMode::Explain)
             .await
-            .expect("0.6.2 plans as text");
+            .expect("plans as text");
         let text = plan.text.expect("a text plan");
         assert!(text.contains("Scan") && text.contains(t), "{text}");
         assert!(plan.operators.is_empty() && plan.elapsed_ms.is_none());
@@ -1179,9 +1179,9 @@ mod tests {
         ] {
             c.query(&sql).await.expect("seed runs");
         }
-        // 0.6.2 answers `DROP MATERIALIZED VIEW IF EXISTS` and keeps the view,
-        // so the plain DROP runs, and fails when there is no view yet.
-        let _ = c.query(&format!("DROP MATERIALIZED VIEW {mv}")).await;
+        c.query(&format!("DROP MATERIALIZED VIEW IF EXISTS {mv}"))
+            .await
+            .expect("drops the view of an earlier run");
         c.query(&format!(
             "CREATE MATERIALIZED VIEW {mv} ON {src} AS SELECT id FROM {src}"
         ))
