@@ -301,11 +301,6 @@ fn dollar_len(rest: &str) -> usize {
         .map_or(rest.len(), |i| 2 * delimiter.len() + i)
 }
 
-/// Whether a BEGIN asks for a read-only transaction.
-pub(in crate::services::nodedb) fn asks_read_only(sql: &str) -> bool {
-    tokenize(sql).is_some_and(|t| t.windows(2).any(|p| p[0].is("READ") && p[1].is("ONLY")))
-}
-
 /// The first word of `sql`, upper-cased, after whitespace, comments and
 /// `;`. `None` when the text starts with anything else.
 pub(in crate::services::nodedb) fn first_word(sql: &str) -> Option<String> {
@@ -663,16 +658,6 @@ mod tests {
         ] {
             assert_eq!(statements(sql), expected, "{sql:?}");
         }
-    }
-
-    #[test]
-    fn read_only_is_found_among_the_modes() {
-        assert!(asks_read_only("BEGIN READ ONLY"));
-        assert!(asks_read_only(
-            "start transaction isolation level serializable, read only;"
-        ));
-        assert!(!asks_read_only("BEGIN READ WRITE"));
-        assert!(!asks_read_only("BEGIN"));
     }
 
     #[test]

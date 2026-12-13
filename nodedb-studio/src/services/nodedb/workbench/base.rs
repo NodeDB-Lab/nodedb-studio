@@ -25,7 +25,6 @@ use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
 use crate::services::nodedb::workbench::sql::{is_plain_read, masked, statements};
-use crate::services::nodedb::workbench::tx::read_only_unsupported;
 use crate::services::workbench_data::WorkbenchData;
 
 impl NodeDbConnectionService {
@@ -375,7 +374,7 @@ impl WorkbenchData for NodeDbConnectionService {
 
     async fn begin_transaction(&self, access: TxAccess) -> Result<TxState, StudioError> {
         match access {
-            TxAccess::ReadOnly => Err(read_only_unsupported()),
+            TxAccess::ReadOnly => self.begin_tx("", "BEGIN READ ONLY").await.map(|ran| ran.tx),
             TxAccess::ReadWrite => self.begin_tx("", "BEGIN").await.map(|ran| ran.tx),
         }
     }
@@ -950,10 +949,6 @@ mod tests {
         assert!(matches!(
             svc.rollback_transaction().await,
             Err(StudioError::NoTransaction)
-        ));
-        assert!(matches!(
-            svc.begin_transaction(TxAccess::ReadOnly).await,
-            Err(StudioError::Unsupported { .. })
         ));
         assert!(matches!(
             svc.explain(&q("SELECT 1", 0, 50), ExplainMode::Analyze)

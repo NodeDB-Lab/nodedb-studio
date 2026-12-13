@@ -257,8 +257,7 @@ impl ConnectionService for NodeDbConnectionService {
                 // 0.6.2 cannot do these, so the UI must not offer them.
                 // Records carry a content fingerprint, not a revision.
                 record_revisions: false,
-                // It accepts BEGIN READ ONLY, then runs writes inside it.
-                read_only_transactions: false,
+                read_only_transactions: true,
                 // No statement describes an array.
                 arrays: false,
                 // No source for the Backups, Config and Credentials tabs.

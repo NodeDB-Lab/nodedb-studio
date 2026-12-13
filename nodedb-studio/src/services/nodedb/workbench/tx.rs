@@ -19,11 +19,11 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::next_id;
 use crate::services::nodedb::workbench::conn::{
-    CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, failed_on, lost,
-    no_answer, status_of,
+    CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, lost, no_answer, probe,
+    status_of,
 };
 use crate::services::nodedb::workbench::sql::{
-    Control, asks_read_only, carries_mask, control_of, resets_session, statements,
+    Control, carries_mask, control_of, resets_session, statements,
 };
 
 /// Shown with a COMMIT that found the transaction failed.
@@ -42,6 +42,8 @@ pub(in crate::services::nodedb) struct Tx {
     savepoints: Vec<(String, u32)>,
     /// A statement failed the transaction on the server.
     failed: bool,
+    /// The server refuses writes in it.
+    read_only: bool,
 }
 
 impl Tx {
@@ -58,7 +60,11 @@ impl Tx {
             TxState::Failed
         } else {
             TxState::Active {
-                access: TxAccess::ReadWrite,
+                access: if self.read_only {
+                    TxAccess::ReadOnly
+                } else {
+                    TxAccess::ReadWrite
+                },
                 statements: self.statements,
             }
         }
@@ -111,15 +117,6 @@ impl Ran {
             tx,
             warnings: reset.then_some(SETTINGS_RESET).into_iter().collect(),
         }
-    }
-}
-
-/// NodeDB 0.6.2 stores the access mode of `BEGIN READ ONLY` and still runs
-/// writes inside it, then commits them. Studio does not claim a guarantee
-/// the server does not give.
-pub(in crate::services::nodedb) fn read_only_unsupported() -> StudioError {
-    StudioError::Unsupported {
-        what: "read-only transactions: NodeDB 0.6.2 runs and commits writes inside BEGIN READ ONLY, so Studio opens read-write transactions only".to_string(),
     }
 }
 
@@ -192,10 +189,11 @@ impl NodeDbConnectionService {
             };
             (lease, id)
         };
-        match failed_on(lease.conn()?).await {
-            Ok(failed) => lease.put_back(|tx| {
+        match probe(lease.conn()?).await {
+            Ok(read_only) => lease.put_back(|tx| {
                 if let Some(tx) = tx.as_mut().filter(|tx| tx.id == id) {
-                    tx.failed = failed;
+                    tx.failed = read_only.is_none();
+                    tx.read_only = read_only.unwrap_or(tx.read_only);
                 }
                 Ok(())
             }),
@@ -285,20 +283,14 @@ impl NodeDbConnectionService {
             })?;
             return Ok(Ran::new(answer?, tx, reset));
         }
-        // 0.6.2 fails the transaction on a planning or execution error, keeps
-        // it open on a DDL error, and clears a failure on ROLLBACK TO. Ask
-        // the server which one holds.
-        let ask = answer.is_err() || matches!(control, Some(Control::RollbackTo(_)));
-        let failed = if ask {
-            match failed_on(lease.conn()?).await {
-                Ok(failed) => failed,
-                Err(Gone(detail)) => {
-                    lease.end();
-                    return Err(lost(detail));
-                }
+        // An error can fail the transaction, ROLLBACK TO clears a failure,
+        // and SET TRANSACTION changes its access: ask the server which holds.
+        let read_only = match probe(lease.conn()?).await {
+            Ok(read_only) => read_only,
+            Err(Gone(detail)) => {
+                lease.end();
+                return Err(lost(detail));
             }
-        } else {
-            false
         };
         let succeeded = answer.is_ok();
         let tx = lease.put_back(|tx| match tx.as_mut().filter(|tx| tx.id == id) {
@@ -306,7 +298,8 @@ impl NodeDbConnectionService {
                 if succeeded {
                     tx.ran(control.as_ref());
                 }
-                tx.failed = failed;
+                tx.failed = read_only.is_none();
+                tx.read_only = read_only.unwrap_or(tx.read_only);
                 Ok(())
             }
             None => Err(lost("the session changed while the statement ran")),
@@ -321,9 +314,6 @@ impl NodeDbConnectionService {
         database: &str,
         sql: &str,
     ) -> Result<Ran, StudioError> {
-        if asks_read_only(sql) {
-            return Err(read_only_unsupported());
-        }
         let mut lease = self
             .take(database, |_, tx| match tx {
                 Some(_) => Err(StudioError::TransactionOpen),
@@ -355,6 +345,14 @@ impl NodeDbConnectionService {
                 ),
             });
         }
+        // The session default can make a plain BEGIN read-only.
+        let read_only = match probe(lease.conn()?).await {
+            Ok(read_only) => read_only,
+            Err(Gone(detail)) => {
+                lease.end();
+                return Err(lost(detail));
+            }
+        };
         let database = lease.database().to_string();
         let tx = lease.put_back(|tx| match tx {
             // A BEGIN on another database finished first.
@@ -365,7 +363,8 @@ impl NodeDbConnectionService {
                     database,
                     statements: 0,
                     savepoints: Vec::new(),
-                    failed: false,
+                    failed: read_only.is_none(),
+                    read_only: read_only.unwrap_or(false),
                 });
                 Ok(())
             }
@@ -440,6 +439,7 @@ mod tests {
             statements: 0,
             savepoints: Vec::new(),
             failed: false,
+            read_only: false,
         }
     }
 
@@ -836,19 +836,49 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-        async fn live_tx_read_only_is_refused() {
+        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        async fn live_tx_read_only_refuses_writes() {
             let svc = live().await;
-            assert!(matches!(
-                svc.begin_transaction(TxAccess::ReadOnly).await,
-                Err(StudioError::Unsupported { .. })
-            ));
-            assert!(matches!(
-                svc.console_run(Protocol::Sql, "", "START TRANSACTION READ ONLY;")
-                    .await,
-                Err(StudioError::Unsupported { .. })
-            ));
-            assert_eq!(svc.transaction().await.expect("state"), TxState::Idle);
+            let t = "studio_probe_w_tx_ro";
+            seed(&svc, t).await;
+            let read_only = |statements| TxState::Active {
+                access: TxAccess::ReadOnly,
+                statements,
+            };
+            let insert = q(&format!("INSERT INTO {t} (id, n) VALUES ('a', 1)"));
+            let begun = svc
+                .begin_transaction(TxAccess::ReadOnly)
+                .await
+                .expect("begins");
+            assert_eq!(begun, read_only(0));
+            let read = svc
+                .run_query(&q(&format!("SELECT id FROM {t}")))
+                .await
+                .expect("reads");
+            assert_eq!(read.tx, read_only(1));
+            let write = svc.run_query(&insert).await;
+            assert!(matches!(write, Err(StudioError::ReadOnly(_))), "{write:?}");
+            assert_eq!(svc.transaction().await.expect("state"), TxState::Failed);
+            svc.commit_transaction().await.expect("ends");
+            // A typed START TRANSACTION, and SET TRANSACTION inside a
+            // read-write one: the server tells the access.
+            let typed = svc
+                .console_run(Protocol::Sql, "", "START TRANSACTION READ ONLY;")
+                .await
+                .expect("begins");
+            assert_eq!(typed.tx, read_only(0));
+            svc.rollback_transaction().await.expect("rolls back");
+            svc.begin_transaction(TxAccess::ReadWrite)
+                .await
+                .expect("begins");
+            let set = svc
+                .run_query(&q("SET TRANSACTION READ ONLY"))
+                .await
+                .expect("sets");
+            assert_eq!(set.tx, read_only(1));
+            assert!(svc.run_query(&insert).await.is_err());
+            svc.rollback_transaction().await.expect("rolls back");
+            assert!(outside(&svc, t).await.is_empty(), "nothing was written");
         }
 
         #[tokio::test]
