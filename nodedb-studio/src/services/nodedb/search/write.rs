@@ -8,7 +8,9 @@
 //! - The server takes a full-text index on a field the collection does
 //!   not declare, and on a field that holds numbers. A search on either
 //!   fails later. So on a collection with declared fields Studio offers
-//!   and takes only a declared text field.
+//!   and takes only a declared text field. A schemaless collection
+//!   declares none: Studio takes a field only when a record holds a value
+//!   in it (`held_sql`), as Studio has no way to drop an index.
 //! - `REINDEX c` rebuilds every index of `c` before it answers. It takes
 //!   a collection, never an index name.
 //!
@@ -46,6 +48,20 @@ fn create_sql(meta: &Meta, field: &str) -> Result<String, StudioError> {
         meta.collection,
         quoted(field, "field")?
     ))
+}
+
+/// On a collection that declares no field, the statement that finds a
+/// record holding `field`: no row, no such record. `None`: the fields are
+/// declared, so `create_sql` checked it.
+fn held_sql(meta: &Meta, field: &str) -> Result<Option<String>, StudioError> {
+    if meta.schema.typed_headers {
+        return Ok(None);
+    }
+    let f = quoted(field, "field")?;
+    Ok(Some(format!(
+        "SELECT {f} FROM {} WHERE {f} IS NOT NULL LIMIT 1",
+        meta.collection
+    )))
 }
 
 /// What a lost answer to `what` means.
@@ -86,6 +102,14 @@ impl NodeDbConnectionService {
         self.limited(async {
             let meta = meta(&c, collection).await?;
             let sql = create_sql(&meta, field)?;
+            if let Some(held) = held_sql(&meta, field)?
+                && c.query(&held).await?.rows.is_empty()
+            {
+                return Err(refused(format!(
+                    "No record of {} holds `{field}`.",
+                    meta.collection
+                )));
+            }
             let what = format!("creating a full-text index on {}", meta.collection);
             let o = send(&c, &sql, &meta.collection, &what).await?;
             if o.indexes.iter().any(|i| i.fields.iter().any(|f| f == field)) {
@@ -149,5 +173,17 @@ mod tests {
             );
         }
         assert!(create_sql(&schemaless(), "a\"b").is_err());
+    }
+
+    #[test]
+    fn only_a_schemaless_field_is_looked_for_in_the_records() {
+        assert_eq!(held_sql(&strict(), "name").expect("strict"), None);
+        assert_eq!(
+            held_sql(&schemaless(), "Body")
+                .expect("schemaless")
+                .as_deref(),
+            Some("SELECT \"Body\" FROM d WHERE \"Body\" IS NOT NULL LIMIT 1")
+        );
+        assert!(held_sql(&schemaless(), "a\"b").is_err());
     }
 }

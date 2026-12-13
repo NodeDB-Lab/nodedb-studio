@@ -27,6 +27,7 @@ async fn seed(svc: &NodeDbConnectionService) {
         format!("DROP INDEX IF EXISTS {ART}_body"),
         format!("DROP INDEX IF EXISTS {LOOSE}_body"),
         format!("DROP INDEX IF EXISTS fts_{COLS}"),
+        format!("DROP INDEX IF EXISTS fts_{LOOSE}"),
         format!("DROP COLLECTION IF EXISTS {ART} PURGE"),
         format!("DROP COLLECTION IF EXISTS {LOOSE} PURGE"),
         format!("DROP COLLECTION IF EXISTS {COLS} PURGE"),
@@ -274,6 +275,13 @@ async fn live_search_create_index_makes_a_collection_searchable() {
         let e = svc.search_create_index(COLS, f).await.expect_err(f);
         assert!(matches!(e, StudioError::Refused { .. }), "{f}: {e}");
     }
+    // A schemaless collection declares no field: one no record holds is
+    // refused, where the server would take it.
+    let e = svc
+        .search_create_index(LOOSE, "nofield")
+        .await
+        .expect_err("no record holds it");
+    assert!(e.to_string().contains("No record of"), "{e}");
     let e = svc
         .search_create_index("studio_probe_s_missing", "body")
         .await
