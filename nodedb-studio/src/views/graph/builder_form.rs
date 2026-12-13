@@ -6,11 +6,10 @@ use dioxus::prelude::*;
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
 use crate::models::graph::builder::{Direction, Field, MAX_DEPTH, MAX_LIMIT};
-use crate::models::graph::{NodeKind, Relation};
+use crate::models::graph::{GraphBinding, NodeKind, Relation};
 use crate::models::workbench::console::Protocol;
 use crate::models::workbench::sql_text::tokenize;
 use crate::state::graph::{BuilderUi, CanvasState};
-use crate::views::graph::toolbar::bindings_resource;
 
 /// Cypher text with its keywords colored, read-only.
 #[component]
@@ -72,20 +71,27 @@ fn NodeFields(
 }
 
 #[component]
-pub fn BuilderForm(ui: Signal<BuilderUi>, canvas: Signal<CanvasState>) -> Element {
+pub fn BuilderForm(
+    ui: Signal<BuilderUi>,
+    canvas: Signal<CanvasState>,
+    bindings: Vec<GraphBinding>,
+) -> Element {
     let copier = use_copier();
     let u = ui.read().clone();
-    let binding = bindings_resource()
-        .into_iter()
-        .find(|b| b.name == u.binding);
+    let binding = bindings.into_iter().find(|b| b.name == u.binding);
     let kinds = binding
         .as_ref()
-        .map(|b| b.kinds.clone())
+        .and_then(|b| b.kinds.clone())
         .unwrap_or_else(|| NodeKind::ALL.to_vec());
-    let relations = binding
-        .as_ref()
-        .map(|b| b.relations.clone())
-        .unwrap_or_else(|| Relation::ALL.to_vec());
+    let relations = binding.as_ref().map_or_else(
+        || Relation::ALL.to_vec(),
+        |b| {
+            b.relations
+                .iter()
+                .filter_map(|l| Relation::from_label(l))
+                .collect()
+        },
+    );
     let preview = u.form.cypher();
     let issues = u.form.issues();
 

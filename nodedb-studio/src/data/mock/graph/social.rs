@@ -2,7 +2,7 @@
 //! topics, people follow each other, and people purchase orders.
 
 use crate::data::mock::explorer::build::{s, ts};
-use crate::data::mock::graph::store::{StoredGraph, edge, edge_at, node, order, user};
+use crate::data::mock::graph::store::{StoredGraph, edge, edge_at, labels, node, order, user};
 use crate::models::graph::{GraphBinding, NodeKind, Relation};
 
 pub const NAME: &str = "social_graph";
@@ -94,18 +94,18 @@ pub fn graph() -> StoredGraph {
     StoredGraph {
         binding: GraphBinding {
             name: NAME.to_string(),
-            kinds: vec![
+            kinds: Some(vec![
                 NodeKind::User,
                 NodeKind::Post,
                 NodeKind::Topic,
                 NodeKind::Order,
-            ],
-            relations: vec![
+            ]),
+            relations: labels(&[
                 Relation::Posted,
                 Relation::Tagged,
                 Relation::Follows,
                 Relation::Purchased,
-            ],
+            ]),
             nodes: 3_200_000,
             edges: 18_400_000,
         },

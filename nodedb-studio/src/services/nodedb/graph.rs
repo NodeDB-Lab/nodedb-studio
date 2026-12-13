@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 
 use crate::models::graph::rag::{RagRequest, RagResult, RagSetup};
-use crate::models::graph::{GraphBinding, GraphResult, NodeKind, PathSet};
+use crate::models::graph::{GraphBinding, GraphResult, PathSet};
 use crate::services::error::StudioError;
 use crate::services::graph_data::GraphData;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -36,7 +36,7 @@ impl GraphData for NodeDbConnectionService {
         &self,
         _binding: &str,
         _from: &str,
-        _to: NodeKind,
+        _to: &str,
         _max_hops: usize,
     ) -> Result<PathSet, StudioError> {
         Err(StudioError::NotConnected)

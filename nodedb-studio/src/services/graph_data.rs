@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 
 use crate::models::graph::rag::{RagRequest, RagResult, RagSetup};
-use crate::models::graph::{GraphBinding, GraphResult, NodeKind, PathSet};
+use crate::models::graph::{GraphBinding, GraphResult, PathSet};
 use crate::services::error::StudioError;
 
 #[async_trait(?Send)]
@@ -35,13 +35,15 @@ pub trait GraphData {
         limit: usize,
     ) -> Result<GraphResult, StudioError>;
 
-    /// Directed paths from `from` to nodes of kind `to`, at most `max_hops`
-    /// long, shortest first, searched in the whole graph.
+    /// Directed paths from node `from` to node `to`, at most `max_hops` long,
+    /// shortest first, searched in the whole graph. A server can return the
+    /// one shortest path only. Both ends are node paths. A server whose
+    /// graph lives in one collection also takes a bare id.
     async fn find_paths(
         &self,
         binding: &str,
         from: &str,
-        to: NodeKind,
+        to: &str,
         max_hops: usize,
     ) -> Result<PathSet, StudioError>;
 
@@ -153,7 +155,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            svc.find_paths("social_graph", "users/u44182", NodeKind::Topic, 3)
+            svc.find_paths("social_graph", "users/u44182", "topics/databases", 3)
                 .await
                 .is_err()
         );

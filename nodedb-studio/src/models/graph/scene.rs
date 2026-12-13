@@ -19,7 +19,7 @@ const LABEL_CHARS: usize = 20;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneNode {
     pub path: String,
-    pub kind: NodeKind,
+    pub kind: Option<NodeKind>,
     pub x: f32,
     pub y: f32,
     /// The bold line under the shape.
@@ -31,7 +31,7 @@ pub struct SceneNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneEdge {
     pub id: String,
-    pub relation: &'static str,
+    pub relation: String,
     /// An SVG path from the source's border to the target's border.
     pub d: String,
     pub label_x: f32,
@@ -193,7 +193,10 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
             let (x, y) = at(&n.path)?;
             let (label, sub) = match &n.name {
                 Some(name) => (clip(name), clip(n.id())),
-                None => (clip(n.id()), n.kind.label().to_string()),
+                None => (
+                    clip(n.id()),
+                    n.kind.map_or_else(String::new, |k| k.label().to_string()),
+                ),
             };
             Some(SceneNode {
                 path: n.path.clone(),
@@ -243,11 +246,10 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
         let t1 = toward(b, ctrl);
         let start = (a.0 + t0.0 * GAP, a.1 + t0.1 * GAP);
         let end = (b.0 + t1.0 * GAP, b.1 + t1.1 * GAP);
-        let (label_x, label_y) =
-            place_label(start, ctrl, end, e.relation.label(), &blocked, &mut taken);
+        let (label_x, label_y) = place_label(start, ctrl, end, &e.relation, &blocked, &mut taken);
         edges.push(SceneEdge {
             id: e.id.clone(),
-            relation: e.relation.label(),
+            relation: e.relation.clone(),
             d: format!(
                 "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
                 start.0, start.1, ctrl.0, ctrl.1, end.0, end.1
@@ -295,15 +297,15 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
 mod tests {
     use super::*;
     use crate::models::graph::layout::{LayoutKind, layout};
-    use crate::models::graph::{Degree, GraphEdge, GraphNode, Relation};
+    use crate::models::graph::{Degree, GraphEdge, GraphNode};
 
     fn node(path: &str, kind: NodeKind, name: Option<&str>) -> GraphNode {
         GraphNode {
             path: path.into(),
-            kind,
+            kind: Some(kind),
             name: name.map(str::to_string),
-            properties: Vec::new(),
-            degree: Degree::default(),
+            properties: Some(Vec::new()),
+            degree: Some(Degree::default()),
         }
     }
 
@@ -317,17 +319,17 @@ mod tests {
             edges: vec![
                 GraphEdge {
                     id: "a".into(),
-                    relation: Relation::Posted,
+                    relation: "POSTED".into(),
                     from: "users/u1".into(),
                     to: "posts/p1".into(),
-                    properties: Vec::new(),
+                    properties: Some(Vec::new()),
                 },
                 GraphEdge {
                     id: "b".into(),
-                    relation: Relation::Tagged,
+                    relation: "TAGGED".into(),
                     from: "posts/p1".into(),
                     to: "topics/databases".into(),
-                    properties: Vec::new(),
+                    properties: Some(Vec::new()),
                 },
             ],
             truncated: false,
@@ -409,10 +411,10 @@ mod tests {
         for (id, from, to) in [("x", "a/1", "b/1"), ("y", "a/1", "c/1")] {
             g.edges.push(GraphEdge {
                 id: id.into(),
-                relation: Relation::Contains,
+                relation: "CONTAINS".into(),
                 from: from.into(),
                 to: to.into(),
-                properties: Vec::new(),
+                properties: Some(Vec::new()),
             });
         }
         let placed = vec![
@@ -438,7 +440,7 @@ mod tests {
         let labels: Vec<Rect> = s
             .edges
             .iter()
-            .map(|e| label_rect(e.label_x, e.label_y, e.relation))
+            .map(|e| label_rect(e.label_x, e.label_y, &e.relation))
             .collect();
         for (i, l) in labels.iter().enumerate() {
             assert!(
@@ -462,10 +464,10 @@ mod tests {
         let mut g = graph();
         g.edges.push(GraphEdge {
             id: "c".into(),
-            relation: Relation::Posted,
+            relation: "POSTED".into(),
             from: "users/u1".into(),
             to: "posts/p1".into(),
-            properties: Vec::new(),
+            properties: Some(Vec::new()),
         });
         let s = build(&g, &layout(&g, LayoutKind::Layered));
         assert_ne!(s.edges[0].d, s.edges[2].d);

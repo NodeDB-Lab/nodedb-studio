@@ -33,30 +33,46 @@ pub enum Flavor {
 /// The properties a node lists, without the name its title already shows.
 fn rows(node: &GraphNode) -> Vec<(String, String)> {
     let mut out = vec![("_id".to_string(), node.id().to_string())];
-    for (k, v) in &node.properties {
-        if k == "name" && node.name.is_some() {
-            continue;
+    match &node.properties {
+        None => out.push(("properties".to_string(), NODE_UNREAD.to_string())),
+        Some(properties) => {
+            for (k, v) in properties {
+                if k == "name" && node.name.is_some() {
+                    continue;
+                }
+                out.push((k.clone(), value_text(v)));
+            }
         }
-        out.push((k.clone(), value_text(v)));
     }
     out.push((
         "degree".to_string(),
-        format!("out: {} · in: {}", node.degree.out, node.degree.inbound),
+        node.degree.map_or_else(
+            || "Not reported".to_string(),
+            |d| format!("out: {} · in: {}", d.out, d.inbound),
+        ),
     ));
     out
 }
 
-/// `User(u44182)`.
+/// What stands in for properties a graph read does not bring.
+const NODE_UNREAD: &str = "Not read here. Open the record.";
+const EDGE_UNREAD: &str = "Not read here. Expand either end.";
+
+/// `User(u44182)`, or the bare id of a node with no reported kind.
 fn step_label(graph: &GraphResult, path: &str) -> String {
     graph.node(path).map_or_else(
         || path.to_string(),
-        |n| format!("{}({})", n.kind.label(), n.id()),
+        |n| match n.kind {
+            Some(k) => format!("{}({})", k.label(), n.id()),
+            None => n.id().to_string(),
+        },
     )
 }
 
 fn edge_date(e: &GraphEdge) -> String {
     e.properties
         .iter()
+        .flatten()
         .find(|(k, _)| k == "created_at")
         .and_then(|(_, v)| match v {
             nodedb_types::Value::DateTime(t) | nodedb_types::Value::NaiveDateTime(t) => {
@@ -73,12 +89,12 @@ fn PathSteps(graph: GraphResult, path: GraphPath) -> Element {
         ol { class: "path-steps",
             for (i, node) in path.nodes.iter().enumerate() {
                 {
-                    let kind = graph.node(node).map(|n| n.kind);
+                    let kind = graph.node(node).and_then(|n| n.kind);
                     let relation = path
                         .edges
                         .get(i)
                         .and_then(|id| graph.edge(id))
-                        .map(|e| e.relation.label());
+                        .map(|e| e.relation.clone());
                     rsx! {
                         li { key: "{node}",
                             span { class: "path-node",
@@ -115,6 +131,8 @@ pub fn GraphInspector(
     let nav = use_navigator();
     let mut selected = use_context::<Signal<Option<Selected>>>();
     let mut view = use_context::<Signal<RecordView>>();
+    // The node Find paths heads for, as the user types it.
+    let mut heading = use_signal(String::new);
 
     let state = canvas.read().clone();
     let visible = state.visible(&result);
@@ -136,12 +154,12 @@ pub fn GraphInspector(
         return rsx! {
             div { class: "inspector graph-inspector",
                 div { class: "inspector-head",
-                    span { class: "badge gray", "{e.relation.label()}" }
+                    span { class: "badge gray", "{e.relation}" }
                     h3 { class: "inspector-title", "Edge" }
                 }
                 div { class: "kv",
                     div { class: "kv-row", span { "_id" } span { class: "mono", "{e.id}" } }
-                    div { class: "kv-row", span { "relation" } span { "{e.relation.label()}" } }
+                    div { class: "kv-row", span { "relation" } span { "{e.relation}" } }
                     for (label, path) in ends {
                         div { key: "{label}", class: "kv-row",
                             span { "{label}" }
@@ -153,8 +171,11 @@ pub fn GraphInspector(
                             }
                         }
                     }
-                    for (k, v) in e.properties.iter() {
+                    for (k, v) in e.properties.iter().flatten() {
                         div { key: "{k}", class: "kv-row", span { "{k}" } span { class: "mono", "{value_text(v)}" } }
+                    }
+                    if e.properties.is_none() {
+                        div { class: "kv-row", span { "properties" } span { "{EDGE_UNREAD}" } }
                     }
                 }
             }
@@ -176,13 +197,24 @@ pub fn GraphInspector(
     } else {
         format!("{} is not in this database's catalog", node.collection())
     };
-    let find_title = match target {
-        Some(k) => format!("Find paths to {} in {binding}", k.label()),
-        None if visible.edges.is_empty() => "The result has no edges to follow".to_string(),
-        None => format!(
-            "{} is where the visible paths end. Select a node that starts one.",
-            node.kind.label()
-        ),
+    let to = heading.read().trim().to_string();
+    let itself = to == node.path || to == node.id();
+    let findable = !busy && !to.is_empty() && !itself;
+    let find_title = if to.is_empty() {
+        "Type the node the path ends at".to_string()
+    } else if itself {
+        "The path already starts at this node".to_string()
+    } else {
+        format!("Find paths to {to} in {binding}")
+    };
+    // What the path below leads to: a found node, else the run's end kind.
+    let path_end = if state.searched {
+        shown
+            .as_ref()
+            .and_then(|p| p.nodes.last())
+            .map(|n| step_label(&visible, n))
+    } else {
+        target.map(|k| k.label().to_string())
     };
 
     let expand = {
@@ -202,8 +234,12 @@ pub fn GraphInspector(
                 title.clone(),
             );
             canvas.write().busy = true;
+            let run = canvas.peek().run;
             spawn_forever(async move {
                 let read = backend.expand_node(&binding, &path, EXPAND_LIMIT).await;
+                if canvas.peek().run != run {
+                    return;
+                }
                 let mut c = canvas.write();
                 c.busy = false;
                 c.notice = Some(match read {
@@ -238,18 +274,26 @@ pub fn GraphInspector(
             node.path.clone(),
         );
         move |_| {
-            let Some(kind) = target else { return };
-            let (backend, binding, result, path) = (
+            let (backend, binding, result, path, to) = (
                 backend.clone(),
                 binding.clone(),
                 result.clone(),
                 path.clone(),
+                to.clone(),
             );
             canvas.write().busy = true;
+            let (run, pick) = (canvas.peek().run, canvas.peek().pick.clone());
             spawn_forever(async move {
-                let read = backend.find_paths(&binding, &path, kind, PATH_HOPS).await;
+                let read = backend.find_paths(&binding, &path, &to, PATH_HOPS).await;
+                if canvas.peek().run != run {
+                    return;
+                }
                 let mut c = canvas.write();
                 c.busy = false;
+                // The path list belongs to the node the search began at.
+                if c.pick != pick {
+                    return;
+                }
                 c.notice = Some(match read {
                     Ok(set) => {
                         c.absorb(&result, &set.graph);
@@ -259,16 +303,16 @@ pub fn GraphInspector(
                         c.searched = true;
                         Notice {
                             error: false,
-                            text: if n == 0 {
-                                format!(
-                                    "No path to {} within {PATH_HOPS} hops in {binding}.",
-                                    kind.label()
-                                )
-                            } else {
-                                format!(
-                                    "{n} paths to {} within {PATH_HOPS} hops in {binding}.",
-                                    kind.label()
-                                )
+                            text: match n {
+                                0 => format!(
+                                    "No path to {to} within {PATH_HOPS} hops in {binding}. Edges run one way: check the id, or start from the other end."
+                                ),
+                                1 => {
+                                    format!("1 path to {to} within {PATH_HOPS} hops in {binding}.")
+                                }
+                                _ => format!(
+                                    "{n} paths to {to} within {PATH_HOPS} hops in {binding}."
+                                ),
                             },
                         }
                     }
@@ -302,7 +346,7 @@ pub fn GraphInspector(
             (e.clone(), other.clone(), meta, edge_date(e))
         })
         .collect();
-    let total_edges = node.degree.out + node.degree.inbound;
+    let total_edges = node.degree.map(|d| d.out + d.inbound);
     let graph_collection = catalog
         .iter()
         .find(|c| c.name == node.collection() && c.has(Attached::Graph))
@@ -310,7 +354,7 @@ pub fn GraphInspector(
     let first_relation = visible
         .edges_of(&node.path)
         .next()
-        .map(|e| e.relation.label());
+        .map(|e| e.relation.clone());
     let open_edges = {
         let collection = node.collection().to_string();
         move |_| {
@@ -318,7 +362,7 @@ pub fn GraphInspector(
             {
                 let mut v = view.write();
                 v.tab = CollectionTab::Graph;
-                v.relation = first_relation.map(str::to_string);
+                v.relation.clone_from(&first_relation);
             }
             nav.push(Route::Explorer {});
         }
@@ -330,8 +374,10 @@ pub fn GraphInspector(
     rsx! {
         div { class: "inspector graph-inspector",
             div { class: "inspector-head",
-                LegendShape { kind: node.kind }
-                span { class: "{kind_tone(node.kind)}", "{node.kind.label()}" }
+                if let Some(k) = node.kind {
+                    LegendShape { kind: k }
+                    span { class: "{kind_tone(k)}", "{k.label()}" }
+                }
                 h3 { class: "inspector-title", "{title}" }
             }
             div { class: "kv",
@@ -356,13 +402,13 @@ pub fn GraphInspector(
                 }
                 button {
                     class: "btn",
-                    disabled: busy || target.is_none(),
+                    disabled: !findable,
                     title: "{find_title}",
                     onclick: find,
                     Ico { icon: Icon::GitFork, size: 16 }
                     "Find paths"
                 }
-                if flavor == Flavor::Details {
+                if flavor == Flavor::Details || node.properties.is_none() {
                     button {
                         class: "btn",
                         disabled: !in_catalog,
@@ -370,6 +416,22 @@ pub fn GraphInspector(
                         onclick: open_record,
                         Ico { icon: Icon::FileText, size: 16 }
                         "Open record"
+                    }
+                }
+            }
+            div { class: "field inline",
+                label { r#for: "path-to", "Path to" }
+                input {
+                    id: "path-to",
+                    class: "input mono",
+                    list: "path-ends",
+                    placeholder: "node id",
+                    value: "{heading}",
+                    oninput: move |e| heading.set(e.value()),
+                }
+                datalist { id: "path-ends",
+                    for n in visible.nodes.iter().filter(|n| n.path != node.path) {
+                        option { key: "{n.path}", value: "{n.path}" }
                     }
                 }
             }
@@ -382,10 +444,10 @@ pub fn GraphInspector(
                 }
             }
             if flavor == Flavor::Selection || state.searched {
-                if let (Some(p), Some(k)) = (shown, target) {
+                if let (Some(p), Some(end)) = (shown, path_end) {
                     div { class: "inspector-section path-title",
                         Ico { icon: Icon::GitFork, size: 16 }
-                        "Path to {k.label()}"
+                        "Path to {end}"
                         if paths_count > 1 {
                             span { class: "path-pager",
                                 button {
@@ -418,7 +480,7 @@ pub fn GraphInspector(
                             class: "relation-row",
                             title: "Select {other}",
                             onclick: move |_| canvas.write().select(Pick::Node(other.clone())),
-                            span { class: "relation-kind", "{e.relation.label()}" }
+                            span { class: "relation-kind", "{e.relation}" }
                             span { class: "relation-other mono", "{step_other(&e, &node.path)}" }
                             span { class: "relation-meta", "{meta}" }
                             span { class: "relation-date", "{when}" }
@@ -430,7 +492,11 @@ pub fn GraphInspector(
                         class: "link-btn",
                         title: "Open the {c} edges in the Explorer",
                         onclick: open_edges,
-                        "View all {total_edges} edges"
+                        if let Some(n) = total_edges {
+                            "View all {n} edges"
+                        } else {
+                            "View all edges"
+                        }
                         Ico { icon: Icon::ChevronRight, size: 14 }
                     }
                 }
