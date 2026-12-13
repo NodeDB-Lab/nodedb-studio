@@ -7,3 +7,4 @@
 //! it talks to.
 
 pub mod jobs;
+pub mod streams;

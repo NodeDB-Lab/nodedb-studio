@@ -21,9 +21,10 @@ use crate::state::events::topics::PublishSheet;
 pub fn export_lines(messages: &[TopicMessage]) -> String {
     #[derive(serde::Serialize)]
     struct Line<'a> {
-        partition: u32,
-        offset: u64,
-        timestamp: &'a str,
+        /// `null` when the server did not report it.
+        partition: Option<u32>,
+        offset: Option<u64>,
+        timestamp: Option<&'a str>,
         key: &'a str,
         value: sonic_rs::Value,
     }
@@ -34,7 +35,7 @@ pub fn export_lines(messages: &[TopicMessage]) -> String {
             sonic_rs::to_string(&Line {
                 partition: m.partition,
                 offset: m.offset,
-                timestamp: &m.timestamp,
+                timestamp: m.timestamp.as_deref(),
                 key: &m.key,
                 value,
             })
@@ -42,6 +43,16 @@ pub fn export_lines(messages: &[TopicMessage]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Where a message sits, when the server reported it.
+fn position(m: &TopicMessage) -> Option<(u32, u64)> {
+    m.partition.zip(m.offset)
+}
+
+/// A reported value, or `Not reported`.
+fn shown<T: std::fmt::Display>(value: Option<T>) -> String {
+    value.map_or_else(|| "Not reported".to_string(), |v| v.to_string())
 }
 
 #[component]
@@ -80,17 +91,13 @@ pub fn MessagesPanel(topic: Topic) -> Element {
         .as_ref()
         .map(|r| r.messages.clone())
         .unwrap_or_default();
-    let detail: Option<TopicMessage> = selected_message.and_then(|(p, o)| {
-        messages
-            .iter()
-            .find(|m| m.partition == p && m.offset == o)
-            .cloned()
-    });
+    let detail: Option<TopicMessage> =
+        selected_message.and_then(|at| messages.iter().find(|m| position(m) == Some(at)).cloned());
     let export_text = export_lines(&messages);
     let export_count = messages.len();
     let topic_id = topic.id.clone();
     let topic_name = topic.name.clone();
-    let partitions = topic.partitions;
+    let partitions = topic.partitions.unwrap_or(0);
 
     rsx! {
         div { class: "toolbar nowrap range-bar",
@@ -252,22 +259,24 @@ pub fn MessagesPanel(topic: Topic) -> Element {
                         tbody {
                             for m in r.messages.iter() {
                                 {
-                                    let at = (m.partition, m.offset);
-                                    let is_selected = selected_message == Some(at);
+                                    // A range read always reports where a message sits.
+                                    let at = position(m);
+                                    let key = at.map_or_else(|| m.value.clone(), |(p, o)| format!("{p}-{o}"));
+                                    let is_selected = at.is_some() && selected_message == at;
                                     rsx! {
                                         tr {
-                                            key: "{m.partition}-{m.offset}",
+                                            key: "{key}",
                                             class: if is_selected { "clickable selected" } else { "clickable" },
                                             "aria-selected": "{is_selected}",
                                             tabindex: "0",
-                                            onclick: move |_| ui.write().selected_message = Some(at),
+                                            onclick: move |_| ui.write().selected_message = at,
                                             onkeydown: move |e| {
                                                 if e.key() == Key::Enter {
-                                                    ui.write().selected_message = Some(at);
+                                                    ui.write().selected_message = at;
                                                 }
                                             },
-                                            td { class: "mono", "{m.offset}" }
-                                            td { class: "mono", "{m.timestamp}" }
+                                            td { class: "mono", "{shown(m.offset)}" }
+                                            td { class: "mono", "{shown(m.timestamp.clone())}" }
                                             td { class: "mono", "{m.key}" }
                                             td { class: "mono value-cell", title: "{m.value}", "{m.value}" }
                                         }
@@ -282,8 +291,8 @@ pub fn MessagesPanel(topic: Topic) -> Element {
         if let Some(m) = detail {
             div { class: "message-detail",
                 div { class: "message-detail-head",
-                    strong { "Offset {m.offset}" }
-                    span { class: "muted", "partition {m.partition} · key {m.key} · {m.timestamp} UTC" }
+                    strong { "Offset {shown(m.offset)}" }
+                    span { class: "muted", "partition {shown(m.partition)} · key {m.key} · {shown(m.timestamp.clone())} UTC" }
                 }
                 JsonView { text: m.value.clone() }
             }
@@ -307,6 +316,13 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 5);
         assert!(lines[0].contains("\"offset\":104"), "{}", lines[0]);
+        let unreported = TopicMessage {
+            partition: None,
+            offset: None,
+            timestamp: None,
+            ..r.messages[0].clone()
+        };
+        assert!(export_lines(&[unreported]).contains("\"offset\":null"));
         assert!(lines[0].contains("\"orderId\":\"o104\""), "{}", lines[0]);
         assert_eq!(export_lines(&[]), "");
     }

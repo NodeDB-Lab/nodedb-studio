@@ -11,11 +11,13 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side, region_style};
-use crate::models::topics::{ConsumerGroup, NewTopic, Topic};
+use crate::models::topics::{ConsumerGroup, NewTopic, PublishDraft, Topic};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
+use crate::state::caps::streams::shows_topic_offsets;
 use crate::state::events::EventsUi;
-use crate::state::events::topics::TopicSheet;
+use crate::state::events::topics::{PublishSheet, TopicSheet};
+use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::NoticeLine;
 use crate::views::events::topic_groups::{GroupPanel, TopicDetails};
@@ -36,15 +38,17 @@ pub fn matching<'a>(topics: &'a [Topic], filter: &str) -> Vec<&'a Topic> {
         .collect()
 }
 
-/// `3 partitions · 7 days`.
+/// `3 partitions · 7 days`, or `7 days` when the server does not report
+/// partitions.
 pub fn topic_meta(t: &Topic) -> String {
-    format!(
-        "{} partition{} · {} day{}",
-        t.partitions,
-        if t.partitions == 1 { "" } else { "s" },
-        t.retention_days,
-        if t.retention_days == 1 { "" } else { "s" }
-    )
+    match t.partitions {
+        Some(p) => format!(
+            "{p} partition{} · {}",
+            if p == 1 { "" } else { "s" },
+            t.retention_label()
+        ),
+        None => t.retention_label(),
+    }
 }
 
 #[component]
@@ -54,6 +58,7 @@ pub fn TopicsTab() -> Element {
     let mut ui = use_context::<EventsUi>().topics;
     let layout = use_context::<Signal<Workspace>>();
     let epoch = use_memo(move || ui.read().epoch);
+    let offsets = shows_topic_offsets(use_caps().as_ref());
 
     let mut topics = {
         let backend = backend.clone();
@@ -126,7 +131,12 @@ pub fn TopicsTab() -> Element {
                             title: "Create a durable topic",
                             onclick: move |_| {
                                 ui.write().create = Some(TopicSheet {
-                                    form: NewTopic::blank(),
+                                    // A server without partitions makes one.
+                                    form: if offsets {
+                                        NewTopic::blank()
+                                    } else {
+                                        NewTopic { partitions: "1".into(), ..NewTopic::blank() }
+                                    },
                                     tried: false,
                                     busy: false,
                                     error: None,
@@ -167,7 +177,11 @@ pub fn TopicsTab() -> Element {
                                             class: if is_selected { "list-item selected" } else { "list-item" },
                                             "aria-selected": "{is_selected}",
                                             onclick: move |_| ui.write().select(&id),
-                                            span { class: "status-dot ok", title: "Active" }
+                                            if offsets {
+                                                span { class: "status-dot ok", title: "Active" }
+                                            } else {
+                                                span { class: "status-dot idle", title: "Status not reported" }
+                                            }
                                             span { class: "row-text",
                                                 span { class: "row-name", "{t.name}" }
                                                 span { class: "row-sub", "{topic_meta(t)}" }
@@ -194,7 +208,33 @@ pub fn TopicsTab() -> Element {
                     class: "fill",
                     NoticeLine { notice, on_dismiss: move |_| ui.write().notice = None }
                     if let Some(t) = selected.clone() {
-                        MessagesPanel { topic: t }
+                        if offsets {
+                            MessagesPanel { topic: t }
+                        } else {
+                            div { class: "toolbar nowrap summary-bar",
+                                span { class: "summary-text",
+                                    "This server reads a topic only through a consumer group, so Studio does not list its messages."
+                                }
+                                div { class: "toolbar-spacer" }
+                                button {
+                                    class: "btn",
+                                    title: "Publish a message to {t.name}",
+                                    onclick: {
+                                        let id = t.id.clone();
+                                        move |_| {
+                                            ui.write().publish = Some(PublishSheet {
+                                                topic: id.clone(),
+                                                draft: PublishDraft::blank(),
+                                                busy: false,
+                                                error: None,
+                                            });
+                                        }
+                                    },
+                                    Ico { icon: Icon::Send, size: 16 }
+                                    "Publish"
+                                }
+                            }
+                        }
                     } else {
                         div { class: "async-empty", "Select a topic to read its messages." }
                     }
@@ -215,6 +255,7 @@ pub fn TopicsTab() -> Element {
                             loading: group_state.is_loading(),
                             error: group_state.error_message(),
                             on_retry: move |_| groups.restart(),
+                            offsets,
                         }
                     }
                     ResizeHandle { surface: SURFACE, target: "details", size: DETAILS_SIZE, side: Side::After }
@@ -227,7 +268,7 @@ pub fn TopicsTab() -> Element {
                         },
                         size: DETAILS_SIZE,
                         if let Some(t) = selected.clone() {
-                            TopicDetails { topic: t, group: group.clone() }
+                            TopicDetails { topic: t, group: group.clone(), offsets }
                         }
                     }
                 }
@@ -235,10 +276,10 @@ pub fn TopicsTab() -> Element {
                     ResetSheet { form: r, group: group.clone() }
                 }
                 if let Some(c) = create {
-                    CreateTopicSheet { sheet: c, topics: list.clone() }
+                    CreateTopicSheet { sheet: c, topics: list.clone(), offsets }
                 }
                 if let Some(p) = publish {
-                    PublishSheetView { sheet: p, topic: selected.clone(), partitions: selected.as_ref().map_or(0, |t| t.partitions) }
+                    PublishSheetView { sheet: p, topic: selected.clone(), partitions: selected.as_ref().and_then(|t| t.partitions).unwrap_or(0), offsets }
                 }
             }
         }

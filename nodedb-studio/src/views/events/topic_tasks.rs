@@ -25,10 +25,19 @@ pub async fn create_topic(mut ui: Signal<TopicsUi>, backend: Rc<dyn Backend>) {
         Ok(topic) => {
             w.create = None;
             w.select(&topic.id);
-            w.notice = Some(Notice::ok(format!(
-                "Created topic {} ({}), {} partitions, {} days retention.",
-                topic.name, topic.id, topic.partitions, topic.retention_days
-            )));
+            w.notice = Some(Notice::ok(match topic.partitions {
+                Some(p) => format!(
+                    "Created topic {} ({}), {p} partitions, {} retention.",
+                    topic.name,
+                    topic.id,
+                    topic.retention_label()
+                ),
+                None => format!(
+                    "Created topic {}. It keeps messages for {}.",
+                    topic.name,
+                    topic.retention_label()
+                ),
+            }));
             w.epoch += 1;
         }
         Err(e) => {
@@ -54,17 +63,26 @@ pub async fn publish(mut ui: Signal<TopicsUi>, backend: Rc<dyn Backend>) {
     match result {
         Ok(m) => {
             w.publish = None;
-            // Show the new message: the range that ends at its offset.
-            let from = m.offset.saturating_sub(29);
-            w.input.partition = m.partition;
-            w.input.from = from.to_string();
-            w.input.to = m.offset.to_string();
-            w.applied = (m.partition, from, m.offset);
-            w.selected_message = Some((m.partition, m.offset));
-            w.notice = Some(Notice::ok(format!(
-                "Published to partition {} at offset {}.",
-                m.partition, m.offset
-            )));
+            match (m.partition, m.offset) {
+                (Some(partition), Some(offset)) => {
+                    // Show the new message: the range that ends at its offset.
+                    let from = offset.saturating_sub(29);
+                    w.input.partition = partition;
+                    w.input.from = from.to_string();
+                    w.input.to = offset.to_string();
+                    w.applied = (partition, from, offset);
+                    w.selected_message = Some((partition, offset));
+                    w.notice = Some(Notice::ok(format!(
+                        "Published to partition {partition} at offset {offset}."
+                    )));
+                }
+                (None, _) | (_, None) => {
+                    w.notice = Some(Notice::ok(format!(
+                        "Published to {}. The server does not report where the message landed.",
+                        sheet.topic
+                    )));
+                }
+            }
             w.epoch += 1;
         }
         Err(e) => {

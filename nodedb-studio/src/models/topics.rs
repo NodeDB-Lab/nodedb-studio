@@ -15,21 +15,46 @@ pub struct Topic {
     /// Stable identity.
     pub id: String,
     pub name: String,
-    pub partitions: u32,
-    pub retention_days: u32,
-    pub created: String,
-    /// How many nodes hold a replica of each partition.
-    pub replicated_to: u32,
-    /// The topic that receives messages a consumer gave up on, where the
-    /// server supports it.
+    /// `None`: the server does not report it.
+    pub partitions: Option<u32>,
+    /// How long the topic keeps a message, as the server stores it.
+    pub retention_secs: u64,
+    /// `None`: the server does not report it.
+    pub created: Option<String>,
+    /// How many nodes hold a replica of each partition. `None`: the server
+    /// does not report it.
+    pub replicated_to: Option<u32>,
+    /// The topic that receives messages a consumer gave up on. `None` when
+    /// the topic has none, or when the server has no dead-letter topics
+    /// (`StreamsCaps::topic_offsets` off: the view does not show it).
     pub dead_letter: Option<String>,
+}
+
+impl Topic {
+    /// `7 days`, `2 hours`, or `90 seconds`: the largest whole unit.
+    pub fn retention_label(&self) -> String {
+        let s = self.retention_secs;
+        let (n, unit) = if s > 0 && s.is_multiple_of(86_400) {
+            (s / 86_400, "day")
+        } else if s > 0 && s.is_multiple_of(3600) {
+            (s / 3600, "hour")
+        } else if s > 0 && s.is_multiple_of(60) {
+            (s / 60, "minute")
+        } else {
+            (s, "second")
+        };
+        format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicMessage {
-    pub partition: u32,
-    pub offset: u64,
-    pub timestamp: String,
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
+    pub partition: Option<u32>,
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
+    pub offset: Option<u64>,
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
+    pub timestamp: Option<String>,
     pub key: String,
     /// The message value as JSON.
     pub value: String,
@@ -52,13 +77,14 @@ pub struct MessageRange {
 impl MessageRange {
     /// `Showing 15 messages (offset 90–104) from partition 1`.
     pub fn summary(&self) -> String {
+        let offset = |m: &TopicMessage| m.offset.map_or("?".to_string(), |o| o.to_string());
         match (self.messages.last(), self.messages.first()) {
             (Some(lo), Some(hi)) => format!(
                 "Showing {} message{} (offset {}–{}) from partition {}",
                 self.messages.len(),
                 if self.messages.len() == 1 { "" } else { "s" },
-                lo.offset,
-                hi.offset,
+                offset(lo),
+                offset(hi),
                 self.partition
             ),
             _ => format!(
@@ -120,12 +146,21 @@ pub struct ConsumerGroup {
     pub id: String,
     pub name: String,
     pub topic: String,
-    pub offsets: Vec<PartitionOffset>,
+    /// `None`: the server does not report the group's committed offsets.
+    pub offsets: Option<Vec<PartitionOffset>>,
 }
 
 impl ConsumerGroup {
-    pub fn total_lag(&self) -> u64 {
-        self.offsets.iter().map(PartitionOffset::lag).sum()
+    /// `None` when the offsets are not reported.
+    pub fn total_lag(&self) -> Option<u64> {
+        self.offsets
+            .as_ref()
+            .map(|o| o.iter().map(PartitionOffset::lag).sum())
+    }
+
+    /// The reported offsets, or none.
+    pub fn offsets(&self) -> &[PartitionOffset] {
+        self.offsets.as_deref().unwrap_or_default()
     }
 }
 
@@ -295,6 +330,11 @@ impl NewTopic {
             .filter(|n| (1..=256).contains(n))
     }
 
+    /// The retention in seconds, as the server stores it.
+    pub fn retention_secs(&self) -> Option<u64> {
+        self.retention_value().map(|d| u64::from(d) * 86_400)
+    }
+
     pub fn retention_value(&self) -> Option<u32> {
         self.retention_days
             .trim()
@@ -384,10 +424,13 @@ mod tests {
             id: "g".into(),
             name: "billing".into(),
             topic: "t".into(),
-            offsets: offsets(),
+            offsets: Some(offsets()),
         };
-        assert_eq!(g.offsets[1].lag(), 4);
-        assert_eq!(g.total_lag(), 12);
+        assert_eq!(g.offsets()[1].lag(), 4);
+        assert_eq!(g.total_lag(), Some(12));
+        let unreported = ConsumerGroup { offsets: None, ..g };
+        assert_eq!(unreported.total_lag(), None);
+        assert!(unreported.offsets().is_empty());
     }
 
     #[test]
@@ -403,9 +446,9 @@ mod tests {
     #[test]
     fn the_summary_matches_the_design() {
         let msg = |offset| TopicMessage {
-            partition: 1,
-            offset,
-            timestamp: String::new(),
+            partition: Some(1),
+            offset: Some(offset),
+            timestamp: None,
             key: String::new(),
             value: String::new(),
         };
@@ -489,10 +532,10 @@ mod tests {
         let existing = [Topic {
             id: "t1".into(),
             name: "telemetry".into(),
-            partitions: 6,
-            retention_days: 1,
-            created: String::new(),
-            replicated_to: 3,
+            partitions: Some(6),
+            retention_secs: 86_400,
+            created: None,
+            replicated_to: Some(3),
             dead_letter: None,
         }];
         let mut t = NewTopic::blank();
@@ -504,6 +547,27 @@ mod tests {
         t.partitions = "0".into();
         t.retention_days = "400".into();
         assert_eq!(t.issues(&existing).len(), 2);
+    }
+
+    #[test]
+    fn retention_reads_in_its_largest_whole_unit() {
+        let t = |retention_secs| Topic {
+            id: String::new(),
+            name: String::new(),
+            partitions: None,
+            retention_secs,
+            created: None,
+            replicated_to: None,
+            dead_letter: None,
+        };
+        assert_eq!(t(7 * 86_400).retention_label(), "7 days");
+        assert_eq!(t(86_400).retention_label(), "1 day");
+        assert_eq!(t(7200).retention_label(), "2 hours");
+        assert_eq!(t(90).retention_label(), "90 seconds");
+        assert_eq!(t(0).retention_label(), "0 seconds");
+        let mut form = NewTopic::blank();
+        form.retention_days = "3".into();
+        assert_eq!(form.retention_secs(), Some(259_200));
     }
 
     #[test]

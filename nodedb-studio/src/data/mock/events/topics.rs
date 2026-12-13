@@ -26,12 +26,17 @@ fn topic(n: u32, name: &str, partitions: u32, days: u32, created: &str) -> Topic
     Topic {
         id: format!("topic_{n:02}"),
         name: name.to_string(),
-        partitions,
-        retention_days: days,
-        created: created.to_string(),
-        replicated_to: 3,
+        partitions: Some(partitions),
+        retention_secs: u64::from(days) * 86_400,
+        created: Some(created.to_string()),
+        replicated_to: Some(3),
         dead_letter: None,
     }
+}
+
+/// The partition count every mock topic reports.
+fn partitions_of(t: &Topic) -> u32 {
+    t.partitions.unwrap_or(1)
 }
 
 pub fn seeded_topics() -> Vec<Topic> {
@@ -64,9 +69,9 @@ fn message(topic: &str, partition: u32, offset: u64) -> TopicMessage {
         };
         let at = epoch(2026, 6, 13, 13, 38, 0) + secs;
         return TopicMessage {
-            partition,
-            offset,
-            timestamp: date_second(at, 0),
+            partition: Some(partition),
+            offset: Some(offset),
+            timestamp: Some(date_second(at, 0)),
             key: format!("o{offset}"),
             value: format!(
                 "{{ \"orderId\": \"o{offset}\", \"customerId\": \"c{prefix:02}{:02}\", \"total\": {}.{:02}, \"currency\": \"USD\" }}",
@@ -78,9 +83,9 @@ fn message(topic: &str, partition: u32, offset: u64) -> TopicMessage {
     }
     let at = epoch(2026, 6, 13, 13, 40, 0) - (60 - offset as i64) * 5;
     TopicMessage {
-        partition,
-        offset,
-        timestamp: date_second(at, 0),
+        partition: Some(partition),
+        offset: Some(offset),
+        timestamp: Some(date_second(at, 0)),
         key: format!("d{}", offset % 12),
         value: format!(
             "{{ \"device\": \"d{}\", \"temp_c\": {}.{} }}",
@@ -126,7 +131,7 @@ impl TopicStore {
         let topics = seeded_topics();
         let mut logs = BTreeMap::new();
         for t in &topics {
-            for p in 0..t.partitions {
+            for p in 0..partitions_of(t) {
                 let (start, end) = bounds(&t.name, p);
                 logs.insert(
                     (t.id.clone(), p),
@@ -211,7 +216,7 @@ impl TopicStore {
             id: g.id.clone(),
             name: g.name.clone(),
             topic: g.topic.clone(),
-            offsets,
+            offsets: Some(offsets),
         }
     }
 
@@ -240,7 +245,7 @@ impl TopicStore {
         let messages = log
             .messages
             .iter()
-            .filter(|m| (from..=to).contains(&m.offset))
+            .filter(|m| m.offset.is_some_and(|o| (from..=to).contains(&o)))
             .rev()
             .cloned()
             .collect();
@@ -259,14 +264,13 @@ impl TopicStore {
             return Err(StudioError::Rejected { reason });
         }
         let partitions = form.partitions_value().unwrap_or(1);
-        let mut t = topic(
+        let t = topic(
             self.next,
             form.name.trim(),
             partitions,
             form.retention_value().unwrap_or(7),
             &format!("{} UTC", date_second(NOW, 0)),
         );
-        t.replicated_to = 3;
         self.next += 1;
         for p in 0..partitions {
             self.logs.insert(
@@ -291,7 +295,7 @@ impl TopicStore {
             return Err(StudioError::Rejected { reason });
         }
         let partition = match draft.partition {
-            Some(p) if p < t.partitions => p,
+            Some(p) if p < partitions_of(&t) => p,
             Some(p) => {
                 return Err(StudioError::Rejected {
                     reason: format!("partition {p} does not exist"),
@@ -302,7 +306,7 @@ impl TopicStore {
                 let h = draft.key.bytes().fold(2_166_136_261u32, |h, b| {
                     (h ^ u32::from(b)).wrapping_mul(16_777_619)
                 });
-                h % t.partitions
+                h % partitions_of(&t)
             }
         };
         let log = self
@@ -314,9 +318,9 @@ impl TopicStore {
         let offset = log.log_end();
         let tick = log.messages.len() as i64;
         let msg = TopicMessage {
-            partition,
-            offset,
-            timestamp: date_second(NOW + tick, 0),
+            partition: Some(partition),
+            offset: Some(offset),
+            timestamp: Some(date_second(NOW + tick, 0)),
             key: draft.key.trim().to_string(),
             value: draft.value.split_whitespace().collect::<Vec<_>>().join(" "),
         };
@@ -331,7 +335,7 @@ impl TopicStore {
         target: ResetTarget,
     ) -> Result<ResetPreview, StudioError> {
         let g = self.group(group)?;
-        preview_reset(&g.offsets, scope, target).map_err(|e| StudioError::Rejected {
+        preview_reset(g.offsets(), scope, target).map_err(|e| StudioError::Rejected {
             reason: e.to_string(),
         })
     }
@@ -373,12 +377,12 @@ mod tests {
         let g = &s.groups("topic_01").expect("groups")[0];
         assert_eq!(g.name, "billing");
         let rows: Vec<_> = g
-            .offsets
+            .offsets()
             .iter()
             .map(|o| (o.partition, o.committed, o.log_end, o.lag()))
             .collect();
         assert_eq!(rows, [(0, 98, 102, 4), (1, 101, 105, 4), (2, 100, 104, 4)]);
-        assert_eq!(g.total_lag(), 12);
+        assert_eq!(g.total_lag(), Some(12));
     }
 
     #[test]
@@ -391,8 +395,8 @@ mod tests {
         );
         let top = &r.messages[0];
         assert_eq!(
-            (top.offset, top.timestamp.as_str(), top.key.as_str()),
-            (104, "2026-06-13 13:40:06", "o104")
+            (top.offset, top.timestamp.as_deref(), top.key.as_str()),
+            (Some(104), Some("2026-06-13 13:40:06"), "o104")
         );
         assert!(
             top.value
@@ -400,10 +404,13 @@ mod tests {
         );
         let last = &r.messages[14];
         assert_eq!(
-            (last.offset, last.timestamp.as_str()),
-            (90, "2026-06-13 13:38:32")
+            (last.offset, last.timestamp.as_deref()),
+            (Some(90), Some("2026-06-13 13:38:32"))
         );
-        assert_eq!(r.messages[4].timestamp, "2026-06-13 13:39:37");
+        assert_eq!(
+            r.messages[4].timestamp.as_deref(),
+            Some("2026-06-13 13:39:37")
+        );
     }
 
     #[test]
@@ -425,7 +432,7 @@ mod tests {
         let s = TopicStore::seeded();
         for ((t, p), log) in &s.logs {
             for (i, m) in log.messages.iter().enumerate() {
-                assert_eq!(m.offset, log.log_start + i as u64, "{t}/{p}");
+                assert_eq!(m.offset, Some(log.log_start + i as u64), "{t}/{p}");
             }
         }
     }
@@ -439,8 +446,11 @@ mod tests {
             value: "{\n  \"orderId\": \"o105\"\n}".into(),
         };
         let m = s.publish("topic_01", &d).expect("publishes");
-        assert_eq!((m.partition, m.offset), (1, 105));
-        assert_eq!(s.groups("topic_01").expect("groups")[0].offsets[1].lag(), 5);
+        assert_eq!((m.partition, m.offset), (Some(1), Some(105)));
+        assert_eq!(
+            s.groups("topic_01").expect("groups")[0].offsets()[1].lag(),
+            5
+        );
         let bad = PublishDraft {
             value: "{".into(),
             ..d
@@ -470,7 +480,7 @@ mod tests {
                 ResetTarget::Offset(95),
             )
             .expect("resets");
-        let committed: Vec<_> = g.offsets.iter().map(|o| o.committed).collect();
+        let committed: Vec<_> = g.offsets().iter().map(|o| o.committed).collect();
         assert_eq!(committed, [98, 95, 100]);
         assert!(
             s.apply_reset(

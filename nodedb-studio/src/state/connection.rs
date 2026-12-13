@@ -68,6 +68,10 @@ pub struct Capabilities {
     /// What the Scheduled jobs and Materialized views tabs can offer.
     #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
     pub jobs: crate::state::caps::jobs::JobsCaps,
+    /// Change feeds, topics and notifications: the parts of each the
+    /// server can serve.
+    #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
+    pub streams: crate::state::caps::streams::StreamsCaps,
 }
 
 fn yes() -> bool {
@@ -284,6 +288,7 @@ mod tests {
             credentials: true,
             explain_analyze: true,
             jobs: crate::state::caps::jobs::JobsCaps::all(),
+            streams: crate::state::caps::streams::StreamsCaps::all(),
         }
     }
 
