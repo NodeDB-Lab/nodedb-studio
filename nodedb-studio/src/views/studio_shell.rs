@@ -1,36 +1,76 @@
 //! The connected state: the studio shell.
 //!
-//! Provides the Explorer selection and mounts the router. The open popover and
-//! the palette flag live in `App`, whose root handles every key. `App` mounts
-//! this only while connected, so the router never coexists with the
+//! `App` mounts one `Studio` per scope: the backend session plus the database.
+//! A database pick, a connection switch, or a reconnect drops it and mounts a
+//! new one. So what lives here starts empty in each scope. The open popover
+//! and the palette flag live in `App`, whose root handles every key. `App`
+//! mounts this only while connected, so the router never coexists with the
 //! Connection Manager.
 
+use dioxus::core::{Runtime, with_owner};
 use dioxus::prelude::*;
 
 use crate::routes::Route;
+use crate::state::admin::AdminUi;
+use crate::state::cluster::ClusterUi;
+use crate::state::designer::DesignerState;
+use crate::state::events::EventsUi;
 use crate::state::explorer::{RecordView, Selected};
+use crate::state::graph::GraphUi;
+use crate::state::panel_registry::DynamicPanels;
+use crate::state::query::QueryWorkspace;
+use crate::state::search::SearchUi;
+use crate::state::spatial::SpatialUi;
+use crate::state::sync::SyncUi;
+use crate::state::timeseries::TimeseriesUi;
+use crate::state::ui::ModalKind;
+use crate::state::vector::VectorUi;
 
 #[component]
 pub fn Studio() -> Element {
+    // Root state that names the last scope's objects. It stays at the root
+    // because the record dialogs render outside the studio, and Query text is
+    // the user's work. A new studio means a new scope: clear it before any
+    // page reads it.
+    let mut modal = use_context::<Signal<Option<ModalKind>>>();
+    let mut view = use_context::<Signal<RecordView>>();
+    let mut query = use_context::<Signal<QueryWorkspace>>();
+    use_hook(move || {
+        if matches!(
+            *modal.peek(),
+            Some(ModalKind::RecordEditor | ModalKind::ConfirmDelete)
+        ) {
+            modal.set(None);
+        }
+        view.set(RecordView::default());
+        query.write().forget_results();
+    });
+
     // The Explorer's selected collection, shared with the header breadcrumb.
     // Provided above the router so views inside it can consume it.
-    let mut selected = use_context_provider(|| Signal::new(None::<Selected>));
+    use_context_provider(|| Signal::new(None::<Selected>));
 
-    // A selection names a collection on one server. Another server can lack
-    // it, or hold one by that name with another profile, so a switch clears
-    // it and how it was viewed, and the Explorer picks the new server's
-    // default. Only a change clears it: the first run must not undo the
-    // Explorer's default.
-    let mut view = use_context::<Signal<RecordView>>();
-    let conn = use_context::<Memo<Option<String>>>();
-    let mut seen = use_signal(|| conn.peek().clone());
-    use_effect(move || {
-        let now = conn();
-        if *seen.peek() != now {
-            seen.set(now);
-            selected.set(None);
-            view.set(RecordView::default());
-        }
+    // Each page's selections, drafts, results, and open reviews outlive the
+    // page, and belong to this scope. The root owns the signals: a task that
+    // ends after the scope does writes into its old copy, which nothing
+    // reads, instead of into a dropped signal, which panics.
+    // ponytail: the old copies live until the app exits. Drop them per scope
+    // if a long session's switches grow the memory.
+    let root = Runtime::current().scope_owner::<UnsyncStorage>(ScopeId::ROOT);
+    with_owner(root, || {
+        // Staged Designer changes live behind the seam.
+        use_context_provider(|| Signal::new(DesignerState::default()));
+        EventsUi::provide();
+        GraphUi::provide();
+        VectorUi::provide();
+        TimeseriesUi::provide();
+        SpatialUi::provide();
+        SearchUi::provide();
+        ClusterUi::provide();
+        SyncUi::provide();
+        AdminUi::provide();
+        // The panels a page creates at run time, for the View menu.
+        use_context_provider(|| DynamicPanels(Signal::new(Vec::new())));
     });
 
     rsx! {
