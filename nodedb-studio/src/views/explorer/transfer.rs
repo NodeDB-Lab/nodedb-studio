@@ -16,6 +16,7 @@ use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
 use crate::components::tabs::TabBar;
 use crate::models::collection::{Collection, Profile};
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
 use crate::state::explorer::{
     RecordView, RecordsEpoch, Selected, TransferNotice, TransferTab, select_collection,
 };
@@ -145,8 +146,13 @@ pub fn DataTransferPage() -> Element {
             let backend = backend.clone();
             let (mut epoch, mut notice) = (epoch.0, notice.0);
             notice.set(None);
+            let stamp = Stamp::now();
             spawn_forever(async move {
-                match backend.start_export(&req).await {
+                let out = backend.start_export(&req).await;
+                if !stamp.live() {
+                    return;
+                }
+                match out {
                     Ok(_) => {}
                     Err(e) => notice.set(Some(e.to_string())),
                 }
@@ -161,8 +167,13 @@ pub fn DataTransferPage() -> Element {
             let backend = backend.clone();
             let (mut epoch, mut notice) = (epoch.0, notice.0);
             notice.set(None);
+            let stamp = Stamp::now();
             spawn_forever(async move {
-                if let Err(e) = backend.cancel_job(&id).await {
+                let out = backend.cancel_job(&id).await;
+                if !stamp.live() {
+                    return;
+                }
+                if let Err(e) = out {
                     notice.set(Some(e.to_string()));
                 }
                 let next = *epoch.peek() + 1;

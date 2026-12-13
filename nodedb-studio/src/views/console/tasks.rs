@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 
 use crate::models::workbench::console::Protocol;
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
 use crate::state::console::ConsoleState;
 use crate::state::query::TxEpoch;
 
@@ -26,10 +27,14 @@ async fn run(
     database: String,
     text: String,
     clear_prompt: bool,
+    stamp: Stamp,
 ) {
     let mut state = env.state;
     state.write().busy = true;
     let out = backend.console_run(protocol, &database, &text).await;
+    if !stamp.live() {
+        return;
+    }
     {
         let mut s = state.write();
         s.busy = false;
@@ -62,7 +67,8 @@ pub fn start_prompt(env: Env, backend: Rc<dyn Backend>, session_db: &str) {
     if busy || text.trim().is_empty() {
         return;
     }
-    spawn_forever(async move { run(env, backend, protocol, database, text, true).await });
+    let stamp = Stamp::now();
+    spawn_forever(async move { run(env, backend, protocol, database, text, true, stamp).await });
 }
 
 /// Run an earlier command again, in its own protocol.
@@ -82,5 +88,6 @@ pub fn start_rerun(
         s.set_protocol(protocol);
         s.database.clone().unwrap_or_else(|| session_db.to_string())
     };
-    spawn_forever(async move { run(env, backend, protocol, database, text, false).await });
+    let stamp = Stamp::now();
+    spawn_forever(async move { run(env, backend, protocol, database, text, false, stamp).await });
 }

@@ -33,7 +33,7 @@ mod tests {
     use crate::models::schema::{CollectionSchema, FieldType, SchemaField};
     use crate::services::MockConnectionService;
     use crate::services::backend::Backend;
-    use crate::state::connection::{ActiveConnection, ConnectError, SessionId};
+    use crate::state::connection::{ActiveConnection, ConnectError, ScopeEpoch, SessionId};
     use crate::state::connection_form::{ConnectionForm, TestState};
     use crate::state::connections_registry::SavedConnection;
     use crate::state::explorer::{RecordView, RecordsEpoch};
@@ -69,6 +69,7 @@ mod tests {
         use_context_provider(|| Signal::new(None::<ActiveConnection>));
         use_context_provider(|| Signal::new(ConnectError(None)));
         use_context_provider(|| SessionId(Signal::new(0)));
+        use_context_provider(|| ScopeEpoch(Signal::new(0)));
         use_context_provider(|| Signal::new(ManagerOpen::default()));
         use_context_provider(|| Signal::new(ManagerSelection::default()));
         use_context_provider(|| Signal::new(Some(sample_editor())));

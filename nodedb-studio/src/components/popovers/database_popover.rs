@@ -15,7 +15,7 @@ use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
-use crate::state::connection::{ActiveConnection, ConnectError, apply_database_switch};
+use crate::state::connection::{ActiveConnection, ConnectError, SessionId, apply_database_switch};
 use crate::state::ui::Popover;
 
 /// `databases` whose name contains `filter`, case-insensitively, in order.
@@ -43,6 +43,7 @@ pub fn DatabasePopover() -> Element {
     let mut active = use_context::<Signal<Option<ActiveConnection>>>();
     let mut popover = use_context::<Signal<Option<Popover>>>();
     let mut error = use_context::<Signal<ConnectError>>();
+    let session = use_context::<SessionId>().0;
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
     let mut filter = use_signal(String::new);
@@ -112,8 +113,15 @@ pub fn DatabasePopover() -> Element {
                                     let backend = backend.clone();
                                     let pick = pick.clone();
                                     // spawn_forever: the popover closes on the line above.
+                                    // A pick moves the scope, so it is not checked against
+                                    // the scope: a second pick lands after the first moved it.
+                                    // It belongs to its session only.
+                                    let picked_in = *session.peek();
                                     spawn_forever(async move {
                                         let result = backend.select_database(&pick).await;
+                                        if *session.peek() != picked_in {
+                                            return;
+                                        }
                                         let failure = apply_database_switch(&mut active.write(), &pick, result);
                                         if failure.is_some() {
                                             error.set(ConnectError(failure));

@@ -4,6 +4,7 @@
 //! "Studio account": switching connections swaps the person, NodeDB user,
 //! role, avatar letter, and the capability flags that reshape the shell.
 
+use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::services::error::StudioError;
@@ -140,7 +141,37 @@ pub struct ConnectError(pub Option<StudioError>);
 /// Counts successful connects. A new number is a new backend session, also
 /// under the same connection name. `App` keys the studio on it.
 #[derive(Clone, Copy)]
-pub struct SessionId(pub dioxus::prelude::Signal<u64>);
+pub struct SessionId(pub Signal<u64>);
+
+/// Counts studio mounts: one per scope. A root context, so a task reads it
+/// from anywhere.
+#[derive(Clone, Copy)]
+pub struct ScopeEpoch(pub Signal<u64>);
+
+/// The scope a task started in. A task drops what it would do after an
+/// await, a write to root state or a move of the router, once that scope
+/// ended: the result belongs to a session or database no longer on screen.
+#[derive(Clone, Copy)]
+pub struct Stamp {
+    epoch: Signal<u64>,
+    at: u64,
+}
+
+impl Stamp {
+    /// The scope on screen now.
+    pub fn now() -> Self {
+        let epoch = consume_context::<ScopeEpoch>().0;
+        Self {
+            epoch,
+            at: *epoch.peek(),
+        }
+    }
+
+    /// Whether the scope this stamp names is still on screen.
+    pub fn live(self) -> bool {
+        *self.epoch.peek() == self.at
+    }
+}
 
 /// Whether the session may close, given what `transaction()` answered.
 ///

@@ -356,8 +356,9 @@ impl QueryWorkspace {
         id
     }
 
-    /// Drop every tab's last run and plan: they came from a scope that ended.
-    /// The text, its parameters and its database binding stay.
+    /// Drop every tab's last run and plan, and the last notice: they came
+    /// from a scope that ended. The text, its parameters and its database
+    /// binding stay.
     pub fn forget_results(&mut self) {
         for tab in &mut self.tabs {
             tab.run = RunState::Idle;
@@ -365,6 +366,7 @@ impl QueryWorkspace {
             tab.selected_op = None;
             tab.page = 0;
         }
+        self.notice = None;
     }
 
     /// The tab that edits saved query `id`, if one is open.

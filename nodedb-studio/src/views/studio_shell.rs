@@ -13,9 +13,11 @@ use dioxus::prelude::*;
 use crate::routes::Route;
 use crate::state::admin::AdminUi;
 use crate::state::cluster::ClusterUi;
+use crate::state::connection::ScopeEpoch;
+use crate::state::console::ConsoleState;
 use crate::state::designer::DesignerState;
 use crate::state::events::EventsUi;
-use crate::state::explorer::{RecordView, Selected};
+use crate::state::explorer::{RecordView, Selected, TransferNotice};
 use crate::state::graph::GraphUi;
 use crate::state::panel_registry::DynamicPanels;
 use crate::state::query::QueryWorkspace;
@@ -31,19 +33,28 @@ pub fn Studio() -> Element {
     // Root state that names the last scope's objects. It stays at the root
     // because the record dialogs render outside the studio, and Query text is
     // the user's work. A new studio means a new scope: clear it before any
-    // page reads it.
+    // page reads it. The epoch moves first: a task from the last scope that
+    // lands later finds its stamp stale and drops its write.
+    let mut epoch = use_context::<ScopeEpoch>().0;
     let mut modal = use_context::<Signal<Option<ModalKind>>>();
     let mut view = use_context::<Signal<RecordView>>();
+    let mut notice = use_context::<TransferNotice>().0;
     let mut query = use_context::<Signal<QueryWorkspace>>();
+    let mut console = use_context::<Signal<ConsoleState>>();
     use_hook(move || {
-        if matches!(
-            *modal.peek(),
-            Some(ModalKind::RecordEditor | ModalKind::ConfirmDelete)
-        ) {
+        *epoch.write() += 1;
+        let names_objects = match *modal.peek() {
+            Some(ModalKind::RecordEditor | ModalKind::ConfirmDelete) => true,
+            Some(ModalKind::NewConnection | ModalKind::Preferences(_)) | None => false,
+        };
+        if names_objects {
             modal.set(None);
         }
         view.set(RecordView::default());
+        notice.set(None);
         query.write().forget_results();
+        // A command of the last scope must not hold the prompt.
+        console.write().busy = false;
     });
 
     // The Explorer's selected collection, shared with the header breadcrumb.

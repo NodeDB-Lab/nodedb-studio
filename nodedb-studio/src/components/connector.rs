@@ -71,9 +71,14 @@ impl Connector {
     /// stays, and the error bar says to commit or roll back first.
     pub fn disconnect(&self) {
         let me = self.clone();
+        let asked_in = *me.session.0.peek();
         spawn_forever(async move {
             let (mut active, mut error) = (me.active, me.error);
             let verdict = may_disconnect(me.backend.transaction().await);
+            // Another session opened meanwhile: this one is already gone.
+            if *me.session.0.peek() != asked_in {
+                return;
+            }
             let refused = verdict.is_err();
             error.set(ConnectError(verdict.err()));
             if !refused {

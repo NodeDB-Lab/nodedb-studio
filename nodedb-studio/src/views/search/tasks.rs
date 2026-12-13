@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::routes::Route;
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
 use crate::state::designer::{DesignerState, Target};
 use crate::state::workspace::Workspace;
 use crate::views::designer::open_index_form;
@@ -32,7 +33,12 @@ pub async fn open_new_index(
     nav: dioxus::router::Navigator,
     collection: String,
 ) {
-    match backend.design_schema().await {
+    let stamp = Stamp::now();
+    let schema = backend.design_schema().await;
+    if !stamp.live() {
+        return;
+    }
+    match schema {
         Ok(schema) => {
             open_index_form(&mut designer, &mut layout, &schema, Some(&collection));
         }

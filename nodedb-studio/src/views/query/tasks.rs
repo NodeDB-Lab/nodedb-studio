@@ -1,5 +1,6 @@
 //! The page's writes. Each runs under `spawn_forever` and touches root
-//! state only, so it finishes when the user leaves the page mid-run.
+//! state only, so it finishes when the user leaves the page mid-run. What
+//! lands after the scope ended is dropped: see `Stamp`.
 
 use std::rc::Rc;
 
@@ -8,8 +9,10 @@ use dioxus::prelude::*;
 
 use crate::models::workbench::query_plan::ExplainMode;
 use crate::models::workbench::saved_query::SaveQuery;
-use crate::models::workbench::{QueryRequest, TxAccess};
+use crate::models::workbench::{QueryRequest, QueryRun, TxAccess};
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
+use crate::state::connection::Stamp;
 use crate::state::query::{PlanState, QueryTab, QueryWorkspace, ResultsView, RunState, TxEpoch};
 
 /// The root signals every task writes.
@@ -17,11 +20,17 @@ use crate::state::query::{PlanState, QueryTab, QueryWorkspace, ResultsView, RunS
 pub struct Env {
     pub ws: Signal<QueryWorkspace>,
     pub tx: TxEpoch,
+    /// The scope of the page that built this.
+    pub stamp: Stamp,
 }
 
 impl Env {
     pub fn new(ws: Signal<QueryWorkspace>, tx: TxEpoch) -> Self {
-        Self { ws, tx }
+        Self {
+            ws,
+            tx,
+            stamp: Stamp::now(),
+        }
     }
 
     fn bump_tx(self) {
@@ -41,11 +50,18 @@ pub async fn open_in_query(
     title: String,
     sql: String,
 ) {
+    let stamp = Stamp::now();
     // The Query page restores the session's tabs once. Do that first, or the
     // restore would replace the tab opened here.
-    if !ws.peek().is_loaded()
-        && let Ok(drafts) = backend.query_session().await
-    {
+    let loaded = ws.peek().is_loaded();
+    let restored = match loaded {
+        true => None,
+        false => backend.query_session().await.ok(),
+    };
+    if !stamp.live() {
+        return;
+    }
+    if let Some(drafts) = restored {
         ws.set(QueryWorkspace::from_drafts(&drafts));
     }
     {
@@ -70,6 +86,15 @@ pub async fn run(env: Env, backend: Rc<dyn Backend>, id: u32, request: QueryRequ
         tab.page = request.page;
     }
     let out = backend.run_query(&request).await;
+    land_run(env, id, out);
+}
+
+/// Keep a run's outcome in tab `id`, unless its scope ended.
+fn land_run(env: Env, id: u32, out: Result<QueryRun, StudioError>) {
+    if !env.stamp.live() {
+        return;
+    }
+    let mut ws = env.ws;
     if let Some(tab) = ws.write().tab_mut(id) {
         tab.run = match out {
             Ok(run) => RunState::Done(Box::new(run)),
@@ -95,6 +120,9 @@ pub async fn explain(
         tab.selected_op = None;
     }
     let out = backend.explain(&request, mode).await;
+    if !env.stamp.live() {
+        return;
+    }
     if let Some(tab) = ws.write().tab_mut(id) {
         tab.plan = match out {
             Ok(plan) => PlanState::Ready(Box::new(plan)),
@@ -119,6 +147,9 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
         TxOp::Commit => backend.commit_transaction().await,
         TxOp::Rollback => backend.rollback_transaction().await,
     };
+    if !env.stamp.live() {
+        return;
+    }
     ws.write().notice = out.err().map(|e| e.to_string());
     env.bump_tx();
 }
@@ -127,7 +158,11 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
 /// or is `None` for a new one.
 pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) {
     let mut ws = env.ws;
-    match backend.save_query(&save).await {
+    let out = backend.save_query(&save).await;
+    if !env.stamp.live() {
+        return;
+    }
+    match out {
         Ok(saved) => {
             let mut w = ws.write();
             if let Some(tab) = w.tab_mut(id) {
@@ -143,7 +178,11 @@ pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) 
 
 pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
     let mut ws = env.ws;
-    match backend.delete_saved_query(&id).await {
+    let out = backend.delete_saved_query(&id).await;
+    if !env.stamp.live() {
+        return;
+    }
+    match out {
         Ok(()) => {
             let mut w = ws.write();
             w.unbind(&id);
@@ -156,7 +195,11 @@ pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
 
 pub async fn create_folder(env: Env, backend: Rc<dyn Backend>, name: String) {
     let mut ws = env.ws;
-    match backend.create_query_folder(&name).await {
+    let out = backend.create_query_folder(&name).await;
+    if !env.stamp.live() {
+        return;
+    }
+    match out {
         Ok(()) => {
             let mut w = ws.write();
             w.library_epoch += 1;
@@ -219,4 +262,42 @@ pub fn start_explain(env: Env, backend: Rc<dyn Backend>, active_db: &str, mode: 
 /// Begin, commit, or roll back the session's transaction.
 pub fn start_transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
     spawn_forever(async move { transaction(env, backend, op).await });
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::core::provide_root_context;
+
+    use super::*;
+    use crate::state::connection::ScopeEpoch;
+
+    /// A run that answers after the scope ended leaves the tab as the new
+    /// studio left it. One that answers in its scope lands.
+    #[test]
+    fn a_run_that_lands_after_the_scope_ended_is_dropped() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut epoch = Signal::new(0u64);
+            provide_root_context(ScopeEpoch(epoch));
+            let mut ws = Signal::new(QueryWorkspace::default());
+            let tx = TxEpoch(Signal::new(0));
+            let id = ws.write().new_tab("main");
+            let run_state = move || ws.peek().active().map(|t| t.run.clone());
+
+            // The run starts, then the studio mounts again.
+            let env = Env::new(ws, tx);
+            if let Some(tab) = ws.write().tab_mut(id) {
+                tab.run = RunState::Running;
+            }
+            *epoch.write() += 1;
+            ws.write().forget_results();
+            land_run(env, id, Err(StudioError::NotConnected));
+            assert_eq!(run_state(), Some(RunState::Idle));
+
+            let env = Env::new(ws, tx);
+            land_run(env, id, Err(StudioError::NotConnected));
+            assert!(matches!(run_state(), Some(RunState::Failed(_))));
+        });
+    }
 }

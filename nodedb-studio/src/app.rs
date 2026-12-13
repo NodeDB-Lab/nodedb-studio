@@ -20,7 +20,7 @@ use crate::services::MockConnectionService;
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::state::connection::{ActiveConnection, ConnectError, SessionId};
+use crate::state::connection::{ActiveConnection, ConnectError, ScopeEpoch, SessionId};
 use crate::state::connection_form::ConnectionForm;
 use crate::state::connections_registry::SavedConnection;
 use crate::state::console::ConsoleState;
@@ -153,6 +153,9 @@ pub fn App() -> Element {
     // a failed connect, which also writes the counter, wakes no one.
     let session = use_context_provider(|| SessionId(Signal::new(0)));
     let session_now = use_memo(move || session.0());
+    // The studio counts its mounts here. A root context: tasks run at the
+    // root and read it there.
+    use_hook(|| dioxus::core::provide_root_context(ScopeEpoch(Signal::new(0))));
     let mut registry = use_context_provider(|| Signal::new(Vec::<SavedConnection>::new()));
     // Single source of truth for notifications: the bell badge AND the popover
     // read this one store; user actions (mark-all-read / click) mutate it.
