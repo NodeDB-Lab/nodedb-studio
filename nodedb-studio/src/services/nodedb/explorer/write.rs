@@ -228,16 +228,19 @@ fn changed(
 }
 
 /// `value` as a `WHERE` operand the server compares exactly, or `None`.
-/// Checked live on 0.6.2 on strict, schemaless, key-value and columnar
+/// Checked live on 0.7.0 on strict, schemaless, key-value and columnar
 /// collections: text (quotes and non-ASCII included), integers, finite
-/// floats, booleans, decimals (they read back as text) and TIMESTAMP and
-/// TIMESTAMPTZ values each match their stored value. Left out: an object, an
-/// array or bytes (no match even with its own stored value), a NaN or
-/// infinite float, a UUID (a columnar UUID column does not match its own
-/// text), and every other variant.
+/// floats, booleans, decimals, UUIDs and TIMESTAMP and TIMESTAMPTZ values
+/// each match their stored value. Left out: an object, an array or bytes
+/// (no match even with its own stored value), a NaN or infinite float, and
+/// every other variant.
 fn operand(value: &Value) -> Option<Value> {
     match value {
-        Value::Bool(_) | Value::Integer(_) | Value::String(_) => Some(value.clone()),
+        Value::Bool(_)
+        | Value::Integer(_)
+        | Value::String(_)
+        | Value::Decimal(_)
+        | Value::Uuid(_) => Some(value.clone()),
         Value::Float(f) if f.is_finite() => Some(value.clone()),
         Value::DateTime(t) | Value::NaiveDateTime(t) => Some(Value::DateTime(*t)),
         // Value is foreign and non-exhaustive: the arm is required.
@@ -246,9 +249,8 @@ fn operand(value: &Value) -> Option<Value> {
 }
 
 /// Whether a field's declared type compares by value. A JSON field that holds
-/// an object never matches it, and a columnar UUID field never matches its
-/// own text (both checked live), so such a field stays out of the condition
-/// whatever it holds.
+/// an object never matches it (checked live), so such a field stays out of
+/// the condition whatever it holds.
 fn compares(meta: &Meta, name: &str) -> bool {
     match meta.schema.field(name).map(|f| f.ty) {
         Some(
@@ -257,11 +259,11 @@ fn compares(meta: &Meta, name: &str) -> bool {
             | FieldType::Json
             | FieldType::Vector { .. }
             | FieldType::Geometry { .. }
-            | FieldType::Bytes
-            | FieldType::Uuid,
+            | FieldType::Bytes,
         ) => false,
         Some(
-            FieldType::String { .. }
+            FieldType::Uuid
+            | FieldType::String { .. }
             | FieldType::Int64
             | FieldType::Float64
             | FieldType::Decimal { .. }
@@ -627,24 +629,29 @@ mod tests {
         let g = delete_statement(&schemaless(), "a", &doc).expect("builds");
         assert_eq!(
             g.statement.sql,
-            "DELETE FROM d WHERE \"id\" = $1 AND \"at\" = $2 AND \"e-mail\" = $3"
+            "DELETE FROM d WHERE \"id\" = $1 AND \"at\" = $2 AND \"e-mail\" = $3 AND \"u\" = $4"
         );
         assert_eq!(
             g.statement.params,
-            [s("a"), Value::DateTime(NdbDateTime::from_micros(7)), s("x")]
+            [
+                s("a"),
+                Value::DateTime(NdbDateTime::from_micros(7)),
+                s("x"),
+                Value::Uuid("u-1".into())
+            ]
         );
 
-        // a declared UUID never guards: a columnar UUID column does not
-        // match its own text on 0.6.2
+        // a declared UUID guards: 0.7.0 matches a UUID column, columnar too
         let mut meta = strict();
         meta.schema.fields.push(field("u", FieldType::Uuid));
-        let stored = obj(&[
-            ("id", s("a")),
-            ("u", s("6f1c2a3e-1b2c-4d5e-8f90-1234567890ab")),
-        ]);
+        let u = Value::Uuid("6f1c2a3e-1b2c-4d5e-8f90-1234567890ab".into());
+        let stored = obj(&[("id", s("a")), ("u", u.clone())]);
         let g = delete_statement(&meta, "a", &stored).expect("builds");
-        assert_eq!(g.statement.sql, "DELETE FROM c WHERE \"id\" = $1");
-        assert!(g.guards.is_empty());
+        assert_eq!(
+            g.statement.sql,
+            "DELETE FROM c WHERE \"id\" = $1 AND \"u\" = $2"
+        );
+        assert_eq!(g.statement.params, [s("a"), u]);
     }
 
     /// An insert writes every field, so every field passes the checks, and

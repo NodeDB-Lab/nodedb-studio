@@ -947,10 +947,10 @@ mod tests {
             // A guard the server does not match on an unchanged record is a
             // refusal that names it, never a conflict.
             let write = delete_statement(&meta, &read.id, &read.value).expect("builds");
-            // A declared UUID stays out. Schemaless `u` is text, and guards.
+            // A UUID guards, declared or schemaless text.
             assert_eq!(
                 write.guards.iter().any(|g| g == "u"),
-                columns.is_empty(),
+                read.get("u").is_some(),
                 "{name}: {:?}",
                 write.guards
             );
