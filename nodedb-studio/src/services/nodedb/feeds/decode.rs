@@ -25,7 +25,7 @@ fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, StudioError
         .map_err(|_| malformed(format!("{what} `{text}` is not a whole number")))
 }
 
-/// The operation a stream event names. Every value 0.6.2 routes to a change
+/// The operation a stream event names. Every value 0.7.0 routes to a change
 /// stream: INSERT, UPDATE, DELETE from `OpFilter::matches`, and RECOMPUTE
 /// from the late-data path (`event/cdc/router.rs`). PUBLISH is a topic's.
 pub(in crate::services::nodedb) fn op_of(text: &str) -> Result<ChangeOp, StudioError> {
@@ -245,7 +245,7 @@ mod tests {
         "old_value",
     ];
 
-    /// Every event kind 0.6.2 can route to a stream is classified, and
+    /// Every event kind 0.7.0 can route to a stream is classified, and
     /// anything else is an error, never a normal-looking operation.
     #[test]
     fn every_server_event_kind_is_classified() {

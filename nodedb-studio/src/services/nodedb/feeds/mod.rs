@@ -1,4 +1,4 @@
-//! Change feeds over NodeDB 0.6.2 change streams and consumer groups.
+//! Change feeds over NodeDB 0.7.0 change streams and consumer groups.
 //!
 //! Wired: the feed list, a feed's consumer groups, create and delete,
 //! Studio's own checks for a draft, and Studio's tail. A stream reports

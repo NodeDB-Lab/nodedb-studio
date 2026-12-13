@@ -18,7 +18,7 @@ use crate::services::topic_data::TopicData;
 fn no_source(what: &str) -> StudioError {
     StudioError::Unsupported {
         what: format!(
-            "{what}: a NodeDB 0.6.2 topic has one partition, and no statement reads a range of it or a group's committed offset."
+            "{what}: a NodeDB 0.7.0 topic has one partition, and no statement reads a range of it or a group's committed offset."
         ),
     }
 }
@@ -36,7 +36,7 @@ fn create_statement(form: &NewTopic) -> Result<String, StudioError> {
     let name = ident(form.name.trim(), "topic")?;
     if form.partitions_value() != Some(1) {
         return Err(refused(
-            "A NodeDB 0.6.2 topic has exactly one partition. Set partitions to 1.",
+            "A NodeDB 0.7.0 topic has exactly one partition. Set partitions to 1.",
         ));
     }
     let days = form
@@ -55,7 +55,7 @@ fn publish_statement(topic: &str, draft: &PublishDraft) -> Result<String, Studio
     let topic = ident(topic, "topic")?;
     if draft.partition.is_some() || !draft.key.trim().is_empty() {
         return Err(refused(
-            "A NodeDB 0.6.2 topic has one partition and no message key. Clear the partition and the key.",
+            "A NodeDB 0.7.0 topic has one partition and no message key. Clear the partition and the key.",
         ));
     }
     if let Some(reason) = draft.value_issue() {

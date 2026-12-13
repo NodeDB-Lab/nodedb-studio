@@ -1,6 +1,6 @@
 //! How far a tail read, and what it may commit.
 //!
-//! NodeDB 0.6.2 keeps one cursor per partition for a consumer group. A read
+//! NodeDB 0.7.0 keeps one cursor per partition for a consumer group. A read
 //! (`SELECT * FROM STREAM s CONSUMER GROUP g`) never moves it, and a commit
 //! moves it to the position it names. A bare `COMMIT OFFSETS` commits the
 //! buffer's tail, so it skips events nobody read: Studio never sends it.

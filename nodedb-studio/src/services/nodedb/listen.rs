@@ -1,6 +1,6 @@
 //! LISTEN/NOTIFY against a real server: no source on the native protocol.
 //!
-//! NodeDB 0.6.2 runs LISTEN, NOTIFY and UNLISTEN on pgwire only. Over the
+//! NodeDB 0.7.0 runs LISTEN, NOTIFY and UNLISTEN on pgwire only. Over the
 //! native protocol each answers error 1200 (unsupported statement), and
 //! `nodedb-client` has no notification API. Studio stays native-only, so
 //! every method here is `Unsupported` and `StreamsCaps::listen` hides the
@@ -15,7 +15,7 @@ use crate::services::nodedb::NodeDbConnectionService;
 
 fn native_has_no_listen() -> StudioError {
     StudioError::Unsupported {
-        what: "LISTEN and NOTIFY: NodeDB 0.6.2 serves them on pgwire only, and Studio talks to the server over the native protocol.".to_string(),
+        what: "LISTEN and NOTIFY: NodeDB 0.7.0 serves them on pgwire only, and Studio talks to the server over the native protocol.".to_string(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Creating and dropping change streams, and the checks Studio runs first.
 //!
-//! NodeDB 0.6.2 creates a stream on a collection that does not exist,
+//! NodeDB 0.7.0 creates a stream on a collection that does not exist,
 //! ignores an unknown `WITH` key, and lets a stream share a topic's name
 //! (consumer-group statements on that name then reach the topic). Studio
 //! checks each of these itself, and reads the stream back after a write.
@@ -29,14 +29,14 @@ fn check(label: &str, status: CheckStatus, detail: String) -> PreviewCheck {
 
 /// Why the server would store `endpoint` as another URL, if it would.
 ///
-/// The WITH parser of `CREATE CHANGE STREAM` (`change_stream/create.rs`,
+/// The WITH parser of `CREATE CHANGE STREAM` (0.7.0 `change_stream/create.rs`,
 /// `extract_key_value_pairs`) trims quote characters from both ends of a
-/// value and never turns `''` back into `'`. Live: `URL='...?a=''b''z'`
-/// posts to `?a=''b''z`, and a URL ending in `"` loses it. So a URL with
-/// either character cannot be written as typed.
+/// value and never turns `''` back into `'`. On 0.6.2, live over pgwire:
+/// `URL='...?a=''b''z'` posted to `?a=''b''z`, and a URL ending in `"`
+/// lost it. So a URL with either character cannot be written as typed.
 fn endpoint_issue(endpoint: &str) -> Option<String> {
     (endpoint.contains('\'') || endpoint.contains('"')).then(|| {
-        "NodeDB 0.6.2 stores a webhook URL with a ' or \" in it as a different URL. Write ' as %27 and \" as %22.".to_string()
+        "NodeDB 0.7.0 stores a webhook URL with a ' or \" in it as a different URL. Write ' as %27 and \" as %22.".to_string()
     })
 }
 
@@ -47,7 +47,7 @@ pub(in crate::services::nodedb) fn create_statement(
 ) -> Result<String, StudioError> {
     if draft.settings {
         return Err(StudioError::Refused {
-            reason: "NodeDB 0.6.2 cannot set a feed's filter, projection, before image, start position, consumer alias, retries or retention. Studio creates the feed only with its name, source, operations and endpoint.".to_string(),
+            reason: "Studio creates a feed on NodeDB 0.7.0 with its name, source, operations and endpoint only. Clear the other settings.".to_string(),
         });
     }
     let name = ident(draft.name.trim(), "change feed")?;
@@ -198,7 +198,7 @@ impl NodeDbConnectionService {
         decode::feeds(&table(&client, "SHOW CHANGE STREAMS").await?, &database)
     }
 
-    /// Studio's checks for a draft. NodeDB 0.6.2 has no server preview, so
+    /// Studio's checks for a draft. NodeDB 0.7.0 has no server preview, so
     /// the event shape and sample are not reported.
     pub(in crate::services::nodedb) async fn stream_preview(
         &self,

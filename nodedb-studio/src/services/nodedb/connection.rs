@@ -270,7 +270,7 @@ impl ConnectionService for NodeDbConnectionService {
                 credentials: false,
                 // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
-                streams: StreamsCaps::nodedb_0_6(),
+                streams: StreamsCaps::native(),
             },
             current_database: database,
         })

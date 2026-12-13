@@ -152,7 +152,7 @@ pub fn TopicDetails(topic: Topic, group: Option<ConsumerGroup>, offsets: bool) -
                 div { class: "kv-row", span { "Name" } span { "{topic.name}" } }
                 div { class: "kv-row", span { "Partitions" } {reported(topic.partitions.map(|p| p.to_string()))} }
                 div { class: "kv-row", span { "Retention" } span { "{topic.retention_label()}" } }
-                // The mock's durability and status: a 0.6 server reports neither.
+                // The mock's durability and status: a 0.7.0 server reports neither.
                 if offsets {
                     div { class: "kv-row", span { "Durability" } span { "Enabled" } }
                     div { class: "kv-row",

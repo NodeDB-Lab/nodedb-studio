@@ -1,4 +1,4 @@
-//! Topics over NodeDB 0.6.2 `CREATE TOPIC`, `PUBLISH` and consumer groups.
+//! Topics over NodeDB 0.7.0 `CREATE TOPIC`, `PUBLISH` and consumer groups.
 //!
 //! Wired: the topic list, a topic's consumer groups, create and publish. A
 //! topic has one partition, no message key, and no committed offset a

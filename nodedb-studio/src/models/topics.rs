@@ -49,11 +49,11 @@ impl Topic {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicMessage {
-    /// `None`: the server did not report it (a publish on NodeDB 0.6).
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
     pub partition: Option<u32>,
-    /// `None`: the server did not report it (a publish on NodeDB 0.6).
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
     pub offset: Option<u64>,
-    /// `None`: the server did not report it (a publish on NodeDB 0.6).
+    /// `None`: the server did not report it (a publish on NodeDB 0.7.0).
     pub timestamp: Option<String>,
     pub key: String,
     /// The message value as JSON.
