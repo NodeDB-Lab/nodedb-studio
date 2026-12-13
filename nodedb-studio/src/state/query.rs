@@ -86,6 +86,9 @@ pub enum PlanState {
     Running,
     Ready(Box<QueryPlan>),
     Failed(String),
+    /// The plan came from a session or database the tab left. Says so; the
+    /// plan is not shown.
+    Ended(String),
 }
 
 /// What the library or the session last stored for a tab.
@@ -151,7 +154,7 @@ impl QueryTab {
             }
         }
         match self.plan {
-            PlanState::Running => {}
+            PlanState::Running | PlanState::Ended(_) => {}
             PlanState::None | PlanState::Ready(_) | PlanState::Failed(_) => {
                 self.plan = PlanState::None;
                 self.selected_op = None;

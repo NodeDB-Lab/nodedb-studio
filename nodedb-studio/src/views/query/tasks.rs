@@ -126,6 +126,15 @@ fn ran_before(database: &str, messages: &[QueryMessage]) -> String {
     )
 }
 
+/// The notice for `what`, which answered after its session ended. The
+/// user must know it ran, or they do it twice.
+fn ended_notice(what: &str, err: Option<StudioError>) -> String {
+    match err {
+        None => format!("{what} ran on a session that has ended."),
+        Some(e) => format!("{what} failed on a session that has ended: {e}"),
+    }
+}
+
 /// The error of a statement on `database`, in a session or binding the tab
 /// left.
 fn failed_before(database: &str, e: &StudioError) -> String {
@@ -159,7 +168,7 @@ pub async fn explain(
         tab.plan = match (out, current) {
             (Ok(plan), true) => PlanState::Ready(Box::new(plan)),
             (Err(e), true) => PlanState::Failed(e.to_string()),
-            (Ok(_), false) => PlanState::Failed(format!(
+            (Ok(_), false) => PlanState::Ended(format!(
                 "{} ran on `{database}`, in a session or database this tab no longer uses. \
                  Its plan is not shown.",
                 mode.label()
@@ -195,14 +204,9 @@ pub async fn transaction(env: Env, backend: Rc<dyn Backend>, op: TxOp) {
         TxOp::Rollback => backend.rollback_transaction().await,
     };
     env.bump_tx();
-    ws.write().notice = match (out, env.session.live()) {
-        (Ok(_), true) => None,
-        (Err(e), true) => Some(e.to_string()),
-        (Ok(_), false) => Some(format!("{} ran on a session that has ended.", op.label())),
-        (Err(e), false) => Some(format!(
-            "{} failed on a session that has ended: {e}",
-            op.label()
-        )),
+    ws.write().notice = match env.session.live() {
+        true => out.err().map(|e| e.to_string()),
+        false => Some(ended_notice(op.label(), out.err())),
     };
 }
 
@@ -214,6 +218,7 @@ pub async fn save(env: Env, backend: Rc<dyn Backend>, id: u32, save: SaveQuery) 
     ws.write().library_epoch += 1;
     // The library belongs to the session: its ids mean nothing on another.
     if !env.session.live() {
+        ws.write().notice = Some(ended_notice("Save", out.err()));
         return;
     }
     match out {
@@ -235,6 +240,7 @@ pub async fn delete(env: Env, backend: Rc<dyn Backend>, id: String) {
     ws.write().library_epoch += 1;
     // The library belongs to the session: its ids mean nothing on another.
     if !env.session.live() {
+        ws.write().notice = Some(ended_notice("Delete", out.err()));
         return;
     }
     match out {
@@ -253,6 +259,7 @@ pub async fn create_folder(env: Env, backend: Rc<dyn Backend>, name: String) {
     ws.write().library_epoch += 1;
     // The library belongs to the session: its ids mean nothing on another.
     if !env.session.live() {
+        ws.write().notice = Some(ended_notice("Create folder", out.err()));
         return;
     }
     ws.write().notice = out.err().map(|e| e.to_string());
@@ -319,7 +326,56 @@ mod tests {
 
     use super::*;
     use crate::models::workbench::{MessageLevel, QueryMessage};
+    use crate::services::MockConnectionService;
     use crate::state::connection::{ScopeEpoch, SessionId};
+
+    /// Run a task to its end inside the Dioxus scope. The mock answers at
+    /// once.
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime")
+            .block_on(fut)
+    }
+
+    /// A library write and a plan that answer after the session ended say
+    /// that they ran, so the user does not do them twice. A plan that
+    /// succeeded there is a notice, not a failure.
+    #[test]
+    fn library_writes_and_plans_on_an_ended_session_say_they_ran() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut session = Signal::new(1u64);
+            provide_root_context(SessionId(session));
+            let backend: Rc<dyn Backend> = Rc::new(MockConnectionService::ready());
+            let mut ws = Signal::new(QueryWorkspace::default());
+            let id = ws.write().new_tab("analytics");
+            if let Some(tab) = ws.write().tab_mut(id) {
+                tab.set_sql("SELECT 1".into());
+            }
+            let request = ws.peek().active().map(|t| t.request(0)).expect("tab");
+            let env = Env::new(ws, TxEpoch(Signal::new(0)));
+            *session.write() += 1;
+
+            block_on(create_folder(env, backend.clone(), "sc7_folder".into()));
+            assert_eq!(
+                ws.peek().notice.as_deref(),
+                Some("Create folder ran on a session that has ended.")
+            );
+
+            block_on(explain(
+                env,
+                backend.clone(),
+                id,
+                request,
+                ExplainMode::Explain,
+            ));
+            let plan = ws.peek().active().map(|t| t.plan.clone());
+            assert!(matches!(plan, Some(PlanState::Ended(_))), "{plan:?}");
+        });
+    }
 
     /// An UPDATE that changed 3 rows.
     fn updated() -> QueryRun {

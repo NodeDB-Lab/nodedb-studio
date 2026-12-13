@@ -40,7 +40,7 @@ pub fn PlanView(tab: QueryTab) -> Element {
     let mode = explain_mode(tab.mode, caps.as_ref());
     let shown = match &tab.plan {
         PlanState::Ready(plan) => Some(plan.mode),
-        PlanState::None | PlanState::Running | PlanState::Failed(_) => None,
+        PlanState::None | PlanState::Running | PlanState::Failed(_) | PlanState::Ended(_) => None,
     };
     rsx! {
         div { class: "plan",
@@ -77,6 +77,14 @@ pub fn PlanView(tab: QueryTab) -> Element {
                     div { class: "result-error",
                         div { class: "callout err", role: "alert",
                             Ico { icon: Icon::CircleAlert, size: 16 }
+                            span { "{msg}" }
+                        }
+                    }
+                },
+                PlanState::Ended(msg) => rsx! {
+                    div { class: "result-error",
+                        div { class: "callout info", role: "status",
+                            Ico { icon: Icon::Info, size: 16 }
                             span { "{msg}" }
                         }
                     }
