@@ -125,17 +125,15 @@ async fn read_back(
                     && (found.profile() == Profile::Document || found.fields == want.fields)
             }
             (Makes::Typeguard, Some(want)) => {
-                found.heading == Some(FieldsHeading::Declared)
-                    && (found.fields.iter().map(|f| &f.schema))
-                        .eq(want.fields.iter().map(|f| &f.schema))
+                found.heading == Some(FieldsHeading::Declared) && found.fields == want.fields
             }
             (Makes::Collection | Makes::Typeguard, None) => false,
             (Makes::Check { name, expression }, _) => {
                 checks.contains(&Some((name.clone(), expression.clone())))
             }
-            (Makes::Index(i), _) => found
-                .index(&i.name)
-                .is_some_and(|x| x.kind == i.kind && x.fields == i.fields),
+            (Makes::Index(i), _) => found.index(&i.name).is_some_and(|x| {
+                (x.kind, &x.declared, &x.fields) == (i.kind, &i.declared, &i.fields)
+            }),
         }
     };
     let made = statements(kind).map_err(refused)?;

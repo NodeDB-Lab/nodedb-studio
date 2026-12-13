@@ -723,8 +723,10 @@ async fn live_designer_another_persons_collection_is_not_this_change() {
     f.add_field("body", TEXT, false, false);
     stage(&svc, ChangeKind::CreateCollection(f)).await;
     run(&svc, &format!("CREATE COLLECTION {name}")).await;
-    let guard = format!("CREATE TYPEGUARD ON {name} (id STRING REQUIRED, age INT REQUIRED)");
-    for theirs in [None, Some(guard)] {
+    let guard = |body: &str| {
+        format!("CREATE OR REPLACE TYPEGUARD ON {name} (id UUID REQUIRED, body {body})")
+    };
+    for theirs in [None, Some(guard("INT")), Some(guard("ULID"))] {
         if let Some(sql) = theirs {
             run(&svc, &sql).await;
         }
