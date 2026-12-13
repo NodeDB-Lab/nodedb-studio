@@ -87,7 +87,7 @@ pub fn explore(q: &ExploreQuery, overlay: &Overlay) -> Result<ExploreResult, Exp
         observed_at: now,
         series: aggregate(&samples, q, now),
         buckets: q.span.bucket_starts(q.bucket),
-        rows_scanned: scanned,
+        rows_scanned: Some(scanned),
         rows_matched: matched,
         unit: source.unit_of(q),
     })
@@ -126,7 +126,11 @@ mod tests {
         let total: f64 = r.series[0].points.iter().filter_map(|p| p.value).sum();
         assert_eq!(total as u64, r.rows_matched);
         assert!(r.rows_matched > 10_000);
-        assert_eq!(r.rows_scanned, r.rows_matched, "every fixture row is USD");
+        assert_eq!(
+            r.rows_scanned,
+            Some(r.rows_matched),
+            "every fixture row is USD"
+        );
     }
 
     /// The revenue of the ten authored rows, summed by hand.
@@ -174,7 +178,7 @@ mod tests {
         let r = run(&q);
         assert!(r.is_empty());
         assert_eq!(r.rows_matched, 0);
-        assert!(r.rows_scanned > 0);
+        assert!(r.rows_scanned > Some(0));
     }
 
     #[test]

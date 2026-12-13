@@ -29,6 +29,8 @@ pub enum Unsupported {
     NoTimestamp,
     KeyValue,
     NoRecords,
+    /// The server buckets time correctly only in a timeseries collection.
+    NotTimeseries,
 }
 
 impl Unsupported {
@@ -39,6 +41,9 @@ impl Unsupported {
             }
             Unsupported::KeyValue => "A key-value collection has no event time.",
             Unsupported::NoRecords => "This collection holds no records to bucket.",
+            Unsupported::NotTimeseries => {
+                "NodeDB buckets time correctly only in a timeseries collection."
+            }
         }
     }
 }

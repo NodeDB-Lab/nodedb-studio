@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::services::error::StudioError;
+use crate::state::caps::timeseries::TimeseriesCaps;
 
 /// A single capability flag, used both as the struct fields below and as a
 /// key for the mockup's `data-cap` hide/show behavior and notification gating.
@@ -65,6 +66,9 @@ pub struct Capabilities {
     /// The server runs EXPLAIN ANALYZE: the Plan view's Analyze mode.
     #[serde(default = "yes")]
     pub explain_analyze: bool,
+    /// The parts of the Timeseries pages the server can serve.
+    #[serde(default = "TimeseriesCaps::all")]
+    pub timeseries_caps: TimeseriesCaps,
     /// What the Scheduled jobs and Materialized views tabs can offer.
     #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
     pub jobs: crate::state::caps::jobs::JobsCaps,
@@ -290,6 +294,7 @@ mod tests {
             config: true,
             credentials: true,
             explain_analyze: true,
+            timeseries_caps: TimeseriesCaps::all(),
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),

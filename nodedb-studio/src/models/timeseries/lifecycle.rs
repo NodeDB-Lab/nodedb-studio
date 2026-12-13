@@ -4,67 +4,42 @@
 //! A saved definition is not a runtime state. Nothing here says a rollup is
 //! fresh, complete, or backfilled: those facts come from measured telemetry
 //! and read `None` until the server reports them.
+//!
+//! Raw retention is a retention policy. A policy and a rollup are created
+//! and dropped, never edited: NodeDB 0.7.0 has no statement that changes
+//! one's retention, outputs, or grouping.
 
-use crate::models::format::{civil, epoch};
-use crate::models::timeseries::Bucket;
+use crate::models::timeseries::is_identifier;
 pub use crate::models::timeseries::rollup::{RefreshPolicy, RollupDef, RollupFn, RollupOutput};
 pub use crate::models::timeseries::rollup_draft::{DraftField, RollupDraft};
 
-/// A retention length. Years are calendar years, not 365 days, because the
-/// two differ across a leap year.
+/// A retention length in days. A server year is 365 days, so Studio shows
+/// days and never calendar years.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retention {
     Days(u32),
-    CalendarYears(u32),
+    /// Nothing expires.
+    Forever,
 }
 
 pub const MAX_RETENTION_DAYS: u32 = 36_500;
 
 impl Retention {
-    /// `90d` or `3y`.
+    /// `90d` or `forever`.
     pub fn label(self) -> String {
         match self {
             Retention::Days(n) => format!("{n}d"),
-            Retention::CalendarYears(n) => format!("{n}y"),
+            Retention::Forever => "forever".to_string(),
         }
     }
 
-    pub fn amount(self) -> u32 {
+    /// Rows older than this instant are past retention at `now`. `None`
+    /// when nothing expires.
+    pub fn cutoff(self, now: i64) -> Option<i64> {
         match self {
-            Retention::Days(n) | Retention::CalendarYears(n) => n,
+            Retention::Days(n) => Some(now - i64::from(n) * 86_400),
+            Retention::Forever => None,
         }
-    }
-
-    /// Rows older than this instant are past retention at `now`.
-    pub fn cutoff(self, now: i64) -> i64 {
-        match self {
-            Retention::Days(n) => now - i64::from(n) * 86_400,
-            Retention::CalendarYears(n) => {
-                let c = civil(now, 0);
-                // 29 February in a non-leap target year becomes 28 February.
-                let day = if c.month == 2 && c.day == 29 {
-                    28
-                } else {
-                    c.day
-                };
-                epoch(
-                    c.year - i64::from(n),
-                    c.month,
-                    day,
-                    c.hour,
-                    c.minute,
-                    c.second,
-                )
-            }
-        }
-    }
-
-    pub fn valid(self) -> bool {
-        self.amount() >= 1
-            && match self {
-                Retention::Days(n) => n <= MAX_RETENTION_DAYS,
-                Retention::CalendarYears(n) => n <= 100,
-            }
     }
 }
 
@@ -145,9 +120,10 @@ impl LatePolicy {
 pub struct Tier {
     pub name: String,
     pub input: Option<String>,
-    /// `None` for the raw collection.
-    pub bucket: Option<Bucket>,
-    pub keep: Retention,
+    /// The bucket length as stored. `None` for the raw collection.
+    pub bucket: Option<String>,
+    /// `None`: not reported.
+    pub keep: Option<Retention>,
     pub refresh: Option<RefreshPolicy>,
 }
 
@@ -156,16 +132,25 @@ pub struct Tier {
 pub struct Lifecycle {
     pub collection: String,
     pub time_field: String,
-    pub partition: String,
+    /// The partition length. `None`: not reported.
+    pub partition: Option<String>,
+    /// The retention policy's name. `None`: the collection has none and
+    /// keeps raw rows forever.
+    pub policy: Option<String>,
+    /// The retention policy is disabled: the server expires nothing, raw or
+    /// tier, while it is off. `false` when there is no policy.
+    pub policy_disabled: bool,
     pub raw_keep: Retention,
     /// Where expired raw rows go. `None` is not configured.
     pub archive: Option<String>,
     pub rollups: Vec<RollupDef>,
-    pub late: LatePolicy,
+    /// `None`: not reported.
+    pub late: Option<LatePolicy>,
     /// Columns a rollup can sum, and columns it can group by.
     pub numeric_fields: Vec<String>,
     pub group_fields: Vec<String>,
-    /// Counts applied changes. A review names the revision it read.
+    /// Changes whenever the lifecycle changes. A review names the revision
+    /// it read, and an apply is refused once it moved.
     pub revision: u64,
 }
 
@@ -176,13 +161,13 @@ impl Lifecycle {
             name: self.collection.clone(),
             input: None,
             bucket: None,
-            keep: self.raw_keep,
+            keep: Some(self.raw_keep),
             refresh: None,
         }];
         tiers.extend(self.rollups.iter().map(|r| Tier {
             name: r.name.clone(),
             input: Some(r.input.clone()),
-            bucket: Some(r.bucket),
+            bucket: Some(r.bucket.clone()),
             keep: r.keep,
             refresh: Some(r.refresh.clone()),
         }));
@@ -193,7 +178,8 @@ impl Lifecycle {
         self.rollups.iter().find(|r| r.name == name)
     }
 
-    /// The raw collection and every rollup, as a rollup input.
+    /// The raw collection and every rollup: the names a new rollup cannot
+    /// take.
     pub fn inputs(&self) -> Vec<String> {
         std::iter::once(self.collection.clone())
             .chain(self.rollups.iter().map(|r| r.name.clone()))
@@ -214,48 +200,60 @@ impl Lifecycle {
         }
         out
     }
+
+    /// The rollups the retention policy `policy` made as its tiers. The
+    /// server drops them with the policy.
+    pub fn policy_tiers(&self, policy: &str) -> Vec<&str> {
+        self.rollups
+            .iter()
+            .filter(|r| r.policy() == Some(policy))
+            .map(|r| r.name.as_str())
+            .collect()
+    }
 }
 
-/// What a draft of retention changes.
+/// A retention policy to create: raw rows older than `raw_keep` expire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionDraft {
+    pub name: String,
     pub raw_keep: Retention,
-    /// Each rollup's retention, by name.
-    pub rollup_keep: Vec<(String, Retention)>,
 }
 
 impl RetentionDraft {
-    pub fn from(l: &Lifecycle) -> Self {
+    /// A policy for `l`'s collection, named after it.
+    pub fn new(l: &Lifecycle) -> Self {
         Self {
-            raw_keep: l.raw_keep,
-            rollup_keep: l.rollups.iter().map(|r| (r.name.clone(), r.keep)).collect(),
+            name: format!("{}_retention", l.collection),
+            raw_keep: Retention::Days(90),
         }
-    }
-
-    pub fn changes(&self, l: &Lifecycle) -> bool {
-        self.raw_keep != l.raw_keep
-            || self
-                .rollup_keep
-                .iter()
-                .any(|(n, k)| l.rollup(n).is_some_and(|r| r.keep != *k))
     }
 
     pub fn issue(&self) -> Option<String> {
-        if !self.raw_keep.valid() {
-            return Some("Raw retention must be at least 1 and at most 100 years.".to_string());
+        if !is_identifier(&self.name) {
+            return Some(
+                "Name the policy with lowercase letters, digits, and underscores.".to_string(),
+            );
         }
-        self.rollup_keep
-            .iter()
-            .find(|(_, k)| !k.valid())
-            .map(|(n, _)| format!("Retention of {n} must be at least 1 and at most 100 years."))
+        match self.raw_keep {
+            Retention::Days(n) if (1..=MAX_RETENTION_DAYS).contains(&n) => None,
+            Retention::Days(_) => Some(format!(
+                "Keep raw rows from 1 to {MAX_RETENTION_DAYS} days."
+            )),
+            Retention::Forever => {
+                Some("A collection without a policy keeps raw rows forever.".to_string())
+            }
+        }
     }
 }
 
 /// One change waiting for review.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LifecycleChange {
-    Retention(RetentionDraft),
+    CreateRetention(RetentionDraft),
+    /// Drop the named retention policy and the tier rollups it made.
+    DropRetention(String),
     CreateRollup(RollupDraft),
+    DropRollup(String),
     LatePolicy(LatePolicy),
 }
 
@@ -282,8 +280,8 @@ pub struct ChangeReview {
 /// What an applied change leaves behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
-    /// The audit identifier of the operation.
-    pub operation: String,
+    /// The audit identifier of the operation. `None`: not reported.
+    pub operation: Option<String>,
     pub applied: usize,
     pub revision: u64,
 }
@@ -299,8 +297,9 @@ pub struct RollupRun {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::models::timeseries::Bucket;
 
     fn out(func: RollupFn, column: Option<&str>, alias: &str) -> RollupOutput {
         RollupOutput {
@@ -310,34 +309,36 @@ mod tests {
         }
     }
 
-    fn hourly() -> RollupDef {
+    pub(crate) fn hourly() -> RollupDef {
         RollupDef {
             name: "sales_hourly".into(),
             input: "sales".into(),
-            bucket: Bucket::Hour1,
-            outputs: vec![
+            bucket: Bucket::Hour1.label().into(),
+            outputs: Some(vec![
                 out(RollupFn::Sum, Some("revenue"), "revenue"),
                 out(RollupFn::Count, None, "sale_count"),
-            ],
-            group_by: vec!["store_id".into(), "currency".into()],
+            ]),
+            group_by: Some(vec!["store_id".into(), "currency".into()]),
             refresh: RefreshPolicy::Interval("1m".into()),
-            keep: Retention::Days(365),
+            keep: Some(Retention::Days(365)),
         }
     }
 
-    fn lifecycle() -> Lifecycle {
+    pub(crate) fn lifecycle() -> Lifecycle {
         Lifecycle {
             collection: "sales".into(),
             time_field: "sold_at".into(),
-            partition: "1d".into(),
+            partition: Some("1d".into()),
+            policy: Some("sales_retention".into()),
+            policy_disabled: false,
             raw_keep: Retention::Days(90),
             archive: None,
             rollups: vec![hourly()],
-            late: LatePolicy {
+            late: Some(LatePolicy {
                 horizon_days: 7,
                 within: LateWrites::RecomputeAffected,
                 beyond: BeyondHorizon::Reject,
-            },
+            }),
             numeric_fields: vec!["revenue".into(), "quantity".into()],
             group_fields: vec!["store_id".into(), "product_id".into(), "currency".into()],
             revision: 1,
@@ -345,27 +346,11 @@ mod tests {
     }
 
     #[test]
-    fn calendar_years_are_not_365_days() {
-        let now = epoch(2026, 6, 13, 13, 40, 0);
-        assert_eq!(
-            Retention::CalendarYears(3).cutoff(now),
-            epoch(2023, 6, 13, 13, 40, 0)
-        );
-        // 2024 is a leap year: three calendar years back is 1096 days, not 1095.
-        let days = |r: Retention| (now - r.cutoff(now)).div_euclid(86_400);
-        assert_eq!(days(Retention::CalendarYears(3)), 1096);
-        assert_eq!(days(Retention::Days(1095)), 1095);
-        let leap = epoch(2028, 2, 29, 0, 0, 0);
-        assert_eq!(
-            Retention::CalendarYears(1).cutoff(leap),
-            epoch(2027, 2, 28, 0, 0, 0)
-        );
-    }
-
-    #[test]
-    fn retention_reads_as_its_label() {
+    fn retention_reads_as_days_or_forever() {
         assert_eq!(Retention::Days(90).label(), "90d");
-        assert_eq!(Retention::CalendarYears(3).label(), "3y");
+        assert_eq!(Retention::Forever.label(), "forever");
+        assert_eq!(Retention::Days(1).cutoff(86_400), Some(0));
+        assert_eq!(Retention::Forever.cutoff(86_400), None);
     }
 
     #[test]
@@ -373,7 +358,9 @@ mod tests {
         let t = lifecycle().tiers();
         assert_eq!(t[0].name, "sales");
         assert_eq!(t[0].bucket, None);
+        assert_eq!(t[0].keep, Some(Retention::Days(90)));
         assert_eq!(t[1].name, "sales_hourly");
+        assert_eq!(t[1].bucket.as_deref(), Some("1h"));
     }
 
     #[test]
@@ -388,17 +375,36 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_retention_draft_changes_nothing() {
+    fn a_policy_names_the_tiers_it_made() {
+        let mut l = lifecycle();
+        let mut tier = hourly();
+        tier.name = "_policy_sales_retention_tier1".into();
+        l.rollups.push(tier);
+        assert_eq!(
+            l.policy_tiers("sales_retention"),
+            ["_policy_sales_retention_tier1"]
+        );
+        assert!(l.policy_tiers("other").is_empty());
+    }
+
+    #[test]
+    fn a_retention_draft_keeps_raw_rows_whole_days() {
         let l = lifecycle();
-        let mut d = RetentionDraft::from(&l);
-        assert!(!d.changes(&l));
+        let mut d = RetentionDraft::new(&l);
+        assert_eq!(d.name, "sales_retention");
+        assert_eq!(d.issue(), None);
+        d.raw_keep = Retention::Days(0);
+        assert!(d.issue().is_some());
+        d.raw_keep = Retention::Forever;
+        assert!(d.issue().is_some());
         d.raw_keep = Retention::Days(30);
-        assert!(d.changes(&l));
+        d.name = "bad name".into();
+        assert!(d.issue().is_some());
     }
 
     #[test]
     fn a_zero_horizon_is_refused() {
-        let mut p = lifecycle().late;
+        let mut p = lifecycle().late.expect("late");
         assert!(p.issue().is_none());
         p.horizon_days = 0;
         assert!(p.issue().is_some());

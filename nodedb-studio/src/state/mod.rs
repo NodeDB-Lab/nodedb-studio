@@ -10,6 +10,7 @@ pub mod connection;
 pub mod connection_form;
 pub mod connections_registry;
 pub mod console;
+pub mod dashboards;
 pub mod designer;
 pub mod events;
 pub mod explorer;

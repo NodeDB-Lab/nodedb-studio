@@ -8,6 +8,8 @@ use crate::components::icon::{Ico, Icon};
 use crate::components::tabs::TabBar;
 use crate::models::format::{date_minute, thousands};
 use crate::models::timeseries::{ExploreQuery, ExploreResult, GapPolicy, TimeSource};
+use crate::state::caps::timeseries::gap_policies;
+use crate::state::gates::use_caps;
 use crate::state::timeseries::QueryTab;
 use crate::views::events::common::SqlBlock;
 
@@ -55,6 +57,7 @@ pub fn QueryBody(
     let items: Vec<&'static str> = QueryTab::ALL.iter().map(|t| t.label()).collect();
     let active = QueryTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
     let sql = draft.sql();
+    let gaps = gap_policies(use_caps().as_ref());
 
     rsx! {
         div { class: "ts-query",
@@ -133,18 +136,26 @@ pub fn QueryBody(
                         title: "{draft.gap.hint()}",
                         onchange: move |e| {
                             let v = e.value();
-                            if let Some(p) = GapPolicy::ALL.into_iter().find(|p| p.label() == v) {
+                            if let Some(p) = gaps.iter().copied().find(|p| p.label() == v) {
                                 on_gap.call(p);
                             }
                         },
-                        for p in GapPolicy::ALL {
+                        for p in gaps.iter().copied() {
                             option { key: "{p.label()}", value: "{p.label()}", selected: p == draft.gap, "{p.label()}" }
                         }
                     }
                 }
                 if let Some(r) = shown {
                     dt { "Rows read" }
-                    dd { "{thousands(r.rows_matched)} of {thousands(r.rows_scanned)}" }
+                    dd {
+                        match r.rows_scanned {
+                            Some(scanned) => rsx! { "{thousands(r.rows_matched)} of {thousands(scanned)}" },
+                            None => rsx! {
+                                "{thousands(r.rows_matched)} "
+                                span { class: "ts-muted", title: "The server does not report how many rows it read before the filters.", "of a total not reported" }
+                            },
+                        }
+                    }
                     dt { "Observed" }
                     dd { "{date_minute(r.observed_at, 0)} UTC" }
                 }
