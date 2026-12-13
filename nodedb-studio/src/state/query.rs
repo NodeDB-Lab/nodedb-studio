@@ -237,6 +237,8 @@ pub struct QueryWorkspace {
     pub library_epoch: u32,
     /// The last refusal of an action, shown above the editor.
     pub notice: Option<String>,
+    /// The connection whose library the tabs are bound to.
+    connection: Option<String>,
 }
 
 impl QueryWorkspace {
@@ -356,10 +358,21 @@ impl QueryWorkspace {
         id
     }
 
-    /// Drop every tab's last run and plan, and the last notice: they came
-    /// from a scope that ended. The text, its parameters and its database
-    /// binding stay.
-    pub fn forget_results(&mut self) {
+    /// Replace the tabs with the ones the session stored. They stay bound
+    /// to the same connection's library.
+    pub fn restore(&mut self, drafts: &[QueryDraft]) {
+        let connection = self.connection.take();
+        *self = Self::from_drafts(drafts);
+        self.connection = connection;
+    }
+
+    /// Start a scope on `connection`. Every tab's last run and plan, and the
+    /// last notice, came from the scope that ended and go. The text, its
+    /// parameters and its database binding stay. On another connection the
+    /// tabs also lose their saved query, as `unbind` does: saved-query ids
+    /// count per connection, so a Save would overwrite that connection's
+    /// query with the same id.
+    pub fn enter_scope(&mut self, connection: Option<String>) {
         for tab in &mut self.tabs {
             tab.run = RunState::Idle;
             tab.plan = PlanState::None;
@@ -367,6 +380,14 @@ impl QueryWorkspace {
             tab.page = 0;
         }
         self.notice = None;
+        if self.connection != connection {
+            for tab in &mut self.tabs {
+                tab.saved = None;
+                tab.baseline.sql.clear();
+            }
+            self.library_selected = None;
+            self.connection = connection;
+        }
     }
 
     /// The tab that edits saved query `id`, if one is open.
@@ -408,6 +429,44 @@ mod tests {
             updated_at: 0,
             last_error: None,
         }
+    }
+
+    /// Saved-query ids count per connection. A tab bound on one connection
+    /// must not save over the other's query with the same id. A database
+    /// pick keeps the binding. Results and the notice go on every scope.
+    #[test]
+    fn a_connection_switch_unbinds_saved_queries_and_a_database_pick_keeps_them() {
+        let mut ws = QueryWorkspace::default();
+        ws.enter_scope(Some("a".into()));
+        let id = ws.open_saved(&saved("q-new-1", "SELECT :cur"));
+        ws.library_selected = Some("q-new-1".into());
+        ws.notice = Some("refused".into());
+        if let Some(tab) = ws.tab_mut(id) {
+            tab.run = RunState::Failed("old".into());
+        }
+
+        ws.enter_scope(Some("a".into()));
+        let tab = ws.active().expect("tab");
+        assert_eq!(tab.saved.as_deref(), Some("q-new-1"));
+        assert_eq!(tab.run, RunState::Idle);
+        assert_eq!(ws.library_selected.as_deref(), Some("q-new-1"));
+        assert_eq!(ws.notice, None);
+
+        // The tabs the session restores keep the connection.
+        let mut bound = draft("x", "SELECT 1", "SELECT 1");
+        bound.saved_query = Some("q-new-1".into());
+        let mut restored = ws.clone();
+        restored.restore(&[bound]);
+        restored.enter_scope(Some("a".into()));
+        let tab = restored.active().expect("tab");
+        assert_eq!(tab.saved.as_deref(), Some("q-new-1"));
+
+        ws.enter_scope(Some("b".into()));
+        let tab = ws.active().expect("tab");
+        assert_eq!(tab.saved, None);
+        assert_eq!(tab.sql, "SELECT :cur");
+        assert!(tab.dirty());
+        assert_eq!(ws.library_selected, None);
     }
 
     fn two() -> QueryWorkspace {

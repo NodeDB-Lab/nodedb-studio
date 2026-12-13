@@ -13,7 +13,7 @@ use dioxus::prelude::*;
 use crate::routes::Route;
 use crate::state::admin::AdminUi;
 use crate::state::cluster::ClusterUi;
-use crate::state::connection::ScopeEpoch;
+use crate::state::connection::{ActiveConnection, ScopeEpoch};
 use crate::state::console::ConsoleState;
 use crate::state::designer::DesignerState;
 use crate::state::events::EventsUi;
@@ -36,6 +36,7 @@ pub fn Studio() -> Element {
     // page reads it. The epoch moves first: a task from the last scope that
     // lands later finds its stamp stale and drops its write.
     let mut epoch = use_context::<ScopeEpoch>().0;
+    let active = use_context::<Signal<Option<ActiveConnection>>>();
     let mut modal = use_context::<Signal<Option<ModalKind>>>();
     let mut view = use_context::<Signal<RecordView>>();
     let mut notice = use_context::<TransferNotice>().0;
@@ -52,7 +53,8 @@ pub fn Studio() -> Element {
         }
         view.set(RecordView::default());
         notice.set(None);
-        query.write().forget_results();
+        let connection = active.peek().as_ref().map(|c| c.name.clone());
+        query.write().enter_scope(connection);
         // A command of the last scope must not hold the prompt.
         console.write().busy = false;
     });

@@ -62,7 +62,7 @@ pub async fn open_in_query(
         return;
     }
     if let Some(drafts) = restored {
-        ws.set(QueryWorkspace::from_drafts(&drafts));
+        ws.write().restore(&drafts);
     }
     {
         let mut w = ws.write();
@@ -291,7 +291,7 @@ mod tests {
                 tab.run = RunState::Running;
             }
             *epoch.write() += 1;
-            ws.write().forget_results();
+            ws.write().enter_scope(None);
             land_run(env, id, Err(StudioError::NotConnected));
             assert_eq!(run_state(), Some(RunState::Idle));
 
