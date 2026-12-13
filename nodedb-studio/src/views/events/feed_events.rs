@@ -25,6 +25,9 @@ use crate::views::events::feed_tasks;
 /// How often a running tail reads.
 const POLL: Duration = Duration::from_millis(1500);
 
+/// The most events one read of the tail returns.
+const BATCH: usize = 20;
+
 /// The events on screen: what the tail shows, then what the feed retained.
 pub fn displayed(tail_shown: &[FeedEvent], retained: &[FeedEvent]) -> Vec<FeedEvent> {
     let mut out: Vec<FeedEvent> = tail_shown.to_vec();
@@ -113,11 +116,16 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             let session = session();
             async move {
                 let Some(session) = session else { return };
+                let mut again = false;
                 loop {
-                    tokio::time::sleep(POLL).await;
-                    match backend.read_feed_events(&session, 20).await {
+                    if !again {
+                        tokio::time::sleep(POLL).await;
+                    }
+                    again = false;
+                    match backend.read_feed_events(&session, BATCH).await {
                         Ok(events) => {
-                            let read_any = !events.is_empty();
+                            let read = events.len();
+                            let read_any = read > 0;
                             {
                                 let mut w = ui.write();
                                 w.tail.error = None;
@@ -139,7 +147,11 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                                 ui.write().tail.error = Some(format!(
                                     "The tail read events but could not commit its position: {e} It reads them again and shows each once."
                                 ));
+                                // The next read returns the same events: wait.
+                                continue;
                             }
+                            // A full batch leaves more behind: read at once.
+                            again = read == BATCH;
                         }
                         // The backend no longer holds this tail: stop here.
                         Err(e @ StudioError::Refused { .. }) => {
