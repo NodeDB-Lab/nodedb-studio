@@ -67,7 +67,7 @@ fn neighborhood(graph: &StoredGraph, seeds: &[String], hops: usize, cap: usize) 
                 // An article is where retrieval began, never a stop on the way.
                 if graph
                     .node(other)
-                    .is_some_and(|n| n.kind == NodeKind::Article)
+                    .is_some_and(|n| n.kind == Some(NodeKind::Article))
                 {
                     continue;
                 }
@@ -106,7 +106,7 @@ fn path_from_far(graph: &GraphResult, seed: &str, exclude: &[String]) -> Option<
     let walkable = |path: &str| {
         graph
             .node(path)
-            .is_some_and(|n| n.kind != NodeKind::Article)
+            .is_some_and(|n| n.kind != Some(NodeKind::Article))
     };
     // Breadth-first from the seed: each node's distance, and the edge and
     // node it was reached from.
@@ -177,7 +177,7 @@ pub fn search(graph: &StoredGraph, request: &RagRequest) -> Result<RagResult, St
         let seeds: Vec<String> = graph
             .edges
             .iter()
-            .filter(|e| e.relation == Relation::Mentions && e.from == record)
+            .filter(|e| e.relation == Relation::Mentions.label() && e.from == record)
             .map(|e| e.to.clone())
             .collect();
         seeds_all.extend(seeds.iter().cloned());

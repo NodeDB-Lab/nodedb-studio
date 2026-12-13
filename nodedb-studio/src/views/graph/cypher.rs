@@ -13,17 +13,19 @@ use crate::components::async_view::resource_state;
 use crate::components::code_editor::CodeEditor;
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
+use crate::models::graph::GraphResult;
 use crate::models::graph::cypher::parse;
 use crate::models::graph::layout::LayoutKind;
 use crate::models::workbench::console::Protocol;
 use crate::routes::tabs::GraphTab;
+use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::state::graph::GraphUi;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::graph::inspector::{Flavor, GraphInspector};
 use crate::views::graph::result::ResultCanvas;
 use crate::views::graph::toolbar::{
-    BindingSelect, LayoutSelect, Totals, catalog_resource, parse_choice,
+    BindingSelect, LayoutSelect, Totals, catalog_resource, parse_choice, use_bindings,
 };
 
 const SURFACE: Surface = Surface::Graph(GraphTab::Cypher);
@@ -47,17 +49,56 @@ pub fn CypherTab() -> Element {
             let backend = backend.clone();
             let _conn = conn();
             let r = request();
-            async move { backend.run_cypher(&r.binding, &r.query, r.limit).await }
+            async move {
+                match r {
+                    Some(r) => backend.run_cypher(&r.binding, &r.query, r.limit).await,
+                    None => Ok(GraphResult::default()),
+                }
+            }
         })
     };
-    let state = resource_state(&run);
     let catalog = catalog_resource();
+    let mut listed = use_bindings();
+    let graphs = resource_state(&listed);
+    let bindings = graphs.loaded().cloned().unwrap_or_default();
+    let ran = request().is_some();
+    // Before the first run the canvas says what the graph list answered.
+    let (state, empty_message) = if ran {
+        (
+            resource_state(&run),
+            "The query matched no nodes. Check its labels and filters.",
+        )
+    } else {
+        match &graphs {
+            AsyncState::Loading => (AsyncState::Loading, ""),
+            AsyncState::Error(e) => (AsyncState::Error(e.clone()), ""),
+            AsyncState::Empty => (AsyncState::Empty, "NodeDB lists no graph in this database."),
+            AsyncState::Loaded(_) => (AsyncState::Empty, "Run the query to draw its matches."),
+        }
+    };
 
-    let (text, binding, limit, layout) = {
+    let (text, chosen, limit, layout) = {
         let u = ui.read();
         (u.text.clone(), u.binding.clone(), u.limit, u.layout)
     };
+    let binding = if chosen.is_empty() {
+        bindings.first().map(|b| b.name.clone()).unwrap_or_default()
+    } else {
+        chosen
+    };
     let issue = parse(&text).err().map(|e| e.to_string());
+    let runnable = issue.is_none() && !binding.is_empty();
+    let start = {
+        let binding = binding.clone();
+        use_callback(move |()| {
+            if runnable {
+                let mut u = ui.write();
+                u.binding = binding.clone();
+                u.run();
+                canvas.write().reset();
+            }
+        })
+    };
     let editor_open = layout_state.read().is_visible(SURFACE, "query");
 
     rsx! {
@@ -65,9 +106,10 @@ pub fn CypherTab() -> Element {
             div { class: "toolbar nowrap graph-toolbar",
                 BindingSelect {
                     value: binding.clone(),
+                    graphs: graphs.clone(),
                     on_change: move |name: String| ui.write().binding = name,
                 }
-                Totals { binding: binding.clone() }
+                Totals { binding: binding.clone(), bindings: bindings.clone() }
                 div { class: "toolbar-spacer" }
                 LayoutSelect {
                     value: layout,
@@ -86,12 +128,9 @@ pub fn CypherTab() -> Element {
                 }
                 button {
                     class: "btn primary",
-                    disabled: issue.is_some(),
+                    disabled: !runnable,
                     title: if let Some(why) = issue.as_ref() { "{why}" } else { "Run (Ctrl+Enter)" },
-                    onclick: move |_| {
-                        ui.write().run();
-                        canvas.write().reset();
-                    },
+                    onclick: move |_| start.call(()),
                     Ico { icon: Icon::Play, size: 16 }
                     "Run"
                 }
@@ -110,12 +149,7 @@ pub fn CypherTab() -> Element {
                             label: "Cypher query",
                             placeholder: "MATCH (a)-[:RELATION]->(b) RETURN a, b",
                             on_input: move |t: String| ui.write().text = t,
-                            on_run: move |_| {
-                                if parse(&ui.peek().text).is_ok() {
-                                    ui.write().run();
-                                    canvas.write().reset();
-                                }
-                            },
+                            on_run: move |_| start.call(()),
                         }
                         if let Some(why) = issue.as_ref() {
                             div { class: "graph-issue", role: "alert",
@@ -131,8 +165,8 @@ pub fn CypherTab() -> Element {
                         state: state.clone(),
                         layout,
                         canvas,
-                        on_retry: move |_| run.restart(),
-                        empty_message: "The query matched no nodes. Check its labels and filters.",
+                        on_retry: move |_| if ran { run.restart() } else { listed.restart() },
+                        empty_message,
                     }
                 }
                 ResizeHandle { surface: SURFACE, target: "selection", size: SELECTION_SIZE, side: Side::After }
@@ -145,7 +179,7 @@ pub fn CypherTab() -> Element {
                         GraphInspector {
                             result: result.clone(),
                             canvas,
-                            binding: request().binding,
+                            binding: request().map(|r| r.binding).unwrap_or_default(),
                             flavor: Flavor::Selection,
                             catalog: catalog.clone(),
                         }

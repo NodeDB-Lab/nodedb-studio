@@ -81,6 +81,7 @@
 .graph-count { position: absolute; right: 16px; bottom: 14px; color: var(--text-tertiary); font-size: var(--fs-sm); pointer-events: none; }
 
 /* Kind colors. Shape, glyph, and label carry the kind too. */
+.k-none { --k-bg: var(--tone-gray-bg); --k-fg: var(--tone-gray-fg); }
 .k-user { --k-bg: var(--tone-blue-bg); --k-fg: var(--tone-blue-fg); }
 .k-post { --k-bg: var(--tone-green-bg); --k-fg: var(--tone-green-fg); }
 .k-topic { --k-bg: var(--tone-amber-bg); --k-fg: var(--tone-amber-fg); }

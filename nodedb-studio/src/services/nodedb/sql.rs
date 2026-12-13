@@ -40,6 +40,25 @@ pub(in crate::services::nodedb) fn ident<'a>(
     }
 }
 
+/// `name` as one bare word with its case kept, for a label, a relationship
+/// type or a field in a `MATCH` pattern. That parser reads a label up to the
+/// closing bracket and takes a quote as part of it, so neither `ident` nor
+/// `quoted` fits. `what` names what the name is for in the error.
+pub(in crate::services::nodedb) fn word<'a>(
+    name: &'a str,
+    what: &str,
+) -> Result<&'a str, StudioError> {
+    if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        Ok(name)
+    } else {
+        Err(StudioError::Refused {
+            reason: format!(
+                "Studio cannot put the {what} `{name}` in a pattern. A pattern takes only names made of letters, digits and underscores."
+            ),
+        })
+    }
+}
+
 /// `name` inside double quotes, for a field name. `what` names what the name
 /// is for (`field`) in the error.
 ///

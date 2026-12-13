@@ -1,7 +1,8 @@
 //! Node shapes and glyphs, drawn into the canvas SVG and the legend.
 //!
 //! Kind shows through shape, glyph, and label as well as color: users are
-//! circles, posts and articles rounded squares, topics hexagons.
+//! circles, posts and articles rounded squares, topics hexagons. A node of no
+//! reported kind is a plain circle.
 
 use dioxus::prelude::*;
 
@@ -44,14 +45,15 @@ fn hexagon(r: f32) -> String {
 }
 
 /// The CSS class of a kind: its colors come from `graph.css`.
-pub fn kind_class(kind: NodeKind) -> &'static str {
+pub fn kind_class(kind: Option<NodeKind>) -> &'static str {
     match kind {
-        NodeKind::User => "k-user",
-        NodeKind::Post => "k-post",
-        NodeKind::Topic => "k-topic",
-        NodeKind::Order => "k-order",
-        NodeKind::Product => "k-product",
-        NodeKind::Article => "k-article",
+        None => "k-none",
+        Some(NodeKind::User) => "k-user",
+        Some(NodeKind::Post) => "k-post",
+        Some(NodeKind::Topic) => "k-topic",
+        Some(NodeKind::Order) => "k-order",
+        Some(NodeKind::Product) => "k-product",
+        Some(NodeKind::Article) => "k-article",
     }
 }
 
@@ -70,16 +72,16 @@ pub fn kind_tone(kind: NodeKind) -> &'static str {
 /// The shape and glyph of one node, centred on the origin of its parent.
 /// `r` is half the shape's width.
 #[component]
-pub fn NodeShape(kind: NodeKind, r: f32) -> Element {
+pub fn NodeShape(kind: Option<NodeKind>, r: f32) -> Element {
     let k = kind_class(kind);
     let scale = r * 1.05 / 24.0;
     let off = -12.0 * scale;
     rsx! {
         match kind {
-            NodeKind::User | NodeKind::Order | NodeKind::Product => rsx! {
+            None | Some(NodeKind::User | NodeKind::Order | NodeKind::Product) => rsx! {
                 circle { class: "g-shape {k}", r: "{r}" }
             },
-            NodeKind::Post | NodeKind::Article => rsx! {
+            Some(NodeKind::Post | NodeKind::Article) => rsx! {
                 rect {
                     class: "g-shape {k}",
                     x: "{-r}",
@@ -89,14 +91,14 @@ pub fn NodeShape(kind: NodeKind, r: f32) -> Element {
                     rx: "{r * 0.3}",
                 }
             },
-            NodeKind::Topic => rsx! {
+            Some(NodeKind::Topic) => rsx! {
                 polygon { class: "g-shape {k}", points: "{hexagon(r + 1.0)}" }
             },
         }
         g {
             class: "g-glyph {k}",
             transform: "translate({off} {off}) scale({scale})",
-            for (i, d) in glyph(kind).iter().enumerate() {
+            for (i, d) in kind.map_or(&[][..], glyph).iter().enumerate() {
                 path { key: "{i}", d: "{d}" }
             }
         }
@@ -130,7 +132,7 @@ mod tests {
     fn every_kind_has_a_glyph_and_a_class() {
         for k in NodeKind::ALL {
             assert!(!glyph(k).is_empty());
-            assert!(kind_class(k).starts_with("k-"));
+            assert!(kind_class(Some(k)).starts_with("k-"));
         }
     }
 

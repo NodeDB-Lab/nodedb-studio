@@ -10,7 +10,9 @@ use crate::models::collection::Collection;
 use crate::models::format::compact;
 use crate::models::graph::GraphBinding;
 use crate::models::graph::layout::LayoutKind;
+use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
 
 /// A number out of a `<select>` value.
 pub fn parse_choice<T: FromStr>(text: &str) -> Option<T> {
@@ -18,16 +20,14 @@ pub fn parse_choice<T: FromStr>(text: &str) -> Option<T> {
 }
 
 /// The graph bindings, re-read when the connection changes.
-pub fn bindings_resource() -> Vec<GraphBinding> {
+pub fn use_bindings() -> Resource<Result<Vec<GraphBinding>, StudioError>> {
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
-    let list = use_resource(move || {
+    use_resource(move || {
         let backend = backend.clone();
         let _conn = conn();
         async move { backend.graph_bindings().await }
-    });
-    let read = list.read().clone();
-    read.and_then(Result::ok).unwrap_or_default()
+    })
 }
 
 /// The Explorer's catalog: which records open there.
@@ -47,20 +47,36 @@ pub fn catalog_resource() -> Vec<Collection> {
 #[component]
 pub fn BindingSelect(
     value: String,
+    graphs: AsyncState<Vec<GraphBinding>>,
     on_change: EventHandler<String>,
     #[props(default = "Graph binding".to_string())] label: String,
 ) -> Element {
-    let mut names: Vec<String> = bindings_resource().into_iter().map(|b| b.name).collect();
-    if !names.contains(&value) {
+    let empty = match &graphs {
+        AsyncState::Loading => "Loading…",
+        AsyncState::Error(_) => "Not read",
+        AsyncState::Empty | AsyncState::Loaded(_) => "No graph",
+    };
+    let mut names: Vec<String> = graphs
+        .loaded()
+        .into_iter()
+        .flatten()
+        .map(|b| b.name.clone())
+        .collect();
+    if !value.is_empty() && !names.contains(&value) {
         names.push(value.clone());
     }
+    let none = names.is_empty();
     rsx! {
         select {
             class: "select native compact graph-source",
             "aria-label": "{label}",
             title: "{label}",
             value: "{value}",
+            disabled: none,
             onchange: move |e| on_change.call(e.value()),
+            if none {
+                option { value: "", "{empty}" }
+            }
             for n in names {
                 option { key: "{n}", value: "{n}", selected: n == value, "{n}" }
             }
@@ -70,8 +86,8 @@ pub fn BindingSelect(
 
 /// The whole graph's size, never the visible result's.
 #[component]
-pub fn Totals(binding: String) -> Element {
-    let found = bindings_resource().into_iter().find(|b| b.name == binding);
+pub fn Totals(binding: String, bindings: Vec<GraphBinding>) -> Element {
+    let found = bindings.into_iter().find(|b| b.name == binding);
     rsx! {
         if let Some(b) = found {
             span { class: "graph-totals", title: "Whole {b.name}, not the visible result",

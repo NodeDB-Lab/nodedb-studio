@@ -143,11 +143,14 @@ pub fn node_path(collection: &str, id: &str) -> String {
 pub struct GraphNode {
     /// The record: `collection/id`. Unique in a graph.
     pub path: String,
-    pub kind: NodeKind,
+    /// `None` when the server reports no kind for a node.
+    pub kind: Option<NodeKind>,
     /// The record's display name, when it has one.
     pub name: Option<String>,
-    pub properties: Vec<(String, Value)>,
-    pub degree: Degree,
+    /// The record's fields. `None` when the read did not bring them.
+    pub properties: Option<Vec<(String, Value)>>,
+    /// `None` when the server does not report it.
+    pub degree: Option<Degree>,
 }
 
 impl GraphNode {
@@ -167,6 +170,7 @@ impl GraphNode {
     pub fn property(&self, field: &str) -> Option<&Value> {
         self.properties
             .iter()
+            .flatten()
             .find(|(k, _)| k == field)
             .map(|(_, v)| v)
     }
@@ -175,12 +179,14 @@ impl GraphNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphEdge {
     pub id: String,
-    pub relation: Relation,
+    /// The edge's label, as the graph stores it.
+    pub relation: String,
     /// The source node's path.
     pub from: String,
     /// The target node's path.
     pub to: String,
-    pub properties: Vec<(String, Value)>,
+    /// `None` when the read did not bring them.
+    pub properties: Option<Vec<(String, Value)>>,
 }
 
 /// The visible part of a graph: what a query, an expansion, or a retrieval
@@ -209,8 +215,8 @@ impl GraphResult {
             .filter(move |e| e.from == path || e.to == path)
     }
 
-    /// Add what `other` holds and this does not. Returns how many nodes and
-    /// edges were new.
+    /// Add what `other` holds and this does not, edge properties included.
+    /// Returns how many nodes and edges were new.
     pub fn merge(&mut self, other: &GraphResult) -> (usize, usize) {
         let (n0, e0) = (self.nodes.len(), self.edges.len());
         for n in &other.nodes {
@@ -219,8 +225,12 @@ impl GraphResult {
             }
         }
         for e in &other.edges {
-            if self.edge(&e.id).is_none() {
-                self.edges.push(e.clone());
+            match self.edges.iter_mut().find(|x| x.id == e.id) {
+                None => self.edges.push(e.clone()),
+                Some(known) if known.properties.is_none() => {
+                    known.properties.clone_from(&e.properties);
+                }
+                Some(_) => {}
             }
         }
         (self.nodes.len() - n0, self.edges.len() - e0)
@@ -229,9 +239,9 @@ impl GraphResult {
     /// The kinds present, in the order they first appear.
     pub fn kinds(&self) -> Vec<NodeKind> {
         let mut out = Vec::new();
-        for n in &self.nodes {
-            if !out.contains(&n.kind) {
-                out.push(n.kind);
+        for kind in self.nodes.iter().filter_map(|n| n.kind) {
+            if !out.contains(&kind) {
+                out.push(kind);
             }
         }
         out
@@ -240,7 +250,7 @@ impl GraphResult {
     /// The kind where paths end: some edge enters a node of it and none
     /// leaves one. `None` for a result with no edges.
     pub fn sink_kind(&self) -> Option<NodeKind> {
-        let kind_of = |path: &str| self.node(path).map(|n| n.kind);
+        let kind_of = |path: &str| self.node(path).and_then(|n| n.kind);
         let sources: Vec<NodeKind> = self.edges.iter().filter_map(|e| kind_of(&e.from)).collect();
         self.edges
             .iter()
@@ -260,8 +270,10 @@ impl crate::services::async_state::IsEmpty for GraphResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphBinding {
     pub name: String,
-    pub kinds: Vec<NodeKind>,
-    pub relations: Vec<Relation>,
+    /// `None` when the server reports no node kinds.
+    pub kinds: Option<Vec<NodeKind>>,
+    /// The edge labels the graph holds.
+    pub relations: Vec<String>,
     pub nodes: u64,
     pub edges: u64,
 }
@@ -286,17 +298,17 @@ impl GraphPath {
     }
 }
 
-/// Every directed path from `from` to a node of `kind`, at most `max_hops`
-/// long, shortest first. Nodes do not repeat inside a path.
-pub fn paths_to_kind(
+/// Every directed path from `from` to a node `is_end` accepts, at most
+/// `max_hops` long, shortest first. Nodes do not repeat inside a path.
+pub fn paths_to(
     graph: &GraphResult,
     from: &str,
-    kind: NodeKind,
     max_hops: usize,
+    is_end: impl Fn(&GraphNode) -> bool,
 ) -> Vec<GraphPath> {
     fn walk(
         graph: &GraphResult,
-        kind: NodeKind,
+        is_end: &dyn Fn(&GraphNode) -> bool,
         max_hops: usize,
         path: &mut GraphPath,
         out: &mut Vec<GraphPath>,
@@ -304,7 +316,7 @@ pub fn paths_to_kind(
         let Some(here) = path.nodes.last().cloned() else {
             return;
         };
-        if path.hops() > 0 && graph.node(&here).is_some_and(|n| n.kind == kind) {
+        if path.hops() > 0 && graph.node(&here).is_some_and(is_end) {
             out.push(path.clone());
             return;
         }
@@ -317,7 +329,7 @@ pub fn paths_to_kind(
             }
             path.nodes.push(e.to.clone());
             path.edges.push(e.id.clone());
-            walk(graph, kind, max_hops, path, out);
+            walk(graph, is_end, max_hops, path, out);
             path.nodes.pop();
             path.edges.pop();
         }
@@ -327,7 +339,7 @@ pub fn paths_to_kind(
         nodes: vec![from.to_string()],
         edges: Vec::new(),
     };
-    walk(graph, kind, max_hops, &mut path, &mut out);
+    walk(graph, &is_end, max_hops, &mut path, &mut out);
     out.sort_by_key(GraphPath::hops);
     out
 }
@@ -353,20 +365,20 @@ mod tests {
     fn node(path: &str, kind: NodeKind) -> GraphNode {
         GraphNode {
             path: path.into(),
-            kind,
+            kind: Some(kind),
             name: None,
-            properties: Vec::new(),
-            degree: Degree::default(),
+            properties: Some(Vec::new()),
+            degree: Some(Degree::default()),
         }
     }
 
     fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
         GraphEdge {
             id: id.into(),
-            relation: Relation::Posted,
+            relation: "POSTED".into(),
             from: from.into(),
             to: to.into(),
-            properties: Vec::new(),
+            properties: Some(Vec::new()),
         }
     }
 
@@ -418,13 +430,14 @@ mod tests {
     #[test]
     fn paths_to_a_kind_are_directed_and_shortest_first() {
         let g = chain();
-        let paths = paths_to_kind(&g, "users/u1", NodeKind::Topic, 3);
+        let to = |from, kind, hops| paths_to(&g, from, hops, |n| n.kind == Some(kind));
+        let paths = to("users/u1", NodeKind::Topic, 3);
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].nodes, ["users/u1", "posts/p1", "topics/t"]);
         assert_eq!(paths[0].edges, ["a", "c"]);
         // Edges are directed: nothing leaves the topic.
-        assert!(paths_to_kind(&g, "topics/t", NodeKind::User, 3).is_empty());
-        assert!(paths_to_kind(&g, "users/u1", NodeKind::Topic, 1).is_empty());
+        assert!(to("topics/t", NodeKind::User, 3).is_empty());
+        assert!(to("users/u1", NodeKind::Topic, 1).is_empty());
     }
 
     #[test]
@@ -441,5 +454,15 @@ mod tests {
         more.edges.push(edge("e", "users/u2", "posts/p1"));
         assert_eq!(g.merge(&more), (1, 1));
         assert_eq!(g.merge(&more), (0, 0));
+    }
+
+    #[test]
+    fn merge_fills_edge_properties_an_earlier_read_did_not_bring() {
+        let mut g = chain();
+        g.edges[0].properties = None;
+        let mut more = chain();
+        more.edges[0].properties = Some(vec![("since".into(), Value::Integer(2020))]);
+        assert_eq!(g.merge(&more), (0, 0));
+        assert_eq!(g.edges[0].properties, more.edges[0].properties);
     }
 }
