@@ -27,7 +27,7 @@ use crate::services::nodedb::workbench::sql::{
 };
 
 /// Shown with a COMMIT that found the transaction failed.
-pub(in crate::services::nodedb) const ROLLED_BACK: &str = "The transaction had failed, so Studio rolled it back instead of committing. Nothing was committed.";
+pub(in crate::services::nodedb) const ROLLED_BACK: &str = "The transaction had failed, so the server rolled it back instead of committing. Nothing was committed.";
 
 /// The open transaction. It runs on its database's statement connection.
 pub(in crate::services::nodedb) struct Tx {
@@ -372,18 +372,18 @@ impl NodeDbConnectionService {
         Ok(Ran::new(result, tx, reset))
     }
 
-    /// Commit the open transaction, or roll it back. A failed transaction
-    /// always rolls back, with a warning: 0.6.2 answers COMMIT in a failed
-    /// block by committing the writes made before the failure.
+    /// Commit the open transaction, or roll it back. The server answers
+    /// COMMIT in a failed block with ROLLBACK and commits nothing: Studio
+    /// shows a warning with it.
     pub(in crate::services::nodedb) async fn end_tx(
         &self,
         commit: bool,
     ) -> Result<Ran, StudioError> {
-        let (database, id, failed) = {
+        let (database, id) = {
             let session = self.session.borrow();
             let s = session.as_ref().ok_or(StudioError::NotConnected)?;
             let tx = s.tx.as_ref().ok_or(StudioError::NoTransaction)?;
-            (tx.database.clone(), tx.id, tx.failed)
+            (tx.database.clone(), tx.id)
         };
         // `take` asks the server first when the connection sat idle. A
         // server that closed it meanwhile rolled back: nothing to commit.
@@ -393,8 +393,7 @@ impl NodeDbConnectionService {
                 Some(_) | None => Err(StudioError::NoTransaction),
             })
             .await?;
-        let committing = commit && !failed;
-        let sql = if committing { "COMMIT" } else { "ROLLBACK" };
+        let sql = if commit { "COMMIT" } else { "ROLLBACK" };
         let answer = bounded(CONTROL_LIMIT, lease.conn()?.execute_sql(sql)).await;
         let tx = if matches!(answer, Ok(Ok(_))) {
             lease.put_back(|tx| {
@@ -407,13 +406,12 @@ impl NodeDbConnectionService {
             lease.end();
             TxState::Idle
         };
+        let result = ended(commit, answer)?;
+        let rolled_back = commit && status_of(&result) == Some("ROLLBACK");
         Ok(Ran {
-            result: ended(committing, answer)?,
+            result,
             tx,
-            warnings: (commit && failed)
-                .then_some(ROLLED_BACK)
-                .into_iter()
-                .collect(),
+            warnings: rolled_back.then_some(ROLLED_BACK).into_iter().collect(),
         })
     }
 }
@@ -741,8 +739,7 @@ mod tests {
                 svc.begin_transaction(TxAccess::ReadWrite).await,
                 Err(StudioError::TransactionOpen)
             ));
-            // 0.6.2 would commit the INSERT made before the failure. Studio
-            // rolls back instead, as the seam promises.
+            // The server answers COMMIT with ROLLBACK and keeps nothing.
             assert_eq!(svc.commit_transaction().await.expect("ends"), TxState::Idle);
             assert!(outside(&svc, t).await.is_empty());
             // A rollback leaves a failed transaction too.
