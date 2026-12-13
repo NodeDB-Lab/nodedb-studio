@@ -44,6 +44,7 @@ pub fn matching<'a>(jobs: &'a [ScheduledJob], filter: &str) -> Vec<&'a Scheduled
 
 /// Start editing a new job. The draft sits in the list until it is created.
 pub fn new_job(ui: &mut JobsUi, source: &str, owner: &str) {
+    ui.discard();
     ui.editor = Some(JobEditor {
         target: Editing::New,
         form: JobForm::blank(source, owner),
@@ -53,7 +54,6 @@ pub fn new_job(ui: &mut JobsUi, source: &str, owner: &str) {
         error: None,
     });
     ui.selected = None;
-    ui.switch_to = None;
 }
 
 #[component]
@@ -357,11 +357,13 @@ mod tests {
         let mut ui = JobsUi {
             selected: Some("job_01".into()),
             switch_to: Some("job_02".into()),
+            confirm_enable: Some("job_01".into()),
             ..JobsUi::default()
         };
         new_job(&mut ui, "analytics.sales", "admin");
         assert_eq!(ui.selected, None);
         assert_eq!(ui.switch_to, None);
+        assert_eq!(ui.confirm_enable, None);
         let e = ui.editor.expect("a draft");
         assert_eq!(e.target, Editing::New);
         assert_eq!(e.form.owner, "admin");
