@@ -688,9 +688,10 @@ mod tests {
             svc.time_sources().await,
             Err(StudioError::NotConnected)
         ));
+        // No server has a source for backfill, connected or not.
         assert!(matches!(
             svc.backfill_runs(None).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Unsupported { .. })
         ));
         assert!(matches!(
             svc.spatial_setup().await,
