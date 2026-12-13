@@ -65,15 +65,11 @@ impl SearchData for NodeDbConnectionService {
         Err(unsupported("runs no rebuild job"))
     }
 
-    async fn search_create_index(
-        &self,
-        collection: &str,
-        field: &str,
-    ) -> Result<IndexOverview, StudioError> {
+    async fn search_create_index(&self, collection: &str, field: &str) -> Result<(), StudioError> {
         self.create_index(collection, field).await
     }
 
-    async fn search_reindex(&self, collection: &str) -> Result<IndexOverview, StudioError> {
+    async fn search_reindex(&self, collection: &str) -> Result<(), StudioError> {
         self.reindex(collection).await
     }
 }

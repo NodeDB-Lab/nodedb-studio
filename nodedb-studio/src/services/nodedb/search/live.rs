@@ -247,10 +247,10 @@ async fn live_search_text_cannot_change_the_statement() {
 async fn live_search_create_index_makes_a_collection_searchable() {
     let svc = live().await;
     seed(&svc).await;
-    let o = svc
-        .search_create_index(COLS, "body")
+    svc.search_create_index(COLS, "body")
         .await
         .expect("created");
+    let o = svc.search_indexes(COLS).await.expect("indexes");
     let ix: Vec<(&str, &[String])> = o
         .indexes
         .iter()
@@ -303,9 +303,7 @@ async fn live_search_reindex_starts_and_search_keeps_answering() {
     .into_iter()
     .map(str::to_string)
     .collect::<Vec<_>>();
-    let o = svc.search_reindex(ART).await.expect("started");
-    let names: Vec<&str> = o.indexes.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names, [format!("{ART}_body")]);
+    svc.search_reindex(ART).await.expect("started");
     let after = svc
         .search_run(&request(ART, "distributed database"))
         .await

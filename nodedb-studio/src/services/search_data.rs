@@ -49,18 +49,15 @@ pub trait SearchData {
         target_revision: u32,
     ) -> Result<BuildRun, StudioError>;
 
-    /// Create a full-text index on `field` of `collection`, then read the
-    /// collection's indexes back. Start it with `spawn_forever`.
-    async fn search_create_index(
-        &self,
-        collection: &str,
-        field: &str,
-    ) -> Result<IndexOverview, StudioError>;
+    /// Create a full-text index on `field` of `collection`. Ok only when
+    /// the collection's indexes, read back, list one on `field`. Start it
+    /// with `spawn_forever`.
+    async fn search_create_index(&self, collection: &str, field: &str) -> Result<(), StudioError>;
 
-    /// Start a rebuild of every full-text index of `collection`, then read
-    /// its indexes back. Returns once the rebuild starts, not when it ends.
-    /// Start it with `spawn_forever`.
-    async fn search_reindex(&self, collection: &str) -> Result<IndexOverview, StudioError>;
+    /// Start a rebuild of every full-text index of `collection`. Returns
+    /// once the rebuild starts, not when it ends. Start it with
+    /// `spawn_forever`.
+    async fn search_reindex(&self, collection: &str) -> Result<(), StudioError>;
 }
 
 #[cfg(test)]
@@ -273,10 +270,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reindex_reads_the_indexes_back_and_a_second_index_is_refused() {
+    async fn a_reindex_needs_a_known_collection_and_a_second_index_is_refused() {
         let svc = MockConnectionService::ready();
-        let o = svc.search_reindex("articles").await.expect("rebuilt");
-        assert_eq!(o, svc.search_indexes("articles").await.expect("read"));
+        svc.search_reindex("articles").await.expect("rebuilt");
         assert!(svc.search_reindex("nope").await.is_err());
         let e = svc
             .search_create_index("articles", "body")

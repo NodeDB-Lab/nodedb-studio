@@ -25,7 +25,6 @@
 use nodedb_client::NativeClient;
 
 use crate::models::schema::FieldType;
-use crate::models::search::index::IndexOverview;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::records::meta;
@@ -76,15 +75,10 @@ fn outcome_unknown(what: &str, cause: &StudioError) -> StudioError {
     ))
 }
 
-/// `sql` on `c`, then the indexes of `collection`.
-async fn send(
-    c: &NativeClient,
-    sql: &str,
-    collection: &str,
-    what: &str,
-) -> Result<IndexOverview, StudioError> {
+/// `sql` on `c`. A lost answer is an unknown outcome.
+async fn send(c: &NativeClient, sql: &str, what: &str) -> Result<(), StudioError> {
     match c.query(sql).await {
-        Ok(_) => overview(c, collection).await,
+        Ok(_) => Ok(()),
         Err(e) => {
             let e = StudioError::from(e);
             Err(if unanswered(&e) {
@@ -101,7 +95,7 @@ impl NodeDbConnectionService {
         &self,
         collection: &str,
         field: &str,
-    ) -> Result<IndexOverview, StudioError> {
+    ) -> Result<(), StudioError> {
         let _write = self.outside_tx()?;
         let c = self.client(None)?;
         self.limited(async {
@@ -116,9 +110,14 @@ impl NodeDbConnectionService {
                 )));
             }
             let what = format!("creating a full-text index on {}", meta.collection);
-            let o = send(&c, &sql, &meta.collection, &what).await?;
+            send(&c, &sql, &what).await?;
+            let o = overview(&c, &meta.collection).await.map_err(|e| {
+                refused(format!(
+                    "The server accepted {what}, but reading its indexes back failed: {e}. Read them again before you try again."
+                ))
+            })?;
             if o.indexes.iter().any(|i| i.fields.iter().any(|f| f == field)) {
-                Ok(o)
+                Ok(())
             } else {
                 Err(refused(format!(
                     "The server accepted {what}, but its index list does not show one on `{field}`. Read the indexes again before you try again."
@@ -128,7 +127,7 @@ impl NodeDbConnectionService {
         .await
     }
 
-    pub(super) async fn reindex(&self, collection: &str) -> Result<IndexOverview, StudioError> {
+    pub(super) async fn reindex(&self, collection: &str) -> Result<(), StudioError> {
         let _write = self.outside_tx()?;
         let c = self.client(None)?;
         self.limited(async {
@@ -138,7 +137,7 @@ impl NodeDbConnectionService {
                 meta.collection
             );
             let sql = format!("REINDEX INDEX fts CONCURRENTLY {}", meta.collection);
-            send(&c, &sql, &meta.collection, &what).await
+            send(&c, &sql, &what).await
         })
         .await
     }
