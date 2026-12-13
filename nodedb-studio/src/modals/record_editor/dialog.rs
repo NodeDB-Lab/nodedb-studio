@@ -297,6 +297,7 @@ mod tests {
             modal: Signal::new_in_scope(None, root),
             epoch: Signal::new_in_scope(0, root),
             view: Signal::new_in_scope(RecordView::default(), root),
+            stamp: Stamp::of(Signal::new_in_scope(0, root)),
         };
         // No session: the insert fails before anything reaches a network.
         let backend: Rc<dyn Backend> = Rc::new(NodeDbConnectionService::default());
