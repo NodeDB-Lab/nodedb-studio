@@ -418,9 +418,10 @@ mod scope_tests {
     use crate::services::error::StudioError;
     use crate::state::admin::AdminUi;
     use crate::state::connection::{
-        ActiveConnection, SessionId, apply_connect, apply_database_switch,
+        ActiveConnection, SessionId, Stamp, apply_connect, apply_database_switch,
     };
-    use crate::state::explorer::Selected;
+    use crate::state::console::ConsoleState;
+    use crate::state::explorer::{RecordView, Selected, TransferNotice};
     use crate::state::persist::PersistMode;
     use crate::state::query::{QueryWorkspace, RunState};
     use crate::state::ui::ModalKind;
@@ -460,28 +461,47 @@ mod scope_tests {
         dom.render_immediate(&mut NoOpMutations);
     }
 
-    /// State that names the open scope's objects: a Query result, an open
-    /// record dialog, an Administration filter.
-    fn dirty(dom: &VirtualDom) {
+    /// State that names the open scope's objects: a Query result bound to a
+    /// saved query, a Query notice, an open record dialog, a record search,
+    /// an export notice, a running Console command, an Administration
+    /// filter. Returns the stamp a task of this scope takes.
+    fn dirty(dom: &VirtualDom) -> Stamp {
         let mut query: Signal<QueryWorkspace> = at_app(dom);
         let mut modal: Signal<Option<ModalKind>> = at_app(dom);
+        let mut console: Signal<ConsoleState> = at_app(dom);
+        let mut transfer = at_app::<TransferNotice>(dom).0;
+        let mut view: Signal<RecordView> = at_app(dom);
         let admin: AdminUi = in_studio(dom).expect("studio");
         dom.in_runtime(|| {
+            view.write().text = "old".into();
             let mut w = query.write();
             let id = w.new_tab("main");
             if let Some(tab) = w.tab_mut(id) {
                 tab.set_sql("SELECT 1".into());
+                tab.saved = Some("q-new-1".into());
                 tab.run = RunState::Failed("from the old scope".into());
             }
+            w.notice = Some("refused in the old scope".into());
             modal.set(Some(ModalKind::RecordEditor));
+            transfer.set(Some("export failed in the old scope".into()));
+            console.write().busy = true;
             admin.access.clone().write().filter = "old".into();
         });
+        dom.in_scope(ScopeId::APP, Stamp::now)
     }
 
     /// The old studio is gone, and what named the old scope with it. Query
-    /// text stays. A late write to the old studio's state does not panic and
-    /// does not reach the new one.
-    fn assert_rebuilt(dom: &VirtualDom, old: Signal<Option<Selected>>, old_admin: AdminUi) {
+    /// text stays, and its saved-query binding stays only in the same
+    /// session. The old scope's stamp is stale. A late write to the old
+    /// studio's state does not panic and does not reach the new one.
+    fn assert_rebuilt(
+        dom: &VirtualDom,
+        old: Signal<Option<Selected>>,
+        old_admin: AdminUi,
+        stamp: Stamp,
+        same_session: bool,
+    ) {
+        assert!(!stamp.live(), "the old scope's stamp is still live");
         assert!(old.try_peek().is_err(), "the old studio is still mounted");
         let new = in_studio::<Signal<Option<Selected>>>(dom).expect("a new studio");
         assert_ne!(new, old);
@@ -492,7 +512,16 @@ mod scope_tests {
         let tab = query.peek().active().cloned().expect("the tab stays");
         assert_eq!(tab.sql, "SELECT 1");
         assert_eq!(tab.run, RunState::Idle);
+        let binding = same_session.then(|| "q-new-1".to_string());
+        assert_eq!(tab.saved, binding);
+        assert_eq!(query.peek().notice, None);
         assert_eq!(*at_app::<Signal<Option<ModalKind>>>(dom).peek(), None);
+        assert_eq!(*at_app::<TransferNotice>(dom).0.peek(), None);
+        assert_eq!(
+            *at_app::<Signal<RecordView>>(dom).peek(),
+            RecordView::default()
+        );
+        assert!(!at_app::<Signal<ConsoleState>>(dom).peek().busy);
     }
 
     #[tokio::test]
@@ -501,7 +530,7 @@ mod scope_tests {
         connect(&mut dom, CONNECTION, false).await;
         let old: Signal<Option<Selected>> = in_studio(&dom).expect("studio");
         let old_admin: AdminUi = in_studio(&dom).expect("studio");
-        dirty(&dom);
+        let stamp = dirty(&dom);
 
         let backend: Rc<dyn Backend> = at_app(&dom);
         let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
@@ -513,7 +542,7 @@ mod scope_tests {
         dom.in_runtime(|| apply_database_switch(&mut active.write(), &other, result));
         dom.render_immediate(&mut NoOpMutations);
 
-        assert_rebuilt(&dom, old, old_admin);
+        assert_rebuilt(&dom, old, old_admin, stamp, true);
     }
 
     #[tokio::test]
@@ -522,7 +551,7 @@ mod scope_tests {
         connect(&mut dom, CONNECTION, false).await;
         let old: Signal<Option<Selected>> = in_studio(&dom).expect("studio");
         let old_admin: AdminUi = in_studio(&dom).expect("studio");
-        dirty(&dom);
+        let stamp = dirty(&dom);
 
         // A failed attempt keeps the session, and so the studio.
         connect(&mut dom, CONNECTION, true).await;
@@ -532,6 +561,6 @@ mod scope_tests {
         );
 
         connect(&mut dom, CONNECTION, false).await;
-        assert_rebuilt(&dom, old, old_admin);
+        assert_rebuilt(&dom, old, old_admin, stamp, false);
     }
 }
