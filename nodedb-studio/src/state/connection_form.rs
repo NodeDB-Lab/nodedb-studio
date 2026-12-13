@@ -7,7 +7,7 @@
 
 use crate::models::connections::{
     AuthMethod, ConnectionDraft, ConnectionKind, ConnectionTarget, ConnectionTest,
-    DEFAULT_ORIGIN_PORT, TlsConfig,
+    DEFAULT_ORIGIN_PORT, TlsConfig, host_leak, pem_leak,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
@@ -176,6 +176,8 @@ impl ConnectionForm {
             ConnectionKind::Lite => {
                 if self.lite_path.trim().is_empty() {
                     fail(Field::LitePath, "Enter the path of the Lite file.");
+                } else if let Some(m) = pem_leak(&self.lite_path) {
+                    fail(Field::LitePath, m);
                 }
             }
             ConnectionKind::Origin => {
@@ -184,6 +186,8 @@ impl ConnectionForm {
                     fail(Field::Host, "Enter a host.");
                 } else if host.contains(char::is_whitespace) {
                     fail(Field::Host, "A host has no spaces.");
+                } else if let Some(m) = host_leak(host) {
+                    fail(Field::Host, m);
                 }
                 if self.parsed_port().is_none() {
                     fail(Field::Port, "Enter a port from 1 to 65535.");
@@ -426,6 +430,16 @@ mod tests {
         assert_eq!(d.target.summary(), "db.staging.example:7432");
         let printed = format!("{d:?} {f:?}");
         assert!(!printed.contains("pw"), "secret leaked: {printed}");
+    }
+
+    #[test]
+    fn a_host_that_carries_a_login_is_an_error() {
+        let f = ConnectionForm {
+            host: "alice:pw@db.example".into(),
+            ..filled()
+        };
+        let errors = f.errors(Purpose::Save, &[]);
+        assert!(errors.iter().any(|e| e.field == Field::Host));
     }
 
     #[test]
