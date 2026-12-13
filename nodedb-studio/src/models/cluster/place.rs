@@ -121,7 +121,7 @@ pub struct PlacementNode {
     pub link: Link,
     /// Replicas of vShards the node holds.
     pub vshards: u32,
-    /// `None`: not reported. NodeDB 0.6.2 reports no disk use.
+    /// `None`: not reported. NodeDB 0.7.0 reports no disk use.
     pub disk_used_bytes: Option<u64>,
     pub disk_total_bytes: Option<u64>,
     /// The node's role in each group it belongs to.

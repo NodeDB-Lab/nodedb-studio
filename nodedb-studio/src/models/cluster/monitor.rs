@@ -151,7 +151,7 @@ impl Freshness {
     }
 }
 
-/// The latest report of one node. `None`: not reported. NodeDB 0.6.2 has
+/// The latest report of one node. `None`: not reported. NodeDB 0.7.0 has
 /// no statement for CPU, process memory, disk, or network.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeTelemetry {
@@ -168,7 +168,7 @@ pub struct NodeTelemetry {
     pub observed_at: i64,
 }
 
-/// What a reservation reading means. NodeDB 0.6.2 reserves while an
+/// What a reservation reading means. NodeDB 0.7.0 reserves while an
 /// operation holds memory (scans, aggregates, joins, spills, graph
 /// algorithms, writes, flushes, checkpoints, index builds) and while some
 /// indexes stay resident (spatial R-trees, graph CSR), and releases it

@@ -15,10 +15,10 @@ use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::cluster::assemble::{self, node_name};
 use crate::services::nodedb::cluster::decode::{self, Seen};
 
-/// A typed error for something NodeDB 0.6.2 cannot do.
+/// A typed error for something NodeDB 0.7.0 cannot do.
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.6.2 {what}"),
+        what: format!("NodeDB 0.7.0 {what}"),
     }
 }
 
@@ -166,7 +166,7 @@ impl ClusterData for NodeDbConnectionService {
     }
 
     /// The observer's engine budgets. No history and no CPU, process
-    /// memory, disk or network exist on 0.6.2. `SHOW STATS` query counters
+    /// memory, disk or network exist on 0.7.0. `SHOW STATS` query counters
     /// stay 0 under load, so Studio does not read them.
     async fn telemetry(
         &self,
@@ -293,7 +293,7 @@ mod tests {
     /// Reads only. Every member, the observer named, node state and circuit
     /// apart, and the observer's own groups.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_cluster_members_and_groups_are_one_nodes_view() {
         let svc = live().await;
         let members = svc.cluster_members().await.expect("members");
@@ -348,7 +348,7 @@ mod tests {
     /// budgets. A second node, when `NODEDB_PROBE_ADDR_2` names one, sees
     /// the same members from its own place.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_cluster_placement_and_telemetry_are_point_in_time() {
         let svc = live().await;
         let p = svc.placement().await.expect("placement");

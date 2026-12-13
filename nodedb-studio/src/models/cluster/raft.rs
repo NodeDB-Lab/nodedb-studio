@@ -82,7 +82,7 @@ pub struct Peer {
     /// Display name, e.g. `node-4`.
     pub node: String,
     pub role: PeerRole,
-    /// The leader's record of this peer. `None`: not reported. NodeDB 0.6.2
+    /// The leader's record of this peer. `None`: not reported. NodeDB 0.7.0
     /// has no statement for the leader's progress of each peer.
     pub progress: Option<PeerProgress>,
     /// How the observer reaches this peer.
@@ -123,7 +123,7 @@ pub struct RaftGroup {
     pub peers: Option<Vec<Peer>>,
     /// Whether `peers` lists the learners too. NodeDB lists voters only.
     pub learners_reported: bool,
-    /// `None`: not reported. NodeDB 0.6.2 lists no snapshots.
+    /// `None`: not reported. NodeDB 0.7.0 lists no snapshots.
     pub snapshots: Option<Vec<SnapshotInfo>>,
 }
 

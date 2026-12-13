@@ -106,7 +106,7 @@ pub(in crate::services::nodedb) fn seen(table: &Table) -> Result<Seen, StudioErr
 }
 
 /// One `SHOW NODES` row. Its `raft_groups` column is always blank on
-/// 0.6.2, so Studio does not read it.
+/// 0.7.0, so Studio does not read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::nodedb) struct NodeRow {
     pub node_id: u64,

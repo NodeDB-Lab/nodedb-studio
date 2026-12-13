@@ -346,7 +346,7 @@ mod tests {
         );
     }
 
-    /// Every state `node_state_str` in NodeDB 0.6.2 can print
+    /// Every state `node_state_str` in NodeDB 0.7.0 can print
     /// (`control/server/shared/ddl/neutral/cluster/support.rs`).
     #[test]
     fn every_node_state_the_server_prints_is_known() {
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(NodeState::parse("dead").label(), "dead");
     }
 
-    /// Every circuit word `SHOW PEER HEALTH` prints in NodeDB 0.6.2
+    /// Every circuit word `SHOW PEER HEALTH` prints in NodeDB 0.7.0
     /// (`control/server/shared/ddl/neutral/cluster/health.rs`).
     #[test]
     fn every_circuit_word_the_server_prints_is_known() {

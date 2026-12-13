@@ -22,7 +22,7 @@ use crate::views::cluster::raft_tasks;
 use crate::views::events::common::{StatusBadge, StatusText};
 
 /// Why a peer's log position is missing.
-const NO_PROGRESS: &str = "NodeDB 0.6.2 has no statement for the leader's record of each peer";
+const NO_PROGRESS: &str = "NodeDB 0.7.0 has no statement for the leader's record of each peer";
 
 #[component]
 pub fn RaftDetails(group: RaftGroup, observer: Observer) -> Element {
@@ -269,7 +269,7 @@ fn Snapshots(group: RaftGroup) -> Element {
     let snapshots = g.snapshots.clone().unwrap_or_default();
     rsx! {
         if g.snapshots.is_none() {
-            div { class: "async-empty", "Snapshots are not reported. NodeDB 0.6.2 has no statement that lists them." }
+            div { class: "async-empty", "Snapshots are not reported. NodeDB 0.7.0 has no statement that lists them." }
         } else if snapshots.is_empty() {
             div { class: "async-empty", "No snapshot of {g.id} exists." }
         } else {

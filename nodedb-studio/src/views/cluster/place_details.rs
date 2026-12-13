@@ -137,7 +137,7 @@ pub fn NodesHealth(placement: Placement, group: Option<String>) -> Element {
                                 match (n.disk_used_bytes, n.disk_percent()) {
                                     (Some(b), Some(pct)) => rsx! { "{size_text(b)} ({pct}%)" },
                                     (Some(b), None) => rsx! { "{size_text(b)}" },
-                                    (None, _) => rsx! { NotReported { why: "NodeDB 0.6.2 reports no disk use" } },
+                                    (None, _) => rsx! { NotReported { why: "NodeDB 0.7.0 reports no disk use" } },
                                 }
                             }
                             if let Some(g) = group.as_ref() {

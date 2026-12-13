@@ -9,12 +9,12 @@ use crate::state::workspace::Surface;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterCaps {
     /// Membership operations: leadership transfer, snapshot, replica moves.
-    /// NodeDB 0.6.2 has no statement for any of them.
+    /// NodeDB 0.7.0 has no statement for any of them.
     pub operations: bool,
-    /// Telemetry over time: the Monitoring charts. NodeDB 0.6.2 keeps no
+    /// Telemetry over time: the Monitoring charts. NodeDB 0.7.0 keeps no
     /// history.
     pub history: bool,
-    /// The cluster event log: the Activity tab. NodeDB 0.6.2 has none.
+    /// The cluster event log: the Activity tab. NodeDB 0.7.0 has none.
     pub activity: bool,
 }
 
@@ -28,8 +28,8 @@ impl ClusterCaps {
         }
     }
 
-    /// A NodeDB 0.6 server: point-in-time reads only.
-    pub fn nodedb_0_6() -> Self {
+    /// A NodeDB 0.7 server: point-in-time reads only.
+    pub fn nodedb_0_7() -> Self {
         Self {
             operations: false,
             history: false,
@@ -93,7 +93,7 @@ mod tests {
 
     fn nodedb() -> Capabilities {
         Capabilities {
-            cluster_caps: ClusterCaps::nodedb_0_6(),
+            cluster_caps: ClusterCaps::nodedb_0_7(),
             ..test_caps()
         }
     }
@@ -107,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn nodedb_0_6_shows_point_in_time_reads_only() {
+    fn nodedb_0_7_shows_point_in_time_reads_only() {
         let c = nodedb();
         assert!(!cluster_tabs(Some(&c)).contains(&ClusterTab::Activity));
         assert_eq!(cluster_tabs(Some(&c)).len(), ClusterTab::ALL.len() - 1);

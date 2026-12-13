@@ -6,7 +6,7 @@
 //! observer's own groups (`SHOW RAFT GROUPS`, `SHOW RAFT GROUP <id>`),
 //! placement (`SHOW RANGES`, `SHOW MIGRATIONS`), and the observer's engine
 //! budgets (`SHOW MEMORY`). Operations, history and the activity log have no
-//! source on NodeDB 0.6.2 and return `Unsupported`. Studio sends no
+//! source on NodeDB 0.7.0 and return `Unsupported`. Studio sends no
 //! statement that changes the cluster.
 
 pub mod assemble;
