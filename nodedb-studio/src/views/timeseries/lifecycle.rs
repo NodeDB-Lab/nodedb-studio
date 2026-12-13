@@ -242,8 +242,7 @@ pub fn LifecycleTab() -> Element {
                                         Some(policy) => rsx! {
                                             button {
                                                 class: "btn",
-                                                disabled: !l.retention_access.allowed(),
-                                                title: l.retention_access.why_not().map_or_else(|| format!("Drop the retention policy {policy}. Queued for review: it names what else the server drops."), str::to_string),
+                                                title: "Drop the retention policy {policy}. Queued for review: it names what else the server drops.",
                                                 onclick: move |_| queue(&mut life.write(), LifecycleChange::DropRetention(policy.clone())),
                                                 "Drop policy"
                                             }
@@ -251,8 +250,7 @@ pub fn LifecycleTab() -> Element {
                                         None => rsx! {
                                             button {
                                                 class: "btn",
-                                                disabled: !l.retention_access.allowed(),
-                                                title: l.retention_access.why_not().unwrap_or("Expire raw rows after a number of days. Queued for review."),
+                                                title: "Expire raw rows after a number of days. Queued for review.",
                                                 onclick: {
                                                     let l = l.clone();
                                                     move |_| life.write().sheet = Some(LifeSheet::Policy(RetentionDraft::new(&l)))
@@ -263,8 +261,7 @@ pub fn LifecycleTab() -> Element {
                                     }
                                     button {
                                         class: "btn",
-                                        disabled: !l.rollup_access.allowed(),
-                                        title: l.rollup_access.why_not().unwrap_or("Define a rollup. Queued for review."),
+                                        title: "Define a rollup. Queued for review.",
                                         onclick: {
                                             let l = l.clone();
                                             move |_| life.write().sheet = Some(LifeSheet::Rollup(RollupDraft::blank(&l)))

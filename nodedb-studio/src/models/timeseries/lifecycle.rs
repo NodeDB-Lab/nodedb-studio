@@ -43,29 +43,6 @@ impl Retention {
     }
 }
 
-/// Whether the session may make one kind of lifecycle change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Manage {
-    Allowed,
-    Denied(String),
-    /// The server does not report enough to tell. Studio offers nothing.
-    Unknown(String),
-}
-
-impl Manage {
-    pub fn allowed(&self) -> bool {
-        matches!(self, Manage::Allowed)
-    }
-
-    /// Why the change is not offered.
-    pub fn why_not(&self) -> Option<&str> {
-        match self {
-            Manage::Allowed => None,
-            Manage::Denied(why) | Manage::Unknown(why) => Some(why),
-        }
-    }
-}
-
 /// What happens to a write whose event time is already in a closed bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LateWrites {
@@ -169,10 +146,6 @@ pub struct Lifecycle {
     /// Columns a rollup can sum, and columns it can group by.
     pub numeric_fields: Vec<String>,
     pub group_fields: Vec<String>,
-    /// Who may create or drop the retention policy.
-    pub retention_access: Manage,
-    /// Who may create, drop, or refresh a rollup.
-    pub rollup_access: Manage,
     /// Changes whenever the lifecycle changes. A review names the revision
     /// it read, and an apply is refused once it moved.
     pub revision: u64,
@@ -362,8 +335,6 @@ pub(crate) mod tests {
             }),
             numeric_fields: vec!["revenue".into(), "quantity".into()],
             group_fields: vec!["store_id".into(), "product_id".into(), "currency".into()],
-            retention_access: Manage::Allowed,
-            rollup_access: Manage::Allowed,
             revision: 1,
         }
     }
@@ -431,15 +402,5 @@ pub(crate) mod tests {
         assert!(p.issue().is_none());
         p.horizon_days = 0;
         assert!(p.issue().is_some());
-    }
-
-    #[test]
-    fn only_allowed_offers_a_change() {
-        assert!(Manage::Allowed.allowed());
-        assert_eq!(Manage::Allowed.why_not(), None);
-        let unknown = Manage::Unknown("owner not reported".into());
-        assert!(!unknown.allowed());
-        assert_eq!(unknown.why_not(), Some("owner not reported"));
-        assert!(!Manage::Denied("no".into()).allowed());
     }
 }

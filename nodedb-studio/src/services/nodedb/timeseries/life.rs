@@ -1,14 +1,16 @@
 //! A collection's lifecycle as NodeDB 0.6.2 reports it: its retention
-//! policy, its rollups, its partition length, and what the session may
-//! change.
+//! policy, its rollups and its partition length.
+//!
+//! Studio offers every change to every role and shows the server's refusal.
+//! Under the default `ddl_authorization = open` any role may create a rollup,
+//! and the server does not report a rollup's owner, so a role check here
+//! would hide changes the server allows.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use crate::models::collection::Profile;
-use crate::models::timeseries::lifecycle::{
-    Lifecycle, Manage, RefreshPolicy, Retention, RollupDef,
-};
+use crate::models::timeseries::lifecycle::{Lifecycle, RefreshPolicy, Retention, RollupDef};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -187,23 +189,6 @@ pub(in crate::services::nodedb) fn rollups_of(
     out
 }
 
-/// What the session may change, from its `SHOW SESSION` row. A superuser
-/// or a `tenant_admin` changes anything. NodeDB 0.6.2 reports no owner of a
-/// rollup, and only its owner or a `tenant_admin` may drop or refresh one.
-pub(in crate::services::nodedb) fn access_of(roles: &str, superuser: bool) -> (Manage, Manage) {
-    if superuser || roles.split(',').any(|r| r.trim() == "tenant_admin") {
-        return (Manage::Allowed, Manage::Allowed);
-    }
-    (
-        Manage::Denied(
-            "Only a superuser or a tenant_admin manages retention policies.".to_string(),
-        ),
-        Manage::Unknown(
-            "NodeDB 0.6.2 does not report who owns a rollup, and only its owner or a tenant_admin may change one, so Studio offers no rollup change to this role.".to_string(),
-        ),
-    )
-}
-
 /// What the lifecycle was read from. Studio's own token, never shown: it
 /// changes when the database, the policy, the rollups, or the columns do.
 pub(in crate::services::nodedb) struct Read<'a> {
@@ -261,20 +246,6 @@ impl NodeDbConnectionService {
         Ok(lengths.first().map(|ms| duration_text(*ms)))
     }
 
-    /// The session's rights, from `SHOW SESSION`.
-    async fn ts_access(&self) -> Result<(Manage, Manage), StudioError> {
-        let t = self.table("SHOW SESSION").await?;
-        let rows = decode_rows(&t, &["roles", "is_superuser"], |r| {
-            let flag = r.field("is_superuser")?;
-            Ok((r.field("roles")?.to_string(), flag == "t" || flag == "true"))
-        })?;
-        let (roles, superuser) = rows
-            .into_iter()
-            .next()
-            .ok_or_else(|| malformed("SHOW SESSION returned no row".to_string()))?;
-        Ok(access_of(&roles, superuser))
-    }
-
     fn ts_database(&self) -> Result<String, StudioError> {
         self.session
             .borrow()
@@ -299,7 +270,6 @@ impl NodeDbConnectionService {
         let policy = self.ts_policy(collection).await?;
         let rows = self.ts_rollups(collection).await?;
         let partition = self.ts_partition(collection).await?;
-        let (retention_access, rollup_access) = self.ts_access().await?;
         let numeric = schema.names_of(true);
         let text = schema.names_of(false);
         let revision = Read {
@@ -351,8 +321,6 @@ impl NodeDbConnectionService {
             late: None,
             numeric_fields: numeric,
             group_fields: text,
-            retention_access,
-            rollup_access,
             revision,
         })
     }
@@ -514,21 +482,6 @@ mod tests {
             ]],
         );
         assert_eq!(decode_rollups(&t).expect("decodes")[0].bucket, "15m");
-    }
-
-    #[test]
-    fn only_a_superuser_or_a_tenant_admin_is_offered_changes() {
-        assert_eq!(
-            access_of("superuser", true),
-            (Manage::Allowed, Manage::Allowed)
-        );
-        assert_eq!(
-            access_of("readwrite, tenant_admin", false),
-            (Manage::Allowed, Manage::Allowed)
-        );
-        let (retention, rollups) = access_of("readwrite", false);
-        assert!(matches!(retention, Manage::Denied(_)));
-        assert!(matches!(rollups, Manage::Unknown(_)), "owner not reported");
     }
 
     #[test]

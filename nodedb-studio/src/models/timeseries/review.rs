@@ -22,16 +22,6 @@ pub fn review(
     let mut items = Vec::new();
     let mut blocked = Vec::new();
     for c in changes {
-        let access = match c {
-            LifecycleChange::CreateRetention(_) | LifecycleChange::DropRetention(_) => {
-                l.retention_access.why_not()
-            }
-            LifecycleChange::CreateRollup(_) | LifecycleChange::DropRollup(_) => {
-                l.rollup_access.why_not()
-            }
-            LifecycleChange::LatePolicy(_) => None,
-        };
-        blocked.extend(access.map(str::to_string));
         items.push(match c {
             LifecycleChange::CreateRetention(d) => {
                 create_retention(l, d, expiry, now, &mut blocked)
@@ -187,8 +177,8 @@ fn late(p: &LatePolicy) -> ReviewItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::timeseries::lifecycle::Retention;
     use crate::models::timeseries::lifecycle::tests::{hourly, lifecycle};
-    use crate::models::timeseries::lifecycle::{Manage, Retention};
 
     const NOW: i64 = 100 * 86_400;
 
@@ -301,29 +291,6 @@ mod tests {
         assert!(r.blocked.is_empty());
         assert!(r.items[0].irreversible);
         assert_eq!(r.items[0].sql, "DROP CONTINUOUS AGGREGATE sales_hourly");
-    }
-
-    #[test]
-    fn a_change_the_session_may_not_make_is_blocked_with_the_reason() {
-        let mut l = lifecycle();
-        l.retention_access = Manage::Denied("Only a tenant_admin manages retention.".into());
-        l.rollup_access = Manage::Unknown("Owner not reported.".into());
-        let r = review(
-            &l,
-            &[
-                LifecycleChange::DropRetention("sales_retention".into()),
-                LifecycleChange::DropRollup("sales_hourly".into()),
-            ],
-            &none,
-            NOW,
-        );
-        assert_eq!(
-            r.blocked,
-            [
-                "Only a tenant_admin manages retention.",
-                "Owner not reported."
-            ]
-        );
     }
 
     #[test]

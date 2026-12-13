@@ -4,8 +4,8 @@
 use crate::models::format::{date_minute, thousands};
 use crate::models::timeseries::backfill::{BackfillRun, RunState};
 use crate::models::timeseries::lifecycle::{
-    BeyondHorizon, ChangeReview, LatePolicy, LateWrites, Lifecycle, LifecycleChange, Manage,
-    Receipt, RefreshPolicy, Retention, RollupDef, RollupFn, RollupOutput, RollupRun,
+    BeyondHorizon, ChangeReview, LatePolicy, LateWrites, Lifecycle, LifecycleChange, Receipt,
+    RefreshPolicy, Retention, RollupDef, RollupFn, RollupOutput, RollupRun,
 };
 use crate::models::timeseries::review::review;
 
@@ -75,8 +75,6 @@ impl LifecycleStore {
                 }),
                 numeric_fields: vec!["revenue".into(), "quantity".into()],
                 group_fields: vec!["store_id".into(), "product_id".into(), "currency".into()],
-                retention_access: Manage::Allowed,
-                rollup_access: Manage::Allowed,
                 revision: 1,
             },
             runs: Vec::new(),

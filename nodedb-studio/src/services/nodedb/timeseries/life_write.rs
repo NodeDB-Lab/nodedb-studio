@@ -192,9 +192,6 @@ impl NodeDbConnectionService {
                 "{collection} has no rollup named {rollup} now. Refresh the list."
             ))
         })?;
-        if let Some(why) = l.rollup_access.why_not() {
-            return Err(refused(why));
-        }
         if let Some(p) = r.policy() {
             return Err(refused(format!(
                 "{rollup} belongs to the retention policy {p}: the server refreshes it, not a person."

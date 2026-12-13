@@ -3,8 +3,7 @@
 
 use crate::models::timeseries::Bucket;
 use crate::models::timeseries::lifecycle::{
-    LifecycleChange, Manage, RefreshPolicy, Retention, RetentionDraft, RollupDraft, RollupFn,
-    RollupOutput,
+    LifecycleChange, RefreshPolicy, Retention, RetentionDraft, RollupDraft, RollupFn, RollupOutput,
 };
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
@@ -33,7 +32,7 @@ async fn apply(svc: &NodeDbConnectionService, c: &str, change: LifecycleChange) 
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_a_rollup_is_created_refreshed_and_dropped() {
     let c = "studio_probe_t_life";
     let name = "studio_probe_t_life_hourly";
@@ -47,10 +46,6 @@ async fn live_timeseries_a_rollup_is_created_refreshed_and_dropped() {
     assert!(l.rollups.is_empty() && l.late.is_none());
     assert_eq!(l.numeric_fields, ["v", "n"]);
     assert_eq!(l.group_fields, ["host"]);
-    assert_eq!(
-        (l.retention_access.clone(), l.rollup_access.clone()),
-        (Manage::Allowed, Manage::Allowed)
-    );
 
     let mut d = RollupDraft::blank(&l);
     d.name = name.into();
@@ -115,7 +110,7 @@ async fn live_timeseries_a_rollup_is_created_refreshed_and_dropped() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_a_retention_policy_is_created_and_dropped_with_its_tiers() {
     let c = "studio_probe_t_ret";
     let policy = "studio_probe_t_ret_retention";
@@ -175,7 +170,7 @@ async fn live_timeseries_a_retention_policy_is_created_and_dropped_with_its_tier
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
 async fn live_timeseries_lifecycle_writes_wait_for_an_open_transaction() {
     use crate::models::workbench::TxAccess;
     use crate::services::workbench_data::WorkbenchData;
@@ -214,14 +209,17 @@ async fn live_timeseries_lifecycle_writes_wait_for_an_open_transaction() {
         .expect("dropped once the transaction ended");
 }
 
-/// A `readwrite` user may run rollup DDL on 0.6.2, but its owner is not
-/// reported: Studio offers no lifecycle change and refuses one.
+/// Studio offers every lifecycle change to every role and shows the
+/// server's answer. Under the default `ddl_authorization = open` a
+/// `readwrite` user creates, refreshes and drops its own rollup. Only a
+/// superuser or a tenant admin creates a retention policy.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-async fn live_timeseries_lifecycle_access_follows_the_role() {
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_timeseries_lifecycle_access_is_the_servers() {
     let c = "studio_probe_t_acc";
+    let name = "studio_probe_t_acc_daily";
     let admin = live().await;
-    fresh(&admin, c, &[], "studio_probe_t_acc_retention").await;
+    fresh(&admin, c, &[name], "studio_probe_t_acc_retention").await;
     // Fails when the user exists from an earlier run: that is fine.
     let _ = admin
         .client(None)
@@ -230,21 +228,30 @@ async fn live_timeseries_lifecycle_access_follows_the_role() {
         .await;
     let (svc, _) = live_as("studio_probe_t_rw", "tsrwpass1").await;
     let l = svc.lifecycle(c).await.expect("lifecycle");
-    assert!(matches!(l.retention_access, Manage::Denied(_)));
-    assert!(matches!(l.rollup_access, Manage::Unknown(_)));
+    // The blank draft groups by `host` and refreshes every minute.
     let mut d = RollupDraft::blank(&l);
-    d.name = "studio_probe_t_acc_hourly".into();
+    d.name = name.into();
     d.bucket = Bucket::Day1;
     d.outputs = vec![RollupOutput {
         func: RollupFn::Count,
         column: None,
         alias: "n".into(),
     }];
-    let create = [LifecycleChange::CreateRollup(d)];
+    apply(&svc, c, LifecycleChange::CreateRollup(d)).await;
+    let r = svc.lifecycle(c).await.expect("lifecycle");
+    let r = r.rollup(name).expect("read back");
+    assert_eq!(r.refresh, RefreshPolicy::Interval("1m".into()));
+    svc.refresh_rollup(c, name)
+        .await
+        .expect("its owner refreshes it");
+    apply(&svc, c, LifecycleChange::DropRollup(name.into())).await;
+
+    let mut p = RetentionDraft::new(&l);
+    p.raw_keep = Retention::Days(400);
+    let create = [LifecycleChange::CreateRetention(p)];
     let review = svc.review_lifecycle(c, &create).await.expect("review");
-    assert!(!review.blocked.is_empty());
-    assert!(matches!(
-        svc.apply_lifecycle(c, &create, review.revision).await,
-        Err(StudioError::Refused { .. })
-    ));
+    assert!(review.blocked.is_empty(), "{:?}", review.blocked);
+    let refused = svc.apply_lifecycle(c, &create, review.revision).await;
+    assert!(matches!(refused, Err(StudioError::Auth(_))), "{refused:?}");
+    assert!(svc.lifecycle(c).await.expect("lifecycle").policy.is_none());
 }

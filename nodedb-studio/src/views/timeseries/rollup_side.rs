@@ -38,9 +38,7 @@ pub fn RollupBody(
     // Why the selected rollup cannot be refreshed or dropped from here.
     let blocked: Option<String> = match &rollup {
         None => Some("Only a rollup refreshes or drops.".to_string()),
-        Some(r) => l.rollup_access.why_not().map(str::to_string).or_else(|| {
-            r.policy().map(|p| format!("{} belongs to the retention policy {p}: the server refreshes it, and drops it with the policy.", r.name))
-        }),
+        Some(r) => r.policy().map(|p| format!("{} belongs to the retention policy {p}: the server refreshes it, and drops it with the policy.", r.name)),
     };
     let policy = tier.refresh.as_ref().map(|r| r.label());
     let latest = runs
