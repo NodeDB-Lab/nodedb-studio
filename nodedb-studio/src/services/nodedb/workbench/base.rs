@@ -24,7 +24,7 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
-use crate::services::nodedb::workbench::secret::{bears_secret, check_secrets, redacted};
+use crate::services::nodedb::workbench::secret::{bears_secret, no_plan, redacted};
 use crate::services::nodedb::workbench::sql::{is_plain_read, statements};
 use crate::services::workbench_data::WorkbenchData;
 
@@ -300,7 +300,10 @@ impl WorkbenchData for NodeDbConnectionService {
                 reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
             });
         }
-        check_secrets(&format!("EXPLAIN {sql}"))?;
+        // The plan text holds the statement, whatever EXPLAIN it opens with.
+        if bears_secret(sql) {
+            return Err(no_plan());
+        }
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
@@ -833,9 +836,16 @@ mod tests {
         );
         let refused = svc.run_query(&q(typed, 0, 10)).await;
         assert!(matches!(&refused, Err(StudioError::Refused { .. })));
-        let plan = q("CREATE USER bob WITH PASSWORD 'hunter2secret'", 0, 10);
-        let refused = svc.explain(&plan, ExplainMode::Explain).await;
-        assert!(matches!(&refused, Err(StudioError::Refused { .. })));
+        for typed in [
+            "CREATE USER bob WITH PASSWORD 'hunter2secret'",
+            "EXPLAIN ALTER USER bob SET PASSWORD 'hunter2secret'",
+        ] {
+            let refused = svc.explain(&q(typed, 0, 10), ExplainMode::Explain).await;
+            assert!(
+                matches!(&refused, Err(StudioError::Refused { .. })),
+                "{typed}: {refused:?}"
+            );
+        }
         let all = HistoryQuery {
             protocol: None,
             window: crate::models::workbench::console::HistoryWindow::AllTime,

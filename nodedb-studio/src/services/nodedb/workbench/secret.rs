@@ -102,15 +102,21 @@ pub(in crate::services::nodedb) fn redacted(sql: &str) -> String {
     out
 }
 
+/// The refusal of EXPLAIN of a statement that bears a secret: 0.7.0
+/// answers EXPLAIN of DDL with the statement text.
+pub(in crate::services::nodedb) fn no_plan() -> StudioError {
+    StudioError::Refused {
+        reason: "Studio does not run EXPLAIN of CREATE USER, ALTER USER or CREATE CREDENTIAL: \
+                 the server's answer repeats the statement, secret included."
+            .to_string(),
+    }
+}
+
 /// Refuses `sql` when it holds `EXPLAIN` of a statement that bears a
-/// secret: 0.7.0 answers EXPLAIN of DDL with the statement text.
+/// secret.
 pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), StudioError> {
     if secret_statements(sql).any(|(_, _, explain)| explain) {
-        return Err(StudioError::Refused {
-            reason: "Studio does not run EXPLAIN of CREATE USER, ALTER USER or CREATE \
-                     CREDENTIAL: the server's answer repeats the statement, secret included."
-                .to_string(),
-        });
+        return Err(no_plan());
     }
     Ok(())
 }
