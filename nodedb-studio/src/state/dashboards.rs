@@ -3,10 +3,13 @@
 //! revision it read, and keeps names unique. Every backend keeps them the
 //! same way.
 
+use serde::{Deserialize, Serialize};
+
+use crate::models::format::now_epoch;
 use crate::models::timeseries::dashboard::{Dashboard, DashboardSummary};
 use crate::services::error::StudioError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dashboards {
     /// Each document with the database it belongs to.
     docs: Vec<(String, Dashboard)>,
@@ -14,8 +17,13 @@ pub struct Dashboards {
     /// databases, so an id from another database's list never names a
     /// document of this one.
     next: u32,
-    /// The instant a save is stamped with.
+    /// The instant a save is stamped with. One read from disk has the wall clock.
+    #[serde(skip, default = "wall_clock")]
     now: fn() -> i64,
+}
+
+fn wall_clock() -> fn() -> i64 {
+    now_epoch
 }
 
 fn refused(reason: impl Into<String>) -> StudioError {

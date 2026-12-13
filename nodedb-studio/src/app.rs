@@ -178,7 +178,7 @@ pub fn App() -> Element {
         match kind {
             BackendKind::Mock => Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>,
             BackendKind::Native => {
-                let mode = try_consume_context::<PersistMode>().unwrap_or(PersistMode::On);
+                let mode = try_consume_context::<PersistMode>().unwrap_or(PersistMode::DEFAULT);
                 Rc::new(NodeDbConnectionService::with_keychain(mode)) as Rc<dyn Backend>
             }
         }
@@ -204,7 +204,7 @@ pub fn App() -> Element {
     // Personal state from disk: preferences and workspace layout. Each change
     // is written back after a short quiet period, so a panel drag writes once
     // when it settles, not on every pointer move.
-    let persist = try_use_context::<PersistMode>().unwrap_or(PersistMode::On);
+    let persist = try_use_context::<PersistMode>().unwrap_or(PersistMode::DEFAULT);
     let prefs = use_context_provider(|| Signal::new(PREFERENCES.load::<Preferences>(persist)));
     let workspace = use_context_provider(|| Signal::new(WORKSPACE.load::<Workspace>(persist)));
     use_debounced_save(prefs, PREFERENCES, persist);

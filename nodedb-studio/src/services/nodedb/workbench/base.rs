@@ -413,11 +413,12 @@ impl WorkbenchData for NodeDbConnectionService {
     }
 
     async fn query_library(&self) -> Result<QueryLibrary, StudioError> {
-        self.local(|s| Ok(s.library()))
+        self.read_shelf(|s, _| Ok(s.queries.library())).await
     }
 
     async fn saved_query_versions(&self, id: &str) -> Result<Vec<SavedQueryVersion>, StudioError> {
-        self.local(|s| s.versions(id))
+        let id = id.to_string();
+        self.read_shelf(move |s, _| s.queries.versions(&id)).await
     }
 
     async fn save_query(&self, save: &SaveQuery) -> Result<SavedQuery, StudioError> {
@@ -429,15 +430,19 @@ impl WorkbenchData for NodeDbConnectionService {
                     .to_string(),
             });
         }
-        self.local(|s| s.save(save))
+        let save = save.clone();
+        self.change_shelf(move |s, _| s.queries.save(&save)).await
     }
 
     async fn delete_saved_query(&self, id: &str) -> Result<(), StudioError> {
-        self.local(|s| s.delete(id))
+        let id = id.to_string();
+        self.change_shelf(move |s, _| s.queries.delete(&id)).await
     }
 
     async fn create_query_folder(&self, name: &str) -> Result<(), StudioError> {
-        self.local(|s| s.create_folder(name))
+        let name = name.to_string();
+        self.change_shelf(move |s, _| s.queries.create_folder(&name))
+            .await
     }
 
     async fn console_run(
@@ -797,7 +802,7 @@ mod tests {
             "0.7.0".into(),
             user,
         );
-        session.connection = "probe".into();
+        session.connection = 1;
         session.tenant_id = tenant.into();
         *svc.session.borrow_mut() = Some(session);
     }

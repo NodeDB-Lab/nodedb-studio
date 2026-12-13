@@ -2,27 +2,39 @@
 //! query's versions, and the console history. Every backend keeps them the
 //! same way. Writes land here and every later read sees them.
 
+use serde::{Deserialize, Serialize};
+
 use std::collections::BTreeMap;
 
+use crate::models::format::now_epoch;
 use crate::models::workbench::console::{HistoryEntry, HistoryQuery, Protocol};
 use crate::models::workbench::saved_query::{
     QueryLibrary, QueryScope, SaveQuery, SavedQuery, SavedQueryVersion,
 };
 use crate::services::error::StudioError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkbenchRecords {
     library: QueryLibrary,
     versions: BTreeMap<String, Vec<SavedQueryVersion>>,
+    /// Never written to disk: it holds every statement the user ran.
+    #[serde(skip)]
     history: Vec<HistoryEntry>,
     /// The time of the last write. Without `now`, every write advances it a
-    /// minute, so timestamps are deterministic.
+    /// minute, so timestamps are deterministic. Not written to disk: one save
+    /// under a wrong date must not stamp the later ones.
+    #[serde(skip)]
     clock: i64,
     seq: u32,
     /// Who saves: the owner of a new query and the author of a version.
     owner: String,
     /// The wall clock. `None` keeps the minute ticks.
+    #[serde(skip, default = "wall_clock")]
     now: Option<fn() -> i64>,
+}
+
+fn wall_clock() -> Option<fn() -> i64> {
+    Some(now_epoch)
 }
 
 impl WorkbenchRecords {

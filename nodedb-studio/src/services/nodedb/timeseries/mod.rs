@@ -2,7 +2,6 @@
 
 mod base;
 pub mod chart;
-pub mod dashboards;
 pub mod explore;
 pub mod life;
 pub mod life_write;

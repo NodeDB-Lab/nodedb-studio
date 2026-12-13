@@ -12,6 +12,22 @@ use crate::services::error::StudioError;
 use crate::state::timeseries::{After, DashDialog, DashUi, Notice, SaveState};
 use crate::views::timeseries::dash_ops::proceed;
 
+/// Take in what a save of `sent` stored. An edit made while it ran stays on
+/// screen, unsaved.
+fn adopt_saved(ui: &mut DashUi, sent: &Dashboard, saved: Dashboard) {
+    ui.baseline = Some(saved.clone());
+    ui.open = Some(match ui.open.take() {
+        Some(edited) if edited != *sent => Dashboard {
+            id: saved.id,
+            name: saved.name,
+            revision: saved.revision,
+            saved_at: saved.saved_at,
+            ..edited
+        },
+        _ => saved,
+    });
+}
+
 /// Store the open document over itself. A document with no identity asks
 /// for a name first. `then` runs once it is stored.
 pub async fn save(
@@ -20,6 +36,9 @@ pub async fn save(
     then: Option<After>,
     range: TimeSpan,
 ) {
+    if ui.peek().save == SaveState::Saving {
+        return;
+    }
     let Some(doc) = ui.peek().open.clone() else {
         return;
     };
@@ -44,8 +63,10 @@ pub async fn save(
                 "Saved {} as revision {}.",
                 saved.name, saved.revision
             )));
-            w.baseline = Some(saved.clone());
-            w.open = Some(saved);
+            // The user can have opened another one meanwhile.
+            if w.open_id == doc.id {
+                adopt_saved(&mut w, &doc, saved);
+            }
             w.save = SaveState::Idle;
             w.dialog = None;
             w.library_epoch += 1;
@@ -73,6 +94,9 @@ pub async fn save_as(
     then: Option<After>,
     range: TimeSpan,
 ) {
+    if ui.peek().save == SaveState::Saving {
+        return;
+    }
     let Some(doc) = ui.peek().open.clone() else {
         return;
     };
@@ -87,8 +111,7 @@ pub async fn save_as(
             )));
             w.open_id.clone_from(&saved.id);
             w.selected.clone_from(&saved.id);
-            w.baseline = Some(saved.clone());
-            w.open = Some(saved);
+            adopt_saved(&mut w, &doc, saved);
             w.save = SaveState::Idle;
             w.dialog = None;
             w.library_epoch += 1;
@@ -137,6 +160,8 @@ pub async fn rename(
             w.library_epoch += 1;
         }
         Err(e) => {
+            // The sheet's revision can be old: the next try needs the new one.
+            w.library_epoch += 1;
             w.dialog = Some(DashDialog::Rename {
                 id,
                 name,
@@ -211,4 +236,35 @@ fn adopt_reloaded(ui: &mut DashUi, doc: Dashboard) {
     ui.notice = Some(Notice::ok(
         "Reloaded the stored dashboard. Your unsaved changes are gone.",
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_made_during_a_save_stays_unsaved() {
+        let sent = Dashboard::untitled(TimeSpan::new(0, 60));
+        let saved = Dashboard {
+            id: Some("dash-1".into()),
+            revision: 1,
+            ..sent.clone()
+        };
+        let mut ui = DashUi {
+            open: Some(sent.clone()),
+            ..DashUi::default()
+        };
+        adopt_saved(&mut ui, &sent, saved.clone());
+        assert_eq!(ui.open, Some(saved.clone()));
+
+        let edited = Dashboard {
+            range: TimeSpan::new(0, 120),
+            ..sent.clone()
+        };
+        ui.open = Some(edited.clone());
+        adopt_saved(&mut ui, &sent, saved.clone());
+        let open = ui.open.expect("still open");
+        assert_eq!((open.range, open.revision), (edited.range, 1));
+        assert_eq!(ui.baseline, Some(saved));
+    }
 }

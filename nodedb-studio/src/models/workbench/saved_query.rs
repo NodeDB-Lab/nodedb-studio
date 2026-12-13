@@ -4,10 +4,12 @@
 //! A saved query holds its SQL, its parameters, and the database it is
 //! bound to. It never holds credentials.
 
+use serde::{Deserialize, Serialize};
+
 use crate::models::workbench::ParamBinding;
 
 /// Who can open a saved query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueryScope {
     MyWorkspace,
     Shared,
@@ -22,7 +24,7 @@ impl QueryScope {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedQuery {
     pub id: String,
     pub name: String,
@@ -42,7 +44,7 @@ pub struct SavedQuery {
 }
 
 /// One stored version of a saved query, newest first in a listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedQueryVersion {
     pub version: u32,
     pub saved_at: i64,
@@ -51,7 +53,7 @@ pub struct SavedQueryVersion {
 }
 
 /// The library: every folder and every saved query the session can open.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QueryLibrary {
     /// Folders of My queries, in creation order.
     pub folders: Vec<String>,

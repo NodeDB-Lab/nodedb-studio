@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::models::format::{civil, date_second, epoch};
 use crate::models::records::Filter;
 
@@ -6,7 +8,7 @@ use crate::models::records::Filter;
 pub const MAX_BUCKETS: usize = 2_000;
 
 /// The aggregate a measure applies to the rows of one bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Aggregate {
     Count,
     Sum,
@@ -48,7 +50,7 @@ impl Aggregate {
 }
 
 /// A fixed-duration bucket, aligned to the UTC epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Bucket {
     Minute1,
     Minute5,
@@ -97,7 +99,7 @@ impl Bucket {
 }
 
 /// What a missing bucket becomes. Only `Missing` leaves it absent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum GapPolicy {
     #[default]
     Missing,
@@ -138,7 +140,7 @@ impl GapPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ChartKind {
     #[default]
     Line,
@@ -159,7 +161,7 @@ impl ChartKind {
 }
 
 /// A half-open UTC range `[start, end)` in epoch seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeSpan {
     pub start: i64,
     pub end: i64,
@@ -256,7 +258,7 @@ pub fn parse_utc(text: &str) -> Option<i64> {
 }
 
 /// What one series plots: an aggregate of one field, or of every row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measure {
     pub aggregate: Aggregate,
     /// `None` is `COUNT(*)`.
@@ -294,7 +296,7 @@ impl Measure {
 }
 
 /// One question put to a collection.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExploreQuery {
     pub collection: String,
     pub time_field: String,

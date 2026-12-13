@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::models::collection::Profile;
 use crate::models::explorer::RecordRow;
@@ -135,7 +135,7 @@ impl ResultSet {
 }
 
 /// The type of a statement parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ParamType {
     #[default]
     Text,
@@ -179,7 +179,7 @@ pub enum ParamError {
 }
 
 /// One `:name` parameter with its type and the value to bind.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParamBinding {
     pub name: String,
     pub ty: ParamType,

@@ -162,10 +162,10 @@ pub(super) struct Persist {
 }
 
 impl Persist {
-    fn dir(&self) -> Result<&Path, StudioError> {
+    pub(super) fn dir(&self) -> Result<&Path, StudioError> {
         self.dir
             .as_deref()
-            .ok_or_else(|| unreadable(PersistError::NoConfigDir))
+            .ok_or_else(|| unreadable(CONNECTIONS_FILE, PersistError::NoConfigDir))
     }
 }
 
@@ -175,7 +175,12 @@ struct File {
     connections: Vec<SavedConnection>,
 }
 
-fn unreadable(e: PersistError) -> StudioError {
+/// What the user knows `connections.json` as.
+const CONNECTIONS_FILE: &str = "saved connections";
+
+/// Studio cannot read the file of its `what`, so it will not write it either.
+pub(super) fn unreadable(what: &str, e: PersistError) -> StudioError {
+    let file = what;
     let what = match e {
         PersistError::NoConfigDir => {
             "Studio finds no per-user config folder, so it saves nothing. Set HOME (or APPDATA \
@@ -194,7 +199,7 @@ fn unreadable(e: PersistError) -> StudioError {
         ),
     };
     StudioError::Refused {
-        reason: format!("Studio cannot use its saved connections: {what}"),
+        reason: format!("Studio cannot use its {file}: {what}"),
     }
 }
 
@@ -260,7 +265,9 @@ fn plan(
 /// Read the list from the file. A missing file is an empty list. A file that
 /// cannot be read or parsed is an error: nothing is written over it.
 fn read_list(dir: &Path) -> Result<Vec<SavedConnection>, StudioError> {
-    let file: Option<File> = CONNECTIONS.read_in(dir).map_err(unreadable)?;
+    let file: Option<File> = CONNECTIONS
+        .read_in(dir)
+        .map_err(|e| unreadable(CONNECTIONS_FILE, e))?;
     let list = file.map(|f| f.connections).unwrap_or_default();
     let mut names = HashSet::new();
     if let Some(twice) = list.iter().find(|c| !names.insert(c.name.as_str())) {
@@ -397,6 +404,9 @@ fn apply(
             Ok(entry.clone())
         }
         None => {
+            // Saved queries are filed by this, so no two entries share it.
+            let newest = list.iter().map(|c| c.created).max();
+            let created = newest.map_or(now, |at| now.max(at + 1));
             let entry = SavedConnection {
                 name: draft.name.clone(),
                 description: String::new(),
@@ -408,7 +418,7 @@ fn apply(
                 tls: draft.tls.clone(),
                 status: ConnStatus::NotConnected,
                 last_used: now,
-                created: now,
+                created,
                 observation: None,
                 profile: None,
             };
@@ -427,13 +437,13 @@ impl Drop for Slot<'_> {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, StudioError> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|_| StudioError::Refused {
-            reason: "The keychain task stopped before it answered. Try again.".to_string(),
+            reason: "The task stopped before it answered. Try again.".to_string(),
         })
 }
 
@@ -665,7 +675,9 @@ mod tests {
 
     use super::*;
     use crate::models::connections::TlsConfig;
+    use crate::models::workbench::saved_query::SaveQuery;
     use crate::services::connection_service::ConnectionService;
+    use crate::services::workbench_data::WorkbenchData;
 
     fn draft(name: &str, host: &str, user: &str, keychain: bool) -> ConnectionDraft {
         ConnectionDraft {
@@ -1267,7 +1279,7 @@ mod tests {
             !text.contains("Delete") && !text.contains("delete"),
             "{text}"
         );
-        let none = unreadable(PersistError::NoConfigDir).to_string();
+        let none = unreadable(CONNECTIONS_FILE, PersistError::NoConfigDir).to_string();
         assert!(!none.contains("Fix the file"), "{none}");
     }
 
@@ -1460,7 +1472,9 @@ mod tests {
             host: host.into(),
             port: port.parse().expect("a port"),
         };
-        svc.save(d, typed(&password), None).await.expect("saves");
+        svc.save(d.clone(), typed(&password), None)
+            .await
+            .expect("saves");
         drop(svc);
         let again = restart(&dir, &fake);
         let list = again.list_connections().await.expect("lists");
@@ -1473,6 +1487,33 @@ mod tests {
             .connect("probe", &creds)
             .await
             .expect("connects with the stored password");
+        // What the user saved there is found again by the next run.
+        let query = SaveQuery {
+            id: None,
+            name: "Kept".into(),
+            folder: None,
+            database: String::new(),
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+            tags: Vec::new(),
+        };
+        let kept = again.save_query(&query).await.expect("saves");
+        let named = |name: &str| ConnectionDraft {
+            name: name.into(),
+            ..d.clone()
+        };
+        let none = Credentials::default;
+        again
+            .save(named("renamed"), none(), Some("probe".into()))
+            .await
+            .expect("renames");
+        let next = restart(&dir, &fake);
+        next.connect("renamed", &creds).await.expect("connects");
+        let library = next.query_library().await.expect("reads");
+        assert_eq!(library.queries, [kept]);
+        next.save(named("probe"), none(), Some("renamed".into()))
+            .await
+            .expect("renames back");
         // The connect is on disk too.
         let on_disk = restart(&dir, &fake)
             .list_connections()

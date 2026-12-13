@@ -15,6 +15,7 @@ Studio works against a NodeDB 0.7.0 server. A screen or tab that the server cann
 
 - **Backend seam:** Every call goes through the per-domain backend traits. The NodeDB client answers by default. `NODEDB_STUDIO_BACKEND=mock` answers from sample data instead, with no server.
 - **Connections:** Saved connections live in `connections.json`. Passwords and tokens live only in the OS keychain.
+- **Saved queries and dashboards:** They live in `library.json` on your computer, for each connection and user. Studio does not write them to your database.
 - **Changes:** Schema, access, policy, config, backup, cluster, sync, lifecycle, and backfill changes show a review before they apply.
 - **Revision check:** Every write sends the revision its read or review saw. The backend refuses a stale revision.
 - **Panels:** Drag a divider to resize a panel. Show or hide panels from the View menu. A hidden panel keeps its filters, selection, and size.
