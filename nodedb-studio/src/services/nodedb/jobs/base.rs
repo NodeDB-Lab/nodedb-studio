@@ -15,7 +15,6 @@
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use nodedb_client::NativeClient;
 
 use crate::models::cron::normalized;
 use crate::models::jobs::{JobForm, JobList, JobRun, LogLine, ScheduledJob};
@@ -23,6 +22,7 @@ use crate::services::error::StudioError;
 use crate::services::job_data::JobData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::admin::access;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::jobs::decode;
 use crate::services::nodedb::jobs::write::{self, listed_in, unanswered};

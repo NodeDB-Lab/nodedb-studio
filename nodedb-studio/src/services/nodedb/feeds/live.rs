@@ -329,7 +329,7 @@ async fn live_feeds_a_tail_closes_where_it_opened() {
     ] {
         let _ = db2.query(&sql).await;
     }
-    let groups = |c: std::rc::Rc<nodedb_client::NativeClient>| async move {
+    let groups = |c: std::rc::Rc<crate::services::nodedb::client::NativeClient>| async move {
         let table = to_table(
             &c.query(&format!("SHOW CONSUMER GROUPS ON {FEED}"))
                 .await

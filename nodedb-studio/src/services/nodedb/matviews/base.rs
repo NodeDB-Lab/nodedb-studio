@@ -12,7 +12,6 @@
 //! query as the caller, so Studio sends a refresh only for the view's owner.
 
 use async_trait::async_trait;
-use nodedb_client::{NativeClient, NodeDb};
 use nodedb_types::Value;
 
 use crate::models::format::{date_second, thousands};
@@ -22,6 +21,7 @@ use crate::models::matviews::{
 use crate::services::error::StudioError;
 use crate::services::matview_data::MatViewData;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::jobs::write::{listed_in, unanswered};
 use crate::services::nodedb::matviews::decode;

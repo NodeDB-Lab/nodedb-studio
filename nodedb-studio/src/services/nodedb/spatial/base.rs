@@ -2,7 +2,7 @@
 //! Rasters are not read: the Raster tab is hidden on this server.
 
 use async_trait::async_trait;
-use nodedb_client::{NativeClient, NodeDb, QueryResult};
+use nodedb_client::QueryResult;
 use nodedb_types::error::ErrorDetails;
 
 use crate::models::spatial::analyze::{AnalysisRequest, AnalysisResult};
@@ -14,6 +14,7 @@ use crate::models::spatial::{
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::{meta, table};
 use crate::services::nodedb::explorer::sql::{Statement, count_of};
 use crate::services::nodedb::explorer::{decode_indexes, profile_of_describe, schema_of};

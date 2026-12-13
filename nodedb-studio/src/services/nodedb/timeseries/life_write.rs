@@ -7,8 +7,6 @@
 //! client: a BEGIN, a connect and a database switch are refused until it
 //! ends.
 
-use nodedb_client::NativeClient;
-
 use crate::models::format::{date_minute, thousands};
 use crate::models::timeseries::ddl;
 use crate::models::timeseries::lifecycle::{ChangeReview, Lifecycle, LifecycleChange, Receipt};
@@ -16,6 +14,7 @@ use crate::models::timeseries::review::review;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::ident;
 use crate::services::nodedb::timeseries::explore::server_now;

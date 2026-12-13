@@ -5,13 +5,12 @@
 //! (consumer-group statements on that name then reach the topic). Studio
 //! checks each of these itself, and reads the stream back after a write.
 
-use nodedb_client::NativeClient;
-
 use crate::models::feeds::draft::{CheckStatus, FeedDraft, FeedPreview, PreviewCheck};
 use crate::models::feeds::{ChangeFeed, ChangeOp, DeliveryKind};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::feeds::decode;
 use crate::services::nodedb::feeds::tail::{not_applied, scoped};
