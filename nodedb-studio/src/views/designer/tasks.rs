@@ -164,7 +164,9 @@ pub async fn apply(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>, r
                 reason,
             },
         },
-        Err(e @ StudioError::StaleRevision { .. }) => ApplyResult::Stale(e.to_string()),
+        Err(StudioError::StaleRevision { .. }) => ApplyResult::Stale(
+            "the staged changes or the catalog changed after this review.".to_string(),
+        ),
         Err(e) => ApplyResult::Failed(e.to_string()),
     };
     let mut s = state.write();
