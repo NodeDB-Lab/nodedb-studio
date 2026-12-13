@@ -73,7 +73,7 @@ pub fn preview_label(v: &Value) -> String {
     if matches!(v, Value::Bytes(_)) {
         return "(binary)".to_string();
     }
-    let text = compact(v, &[]);
+    let text = text_label(v);
     if text.chars().count() > PREVIEW_CHARS {
         let cut: String = text.chars().take(PREVIEW_CHARS).collect();
         format!("{cut}…")
