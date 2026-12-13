@@ -252,6 +252,9 @@ impl ConnectionService for NodeDbConnectionService {
         // tenant, so a reconnect finds them.
         session.connection = name.to_string();
         session.tenant_id = tenant_id;
+        // The disk wait comes first: no await may sit between the session
+        // swap and the return, or the old screen drives the new server.
+        self.persist_list().await;
         // A BEGIN, a save or a statement can have started while the server
         // answered.
         if self.tx_open() {
@@ -259,7 +262,6 @@ impl ConnectionService for NodeDbConnectionService {
         }
         self.idle()?;
         *self.session.borrow_mut() = Some(session);
-        self.persist_list().await;
         Ok(ActiveConnection {
             name: name.to_string(),
             sub,
