@@ -85,7 +85,7 @@ pub struct Unsupported {
 pub enum DryRun {
     /// Every statement passed. Warnings are listed, and can be none.
     Completed { warnings: Vec<String> },
-    /// A statement did not pass. Nothing was applied.
+    /// A statement did not pass.
     Failed { errors: Vec<String> },
 }
 

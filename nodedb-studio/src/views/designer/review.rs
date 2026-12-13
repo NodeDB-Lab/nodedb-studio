@@ -287,7 +287,7 @@ pub fn ReviewPanel(
                             DryRun::Failed { errors } => rsx! {
                                 div { class: "review-check err",
                                     Ico { icon: Icon::CircleAlert, size: 16 }
-                                    "Failed. Nothing was applied."
+                                    "The checks found an error."
                                 }
                                 ul { class: "review-bullets",
                                     for e in errors.iter() {
@@ -377,9 +377,9 @@ mod tests {
     use crate::state::connection::ActiveConnection;
     use crate::state::gates::test_caps;
 
-    fn render(caps: DesignerCaps) -> String {
+    fn render(caps: DesignerCaps, dry_run: DryRun) -> String {
         #[derive(Clone, PartialEq)]
-        struct Seed(DesignerCaps);
+        struct Seed(DesignerCaps, DryRun);
         fn app(seed: Seed) -> Element {
             let mut caps = test_caps();
             caps.designer_caps = seed.0;
@@ -403,7 +403,7 @@ mod tests {
                 dependents: vec![],
                 scan: None,
                 locks: None,
-                dry_run: DryRun::Completed { warnings: vec![] },
+                dry_run: seed.1,
                 permission: "readwrite".into(),
                 target: "default".into(),
                 blocked: None,
@@ -417,7 +417,7 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new_with_props(app, Seed(caps));
+        let mut dom = VirtualDom::new_with_props(app, Seed(caps, dry_run));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -425,14 +425,25 @@ mod tests {
     /// NodeDB has no dry run, so nothing on screen says the server ran one.
     #[test]
     fn the_review_names_who_checked() {
-        let html = render(DesignerCaps::nodedb_0_7());
+        let passed = || DryRun::Completed { warnings: vec![] };
+        let html = render(DesignerCaps::nodedb_0_7(), passed());
         assert!(
             html.contains("Studio checked the names, types and engines. NodeDB has no dry run."),
             "{html}"
         );
         assert!(!html.contains("Dry run"), "{html}");
         assert_eq!(html.matches(NOT_REPORTED).count(), 2, "scan and locks");
-        let html = render(DesignerCaps::all());
+        let html = render(DesignerCaps::all(), passed());
         assert!(html.contains("Dry run") && !html.contains("has no dry run"));
+    }
+    /// The checks know nothing about an earlier apply, so they do not say
+    /// what is in the database.
+    #[test]
+    fn an_error_of_the_checks_says_nothing_about_the_database() {
+        let errors = vec!["Create collection a: the name is taken.".to_string()];
+        let html = render(DesignerCaps::nodedb_0_7(), DryRun::Failed { errors });
+        assert!(html.contains("The checks found an error."), "{html}");
+        assert!(html.contains("the name is taken"));
+        assert!(!html.contains("Nothing was applied"), "{html}");
     }
 }
