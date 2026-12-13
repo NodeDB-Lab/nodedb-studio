@@ -45,9 +45,10 @@ pub fn ReviewSheet(
     // An edit leaves a disabled job disabled: the server runs nothing.
     let disabled = !creating && job.as_ref().is_some_and(|j| !j.enabled);
     // NodeDB runs an enabled job once at a save when the new cron matched a
-    // minute since it last ran.
+    // minute since it last ran. Another session can have enabled a job
+    // listed as disabled, and the stale check leaves `enabled` out.
     let catch_up = caps.cron == CronDialect::NodeDb;
-    let save_runs = catch_up && !creating && job.as_ref().is_some_and(|j| j.enabled);
+    let save_runs = catch_up && !creating;
     let save_label = if creating {
         format!("Create job {name}")
     } else {
@@ -151,7 +152,7 @@ pub fn ReviewSheet(
                     div { class: "callout warn",
                         Ico { icon: Icon::TriangleAlert, size: 16 }
                         span {
-                            "NodeDB can run {name} once as soon as you save: it does when the new schedule matched any minute since {name} last ran or was created. Studio cannot tell those minutes."
+                            "If {name} is enabled, NodeDB can run it once as soon as you save: it does when the new schedule matched any minute since {name} last ran or was created, and since NodeDB last started. Studio cannot tell those minutes."
                         }
                     }
                 }
@@ -258,8 +259,13 @@ mod tests {
     /// The same review, with or without the job list read: a failed save
     /// re-reads the list while the sheet stays open.
     fn render_edit_with(read: bool) -> String {
+        render_edit_of(read, true)
+    }
+
+    /// The same review, with the job listed as `enabled` or not.
+    fn render_edit_of(read: bool, enabled: bool) -> String {
         #[derive(Clone, PartialEq)]
-        struct Seed(bool);
+        struct Seed(bool, bool);
         fn app(seed: Seed) -> Element {
             use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>);
             EventsUi::provide();
@@ -277,7 +283,10 @@ mod tests {
                     current_database: "default".into(),
                 }))
             });
-            let job = listed();
+            let job = ScheduledJob {
+                enabled: seed.1,
+                ..listed()
+            };
             let mut form = JobForm::of(&job);
             form.cron = "30 2 * * *".into();
             let editor = JobEditor {
@@ -304,7 +313,7 @@ mod tests {
                 ReviewSheet { editor, job: stored, jobs, clock }
             }
         }
-        let mut dom = VirtualDom::new_with_props(app, Seed(read));
+        let mut dom = VirtualDom::new_with_props(app, Seed(read, enabled));
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -330,15 +339,18 @@ mod tests {
     }
 
     /// NodeDB 0.7.0 runs an enabled job once at a cron save when the new
-    /// cron matched a minute since it last ran: the review must say so.
+    /// cron matched a minute since it last ran. Another session can have
+    /// enabled a job listed as disabled, so the review says so either way.
     #[test]
     fn the_review_of_a_cron_save_says_nodedb_can_run_the_job_at_once() {
-        let html = render_edit();
-        assert!(
-            html.contains("NodeDB can run nightly once as soon as you save"),
-            "{html}"
-        );
-        assert!(!html.contains("It does not run the job"), "{html}");
+        for enabled in [true, false] {
+            let html = render_edit_of(true, enabled);
+            assert!(
+                html.contains("If nightly is enabled, NodeDB can run it once as soon as you save"),
+                "{html}"
+            );
+            assert!(!html.contains("It does not run the job"), "{html}");
+        }
     }
 
     /// With no job list read there is no stored job to compare and no
