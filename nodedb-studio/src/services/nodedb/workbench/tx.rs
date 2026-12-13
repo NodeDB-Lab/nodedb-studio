@@ -118,6 +118,16 @@ impl Ran {
     }
 }
 
+/// A BEGIN while an Explorer write runs. The write runs on the pool, so
+/// it would never be part of the transaction the user sees open.
+fn explorer_writing() -> StudioError {
+    StudioError::Refused {
+        reason: "An Explorer save is still running, and it would not be part of this transaction. \
+                 Studio did not open the transaction. Begin again when the save finishes."
+            .to_string(),
+    }
+}
+
 /// Whether a statement can run against `database` while `tx` is open.
 fn may_run(control: Option<&Control>, database: &str, tx: Option<&Tx>) -> Result<(), StudioError> {
     let Some(tx) = tx else {
@@ -301,6 +311,7 @@ impl NodeDbConnectionService {
         let mut lease = self
             .take(database, |_, tx| match tx {
                 Some(_) => Err(StudioError::TransactionOpen),
+                None if self.writes.get() > 0 => Err(explorer_writing()),
                 None => Ok(()),
             })
             .await?;
@@ -338,9 +349,13 @@ impl NodeDbConnectionService {
             }
         };
         let database = lease.database().to_string();
+        // The check and the new transaction share one synchronous step: no
+        // Explorer write can start between them (`WriteGuard`). A refusal
+        // here closes the connection, which ends the block the server began.
         let tx = lease.put_back(|tx| match tx {
             // A BEGIN on another database finished first.
             Some(_) => Err(StudioError::TransactionOpen),
+            None if self.writes.get() > 0 => Err(explorer_writing()),
             None => {
                 *tx = Some(Tx {
                     id: next_id(),
@@ -539,6 +554,38 @@ mod tests {
         assert!(matches!(
             svc.transaction().await,
             Ok(TxState::Active { .. })
+        ));
+    }
+
+    /// While an Explorer write runs, BEGIN is refused before anything
+    /// reaches the network, and once a transaction is open a write is.
+    #[tokio::test]
+    async fn a_begin_and_an_explorer_write_exclude_each_other() {
+        let config = PoolConfig::new(
+            "127.0.0.1:1",
+            WireAuth::Trust {
+                username: "alice".into(),
+            },
+        );
+        let svc = NodeDbConnectionService::default();
+        *svc.session.borrow_mut() = Some(Session::new(
+            config,
+            "default".into(),
+            "0.7.0".into(),
+            "alice",
+        ));
+        let write = svc.outside_tx().expect("no transaction is open");
+        let refused = svc.begin_transaction(TxAccess::ReadWrite).await;
+        assert!(
+            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("Explorer save")),
+            "{refused:?}"
+        );
+        drop(write);
+        assert_eq!(svc.writes.get(), 0, "the guard counts itself out");
+        let svc = holding(Some(tx()), Instant::now());
+        assert!(matches!(
+            svc.outside_tx(),
+            Err(StudioError::TransactionOpen)
         ));
     }
 

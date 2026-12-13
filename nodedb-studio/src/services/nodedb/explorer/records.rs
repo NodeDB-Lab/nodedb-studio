@@ -14,7 +14,9 @@
 //!
 //! Writes run on the pool. While the workbench holds a transaction open,
 //! they are refused: run outside it, a write would survive its ROLLBACK.
+//! While a write runs, a BEGIN is refused (`WriteGuard`).
 
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nodedb_client::{NodeDb, NodeDbError, QueryResult};
@@ -96,6 +98,22 @@ fn now_micros() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
+/// An Explorer write in flight, counted on the service until dropped.
+///
+/// A write and a transaction exclude each other. `outside_tx` takes the
+/// guard only while no transaction is open, and `begin_tx` records a new
+/// transaction only while no guard lives. Each check and its change run
+/// in one synchronous step, and Dioxus runs every task on one thread, so
+/// no other task runs between them: whichever step comes first, the other
+/// sees it. A dropped write future drops its guard.
+pub(in crate::services::nodedb) struct WriteGuard<'a>(&'a Cell<u32>);
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
 }
 
 impl NodeDbConnectionService {
@@ -184,14 +202,15 @@ impl NodeDbConnectionService {
         self.stored(&meta, id).await
     }
 
-    /// Refuses an Explorer write while the workbench holds a transaction
-    /// open: it would run on the pool and survive the transaction's ROLLBACK.
-    pub(in crate::services::nodedb) fn outside_tx(&self) -> Result<(), StudioError> {
+    /// Starts an Explorer write, refused while the workbench holds a
+    /// transaction open: it would run on the pool and survive the
+    /// transaction's ROLLBACK. Hold the guard until the write is done.
+    pub(in crate::services::nodedb) fn outside_tx(&self) -> Result<WriteGuard<'_>, StudioError> {
         if self.tx_open() {
-            Err(StudioError::TransactionOpen)
-        } else {
-            Ok(())
+            return Err(StudioError::TransactionOpen);
         }
+        self.writes.set(self.writes.get() + 1);
+        Ok(WriteGuard(&self.writes))
     }
 
     pub(in crate::services::nodedb) async fn write_record(
@@ -200,7 +219,7 @@ impl NodeDbConnectionService {
         id: Option<&str>,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.outside_tx()?;
+        let _write = self.outside_tx()?;
         let meta = self.meta(collection).await?;
         let statement = insert_statement(&meta, id, &value)?;
         let result = self
@@ -242,7 +261,7 @@ impl NodeDbConnectionService {
         expected_revision: u64,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.outside_tx()?;
+        let _write = self.outside_tx()?;
         let meta = self.meta(collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {
@@ -300,7 +319,7 @@ impl NodeDbConnectionService {
         id: &str,
         expected_revision: u64,
     ) -> Result<(), StudioError> {
-        self.outside_tx()?;
+        let _write = self.outside_tx()?;
         let meta = self.meta(collection).await?;
         if meta.profile == Profile::Timeseries {
             return Err(StudioError::Refused {

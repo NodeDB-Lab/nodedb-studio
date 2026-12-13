@@ -5,7 +5,7 @@
 //! catalog, and the query workbench. Every other seam method returns
 //! `StudioError::NotConnected` until it is wired.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +40,8 @@ pub struct NodeDbConnectionService {
     // connection starts a new library. Persist it with `state::persist`
     // when saved queries must survive a restart.
     libraries: RefCell<HashMap<LibraryKey, WorkbenchRecords>>,
+    /// Explorer writes in flight (`explorer::records::WriteGuard`).
+    pub(super) writes: Cell<u32>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
