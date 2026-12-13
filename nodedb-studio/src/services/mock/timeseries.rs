@@ -34,10 +34,12 @@ fn explore_error(e: ExploreError) -> StudioError {
 
 fn lifecycle_error(collection: &str, e: LifecycleError) -> StudioError {
     match e {
-        LifecycleError::Stale { expected, stored } => StudioError::StaleRevision {
-            object: format!("{collection} lifecycle"),
-            expected,
-            stored,
+        // The words of the server-backed refusal: its revision is Studio's
+        // own hash, so neither one names revision numbers.
+        LifecycleError::Stale { .. } => StudioError::Refused {
+            reason: format!(
+                "The lifecycle of {collection} changed since the review, or the connection moved to another database. Nothing was applied: read the review again."
+            ),
         },
         LifecycleError::Blocked(why) => StudioError::Rejected {
             reason: why.join(" "),

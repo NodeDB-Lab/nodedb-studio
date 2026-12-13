@@ -300,7 +300,7 @@ mod tests {
         );
         assert!(matches!(
             svc.apply_lifecycle("sales", &create, review.revision).await,
-            Err(StudioError::StaleRevision { .. })
+            Err(StudioError::Refused { .. })
         ));
     }
 
