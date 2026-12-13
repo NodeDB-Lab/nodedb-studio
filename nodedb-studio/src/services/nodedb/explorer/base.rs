@@ -16,7 +16,6 @@ use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::arrays::no_array_source;
 use crate::services::nodedb::sql::quoted;
-use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 
 /// `SHOW COLLECTIONS` reports an array with this `partition_strategy`.
 const ARRAY_STRATEGY: &str = "array";
@@ -383,8 +382,7 @@ impl ExplorerData for NodeDbConnectionService {
         id: Option<&str>,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.limited(STATEMENT_LIMIT, self.write_record(collection, id, value))
-            .await
+        self.limited(self.write_record(collection, id, value)).await
     }
     async fn update_record(
         &self,
@@ -393,11 +391,8 @@ impl ExplorerData for NodeDbConnectionService {
         expected_revision: u64,
         value: Value,
     ) -> Result<Record, StudioError> {
-        self.limited(
-            STATEMENT_LIMIT,
-            self.replace_record(collection, id, expected_revision, value),
-        )
-        .await
+        self.limited(self.replace_record(collection, id, expected_revision, value))
+            .await
     }
     async fn delete_record(
         &self,
@@ -405,18 +400,14 @@ impl ExplorerData for NodeDbConnectionService {
         id: &str,
         expected_revision: u64,
     ) -> Result<(), StudioError> {
-        self.limited(
-            STATEMENT_LIMIT,
-            self.remove_record(collection, id, expected_revision),
-        )
-        .await
+        self.limited(self.remove_record(collection, id, expected_revision))
+            .await
     }
     async fn edges(&self, graph: &str, query: &EdgeQuery) -> Result<EdgePage, StudioError> {
         self.read_edges(graph, query).await
     }
     async fn delete_edge(&self, graph: &str, id: &str) -> Result<(), StudioError> {
-        self.limited(STATEMENT_LIMIT, self.remove_edge(graph, id))
-            .await
+        self.limited(self.remove_edge(graph, id)).await
     }
     async fn array_schema(&self, array: &str) -> Result<ArraySchema, StudioError> {
         Err(no_array_source(array))
@@ -433,6 +424,26 @@ impl ExplorerData for NodeDbConnectionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every Explorer write ends at its limit, with its outcome unknown.
+    #[tokio::test]
+    async fn every_explorer_write_ends_at_its_limit() {
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let v = || Value::Object(Default::default());
+        let answers = [
+            svc.insert_record("t", None, v()).await.map(|_| ()),
+            svc.update_record("t", "a", 1, v()).await.map(|_| ()),
+            svc.delete_record("t", "a", 1).await,
+            svc.delete_edge("g", "e").await,
+        ];
+        for answer in answers {
+            assert!(
+                matches!(&answer, Err(e) if e.to_string().contains("can have run")),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(svc.writes.get(), 0);
+    }
 
     fn table(cols: &[&str], rows: &[&[&str]]) -> Table {
         Table {

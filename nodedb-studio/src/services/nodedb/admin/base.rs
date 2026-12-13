@@ -25,7 +25,6 @@ use crate::services::nodedb::admin::policy;
 use crate::services::nodedb::admin::user::Statement;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
-use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 
 /// A typed error for something NodeDB 0.7.0 cannot supply.
 fn unavailable(what: &str) -> StudioError {
@@ -428,7 +427,7 @@ impl AdminData for NodeDbConnectionService {
         // The checks and the statements read the session's client in turn:
         // a connect or a database switch waits until they are done.
         let _write = self.writing();
-        self.limited(STATEMENT_LIMIT, async {
+        self.limited(async {
             // The checks and the statements run on the client the change
             // started with, whatever happens to the session meanwhile.
             let client = self.client(None)?;
@@ -496,6 +495,29 @@ mod tests {
     use crate::models::admin::policy::{PolicyChange, PolicyDraft};
     use crate::services::nodedb::admin::user::live::users_lock;
     use crate::services::nodedb::service::{live, live_as};
+
+    /// An access change holds the write guard until it ends, so a connect
+    /// or a database switch waits for it.
+    #[tokio::test]
+    async fn an_access_change_holds_the_write_guard() {
+        use std::task::Poll;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let change = AdminChange::Access(vec![AccessChange::RemoveMembership {
+            principal: "bob".into(),
+            role: "r".into(),
+            database: String::new(),
+        }]);
+        let mut apply = std::pin::pin!(svc.apply_admin_change(&change, 0));
+        let first = std::future::poll_fn(|cx| Poll::Ready(apply.as_mut().poll(cx))).await;
+        assert!(first.is_pending());
+        assert_eq!(svc.writes.get(), 1);
+        let answer = apply.await;
+        assert!(
+            matches!(&answer, Err(e) if e.to_string().contains("can have run")),
+            "{answer:?}"
+        );
+        assert_eq!(svc.writes.get(), 0);
+    }
 
     const USER: &str = "studio_probe_a_t_user";
     const ROLE: &str = "studio_probe_a_t_role";

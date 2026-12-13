@@ -17,7 +17,7 @@
 //! While a write runs, a BEGIN is refused (`WriteGuard`).
 
 use std::cell::Cell;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use nodedb_client::{NativeClient, NodeDb, NodeDbError, QueryResult};
 use nodedb_types::Value;
@@ -37,7 +37,7 @@ use crate::services::nodedb::explorer::write::{
 use crate::services::nodedb::explorer::{profile_of_describe, schema_of};
 use crate::services::nodedb::service::to_table;
 use crate::services::nodedb::sql::ident;
-use crate::services::nodedb::workbench::conn::no_answer;
+use crate::services::nodedb::workbench::conn::{STATEMENT_LIMIT, no_answer};
 
 /// A server error from a write, as the seam names it. A refusal of the data
 /// reads as `Rejected`. A missing privilege reads as `PermissionDenied`.
@@ -242,9 +242,9 @@ impl NodeDbConnectionService {
         Ok(self.writing())
     }
 
-    /// `write` for at most `limit`. The pool has no request time limit, and
+    /// `write` for at most `write_limit`. The pool has no request time limit, and
     /// a write that never returns would hold its guard, and refuse every
-    /// BEGIN, until Studio restarts. Past `limit` the write is dropped with
+    /// BEGIN, until Studio restarts. Past the limit the write is dropped with
     /// its guard, and its outcome is unknown: it can have landed. Its
     /// database's client goes too: the pool's ping before it reuses a
     /// connection has no time limit, so the next read would wait behind the
@@ -252,9 +252,9 @@ impl NodeDbConnectionService {
     /// one the write started on.
     pub(in crate::services::nodedb) async fn limited<T>(
         &self,
-        limit: Duration,
         write: impl Future<Output = Result<T, StudioError>>,
     ) -> Result<T, StudioError> {
+        let limit = self.write_limit.get().unwrap_or(STATEMENT_LIMIT);
         let answer = tokio::time::timeout(limit, write).await;
         answer.unwrap_or_else(|_| {
             if let Some(session) = self.session.borrow_mut().as_mut() {
@@ -436,26 +436,10 @@ mod tests {
     /// read opens a fresh one instead of waiting behind the stuck call.
     #[tokio::test]
     async fn a_write_with_no_answer_ends_and_lets_go_of_its_guard() {
-        use nodedb_client::native::pool::PoolConfig;
-        use nodedb_types::protocol::AuthMethod;
-
-        use crate::services::nodedb::service::Session;
-        let config = PoolConfig::new(
-            "127.0.0.1:1",
-            AuthMethod::Trust {
-                username: "alice".into(),
-            },
-        );
-        let svc = NodeDbConnectionService::default();
-        *svc.session.borrow_mut() = Some(Session::new(
-            config,
-            "default".into(),
-            "0.7.0".into(),
-            "alice",
-        ));
+        let (_server, svc) = crate::services::nodedb::service::silent();
         let stuck = svc.client(None).expect("a client");
         let answer = svc
-            .limited(Duration::from_millis(5), async {
+            .limited(async {
                 let _write = svc.outside_tx()?;
                 std::future::pending::<Result<(), StudioError>>().await
             })
