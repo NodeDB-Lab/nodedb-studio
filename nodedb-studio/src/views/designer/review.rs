@@ -19,6 +19,7 @@ use crate::services::backend::Backend;
 use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{ApplyResult, DesignerState, ReviewState, ReviewTab};
 use crate::state::gates::use_caps;
+use crate::state::staged_changes::discard_text;
 use crate::views::designer::ddl_view::Ddl;
 use crate::views::designer::tasks;
 
@@ -172,7 +173,7 @@ pub fn ReviewPanel(
                                                     }
                                                 },
                                                 Ico { icon: Icon::Trash, size: 16 }
-                                                "Remove from draft"
+                                                "{discard_text(&pending, change)}"
                                             }
                                         }
                                     }

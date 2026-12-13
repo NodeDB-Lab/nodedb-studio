@@ -107,6 +107,31 @@ pub fn check(schema: &DesignSchema, kind: ChangeKind) -> Result<ChangeKind, Stud
     }
 }
 
+/// Whether `kind` works on the staged collection `name`, so it goes when
+/// that one is discarded.
+fn needs(kind: &ChangeKind, name: &str) -> bool {
+    match kind {
+        ChangeKind::CreateIndex(i) => i.collection == name,
+        ChangeKind::AddReference(r) => r.from_collection == name || r.to_collection == name,
+        ChangeKind::CreateCollection(_) => false,
+    }
+}
+
+/// The text of the button that discards `change`, with what goes along.
+pub fn discard_text(pending: &[PendingChange], change: &PendingChange) -> String {
+    let along = match &change.kind {
+        ChangeKind::CreateCollection(c) => {
+            pending.iter().filter(|p| needs(&p.kind, &c.name)).count()
+        }
+        ChangeKind::CreateIndex(_) | ChangeKind::AddReference(_) => 0,
+    };
+    match along {
+        0 => "Remove from draft".to_string(),
+        1 => "Remove from draft, with the 1 staged change on it".to_string(),
+        n => format!("Remove from draft, with the {n} staged changes on it"),
+    }
+}
+
 /// Staged changes, in staging order.
 #[derive(Debug, Clone, Default)]
 pub struct StagedChanges {
@@ -160,13 +185,7 @@ impl StagedChanges {
             .position(|p| p.id == id)
             .ok_or_else(|| StudioError::UnknownChange(id.to_string()))?;
         if let ChangeKind::CreateCollection(c) = self.pending.remove(at).kind {
-            self.pending.retain(|p| match &p.kind {
-                ChangeKind::CreateIndex(i) => i.collection != c.name,
-                ChangeKind::AddReference(r) => {
-                    r.from_collection != c.name && r.to_collection != c.name
-                }
-                ChangeKind::CreateCollection(_) => true,
-            });
+            self.pending.retain(|p| !needs(&p.kind, &c.name));
         }
         Ok(())
     }
@@ -178,5 +197,42 @@ impl StagedChanges {
 
     pub fn clear(&mut self) {
         self.pending.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::designer::new::{NewCollection, SchemaMode};
+    use crate::models::designer::{DesignIndex, ObjectState};
+
+    /// The button names what `discard` takes along.
+    #[test]
+    fn a_discarded_collection_takes_its_staged_indexes_along() {
+        let mut staged = StagedChanges::default();
+        let mut add = |kind| staged.stage(None, kind, |_, k| Ok(k)).expect("staged");
+        let mut new = NewCollection::blank("default");
+        (new.name, new.schema) = ("a".into(), SchemaMode::Strict);
+        let create = add(ChangeKind::CreateCollection(new));
+        for (name, collection) in [("ix_a", "a"), ("ix_a2", "a"), ("ix_b", "b")] {
+            add(ChangeKind::CreateIndex(DesignIndex {
+                name: name.into(),
+                collection: collection.into(),
+                kind: IndexKind::Secondary,
+                unique: Some(false),
+                fields: vec!["body".into()],
+                vector: None,
+                declared: None,
+                state: ObjectState::Draft,
+            }));
+        }
+        let pending = staged.pending().to_vec();
+        assert_eq!(
+            discard_text(&pending, &create),
+            "Remove from draft, with the 2 staged changes on it"
+        );
+        assert_eq!(discard_text(&pending, &pending[1]), "Remove from draft");
+        staged.discard(&create.id).expect("discarded");
+        assert_eq!(staged.pending(), &pending[3..]);
     }
 }
