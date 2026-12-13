@@ -65,13 +65,9 @@ impl PrincipalDraft {
     }
 
     pub fn expiry_issue(&self) -> Option<String> {
-        match parse_date(&self.expiry) {
-            Some(_) => None,
-            None if self.expiry.trim().is_empty() => {
-                Some("Enter the date the credential expires.".to_string())
-            }
-            None => Some("Enter a date as YYYY-MM-DD.".to_string()),
-        }
+        let blank = self.expiry.trim().is_empty();
+        (!blank && parse_date(&self.expiry).is_none())
+            .then(|| "Enter a date as YYYY-MM-DD.".to_string())
     }
 
     /// The change the draft stages, when every field is valid.
@@ -87,7 +83,7 @@ impl PrincipalDraft {
             name: self.name.trim().to_string(),
             kind: self.kind,
             description: self.description.trim().to_string(),
-            credential_expiry: parse_date(&self.expiry)?,
+            credential_expiry: parse_date(&self.expiry),
             password: self.needs_password().then(|| self.password.clone()),
         })
     }
@@ -137,7 +133,8 @@ pub enum AccessChange {
         name: String,
         kind: PrincipalKind,
         description: String,
-        credential_expiry: i64,
+        /// `None` when the credential has no expiry.
+        credential_expiry: Option<i64>,
         /// `Some` for a user, which signs in with it. `None` for a service
         /// account.
         password: Option<Secret>,
@@ -185,7 +182,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_principal_needs_a_free_name_and_an_expiry() {
+    fn a_new_principal_needs_a_free_name_and_a_real_date_or_none() {
         let mut d = PrincipalDraft::new();
         assert!(d.change(&[]).is_none());
         d.name = "etl_bot".into();
@@ -195,7 +192,9 @@ mod tests {
         assert!(d.change(&[]).is_some());
         assert!(d.change(&["etl_bot".to_string()]).is_none());
         d.expiry = "2027-02-30".into();
-        assert!(d.expiry_issue().is_some());
+        assert!(d.expiry_issue().is_some() && d.change(&[]).is_none());
+        d.expiry = String::new();
+        assert!(d.change(&[]).is_some(), "an expiry is optional");
     }
 
     #[test]

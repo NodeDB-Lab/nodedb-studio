@@ -31,7 +31,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
         .filter(|p| u.kind.is_none_or(|k| p.kind == k))
         .filter(|p| p.matches(&needle))
         .collect();
-    let staged: Vec<(String, PrincipalKind, String, i64)> = u
+    let staged: Vec<(String, PrincipalKind, String, Option<i64>)> = u
         .staged
         .iter()
         .filter_map(|c| match c {
@@ -136,7 +136,7 @@ pub fn PrincipalsList(dir: AccessDirectory, chosen: Option<String>) -> Element {
                             }
                             td { "{kind.label()}" }
                             td { span { class: "badge amber", "Staged" } }
-                            td { "{date(expiry, 0)}" }
+                            td { {expiry.map(|t| date(t, 0)).unwrap_or_default()} }
                             td { Cut { text: description.clone() } }
                         }
                     }

@@ -13,6 +13,14 @@ use crate::services::error::StudioError;
 /// The privilege every access change needs.
 const ACCESS_WRITE: &str = "auth.principal.write";
 
+/// When a credential expires, in words.
+fn expires(at: Option<i64>) -> String {
+    match at {
+        Some(at) => format!("credential expires {}", date(at, 0)),
+        None => "credential does not expire".to_string(),
+    }
+}
+
 impl AdminStore {
     fn name_of(&self, id: &str) -> String {
         self.principals
@@ -114,11 +122,7 @@ impl AdminStore {
                     lines.push(ReviewLine::new(
                         format!("Principal {name}"),
                         None,
-                        format!(
-                            "{} · credential expires {}",
-                            kind.label(),
-                            date(*credential_expiry, 0)
-                        ),
+                        format!("{} · {}", kind.label(), expires(*credential_expiry)),
                     ));
                     notes.push(format!(
                         "{name} holds no role until you add one. Studio sends the password once and keeps no copy."
@@ -253,10 +257,7 @@ impl AdminStore {
                         &format!("{prefix}:{name}"),
                         name,
                         vec!["Roles: []".to_string()],
-                        vec![
-                            "Roles: []".to_string(),
-                            format!("Credential expires: {}", date(*credential_expiry, 0)),
-                        ],
+                        vec!["Roles: []".to_string(), expires(*credential_expiry)],
                     )
                 }
                 AccessChange::CreateRole { name, description } => {

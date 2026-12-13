@@ -21,7 +21,7 @@ pub(super) fn principal(
     name: &str,
     kind: PrincipalKind,
     description: &str,
-    expiry: i64,
+    expiry: Option<i64>,
     created: i64,
 ) -> Principal {
     let user = kind == PrincipalKind::User;
@@ -31,7 +31,7 @@ pub(super) fn principal(
         kind,
         status: PrincipalStatus::Active,
         description: description.into(),
-        credential_expiry: Some(expiry),
+        credential_expiry: expiry,
         created_at: Some(created),
         password: Some(user),
         mfa: if user {
@@ -69,7 +69,7 @@ pub(super) fn seeded_access() -> Seed {
             "admin",
             PrincipalKind::User,
             "Cluster administrator",
-            epoch(2026, 12, 31, 0, 0, 0),
+            Some(epoch(2026, 12, 31, 0, 0, 0)),
             epoch(2024, 1, 15, 8, 0, 0),
         ),
         principal(
@@ -77,7 +77,7 @@ pub(super) fn seeded_access() -> Seed {
             "analyst",
             PrincipalKind::User,
             "Analytics analyst",
-            epoch(2026, 8, 15, 0, 0, 0),
+            Some(epoch(2026, 8, 15, 0, 0, 0)),
             epoch(2024, 11, 3, 10, 24, 17),
         ),
         principal(
@@ -85,7 +85,7 @@ pub(super) fn seeded_access() -> Seed {
             "ingest_bot",
             PrincipalKind::ServiceAccount,
             "Ingestion pipeline",
-            epoch(2027, 1, 10, 0, 0, 0),
+            Some(epoch(2027, 1, 10, 0, 0, 0)),
             epoch(2025, 2, 6, 14, 5, 0),
         ),
     ];

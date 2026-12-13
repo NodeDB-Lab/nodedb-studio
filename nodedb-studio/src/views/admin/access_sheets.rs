@@ -176,7 +176,7 @@ fn PrincipalSheet(draft: PrincipalDraft, dir: AccessDirectory) -> Element {
                     label: "Credential expiry",
                     id: "ad-p-expiry",
                     error: expiry_err,
-                    hint: "When the credential expires, as you record it.".to_string(),
+                    hint: "Optional. When the credential expires, as you record it.".to_string(),
                     input {
                         id: "ad-p-expiry",
                         class: "input",

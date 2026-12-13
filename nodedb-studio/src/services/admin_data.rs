@@ -223,7 +223,7 @@ mod tests {
                 name: "new_one".into(),
                 kind,
                 description: String::new(),
-                credential_expiry: 1_800_000_000,
+                credential_expiry: Some(1_800_000_000),
                 password: password.map(Secret::new),
             }])
         };
