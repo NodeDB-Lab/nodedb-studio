@@ -3,7 +3,8 @@
 //!
 //! Browsing a view stays in the Explorer and defining one stays in the
 //! Designer. This tab shows how a view is kept fresh. A lag the server does
-//! not report reads "Not reported", never zero.
+//! not report reads "Not reported", never zero. A server whose refresh
+//! empties the view before it fills it again asks before a refresh.
 
 use std::rc::Rc;
 
@@ -13,11 +14,13 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side, region_style};
-use crate::models::matviews::MaterializedView;
+use crate::models::matviews::{MaterializedView, RefreshPolicy};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::jobs_caps;
 use crate::state::events::EventsUi;
 use crate::state::events::matviews::PAGE_SIZE;
+use crate::state::gates::use_caps;
 use crate::state::query::QueryWorkspace;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::NoticeLine;
@@ -48,6 +51,7 @@ pub fn MatViewsTab() -> Element {
     let mut ui = use_context::<EventsUi>().views;
     let ws = use_context::<Signal<QueryWorkspace>>();
     let layout = use_context::<Signal<Workspace>>();
+    let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
 
     let mut views = {
@@ -73,9 +77,28 @@ pub fn MatViewsTab() -> Element {
         .as_ref()
         .and_then(|id| list.iter().find(|v| &v.id == id).cloned());
 
-    let (filter, notice, page, refreshing) = {
+    let shown_id = selected.as_ref().map(|v| v.id.clone()).unwrap_or_default();
+    let (filter, notice, page, refreshing, confirm, rows_current) = {
         let u = ui.read();
-        (u.filter.clone(), u.notice.clone(), u.page, u.refreshing)
+        (
+            u.filter.clone(),
+            u.notice.clone(),
+            u.page,
+            u.is_refreshing(&shown_id),
+            u.confirm_refresh,
+            u.shows_rows(&shown_id, &caps),
+        )
+    };
+    let streaming = selected
+        .as_ref()
+        .is_some_and(|v| v.policy == RefreshPolicy::Streaming);
+    let start_refresh = {
+        let (backend, view) = (backend.clone(), selected.clone());
+        move || {
+            let Some(view) = view.clone() else { return };
+            let backend = backend.clone();
+            spawn_forever(async move { mv_tasks::refresh(ui, backend, view).await });
+        }
     };
     let rows = matching(&list, &filter);
     let history_style = region_style(&layout.read(), SURFACE, "history", HISTORY_SIZE);
@@ -125,6 +148,7 @@ pub fn MatViewsTab() -> Element {
                                                     w.selected = Some(id.clone());
                                                     w.page = 0;
                                                     w.open_run = None;
+                                                    w.confirm_refresh = false;
                                                 },
                                                 span { class: "list-item-main", "{v.name}" }
                                             }
@@ -155,15 +179,16 @@ pub fn MatViewsTab() -> Element {
                             }
                             button {
                                 class: "btn",
-                                disabled: selected.is_none(),
+                                disabled: selected.as_ref().is_none_or(|v| v.definition.is_none()),
                                 title: "Open the definition of the selected view in a new Query tab",
                                 onclick: {
                                     let (backend, view) = (backend.clone(), selected.clone());
                                     move |_| {
                                         let Some(view) = view.clone() else { return };
+                                        let Some(definition) = view.definition else { return };
                                         let backend = backend.clone();
                                         let title = format!("{} definition", view.name);
-                                        spawn_forever(open_in_query(ws, backend, nav, view.database, title, view.definition));
+                                        spawn_forever(open_in_query(ws, backend, nav, view.database, title, definition));
                                     }
                                 },
                                 Ico { icon: Icon::FileCode, size: 16 }
@@ -171,25 +196,61 @@ pub fn MatViewsTab() -> Element {
                             }
                             button {
                                 class: "btn",
-                                disabled: selected.is_none() || refreshing,
+                                disabled: selected.is_none() || refreshing || streaming || confirm,
                                 title: match selected.as_ref() {
-                                    Some(v) => format!("Refresh {} now. A manual refresh joins the history.", v.name),
+                                    Some(v) if streaming => format!("{} is a streaming view: the server keeps it current, and it has no manual refresh.", v.name),
+                                    Some(v) if caps.refresh_history => format!("Refresh {} now. A manual refresh joins the history.", v.name),
+                                    Some(v) => format!("Refresh {} now", v.name),
                                     None => "Select a view to refresh".to_string(),
                                 },
                                 onclick: {
-                                    let (backend, view) = (backend.clone(), selected.clone());
+                                    let start = start_refresh.clone();
                                     move |_| {
-                                        let Some(view) = view.clone() else { return };
-                                        let backend = backend.clone();
-                                        spawn_forever(async move { mv_tasks::refresh(ui, backend, view).await });
+                                        if caps.atomic_refresh {
+                                            start();
+                                        } else {
+                                            ui.write().confirm_refresh = true;
+                                        }
                                     }
                                 },
                                 Ico { icon: Icon::RefreshCw, size: 16 }
                                 if refreshing { "Refreshing…" } else { "Refresh" }
                             }
                         }
+                        if confirm && let Some(v) = selected.clone() {
+                            div { class: "callout warn", role: "alertdialog", "aria-label": "Refresh {v.name}",
+                                Ico { icon: Icon::TriangleAlert, size: 16 }
+                                div { class: "stack",
+                                    strong { "Refresh {v.name}?" }
+                                    span {
+                                        "The server recomputes the whole view, whatever its policy says: it empties the view, then inserts every row again. Until that ends, a reader can see the view empty or part filled. A refresh that fails part way leaves it part filled."
+                                    }
+                                    div { class: "row",
+                                        button {
+                                            class: "btn sm primary",
+                                            onclick: {
+                                                let start = start_refresh.clone();
+                                                move |_| start()
+                                            },
+                                            "Refresh {v.name}"
+                                        }
+                                        button { class: "btn sm", onclick: move |_| ui.write().confirm_refresh = false, "Cancel" }
+                                    }
+                                }
+                            }
+                        }
                         if let Some(v) = selected.clone() {
-                            ResultRows { view: v, page, page_size: PAGE_SIZE }
+                            if !v.rows_reported {
+                                div { class: "async-empty",
+                                    "Rows not reported: NodeDB has no way to read the rows of a streaming view."
+                                }
+                            } else if !rows_current {
+                                div { class: "async-empty",
+                                    "Refreshing {v.name}: the server empties the view and fills it again, so its rows show when the refresh ends."
+                                }
+                            } else {
+                                ResultRows { view: v, page, page_size: PAGE_SIZE }
+                            }
                         } else {
                             div { class: "async-empty", "Select a view to see its rows." }
                         }
@@ -205,15 +266,17 @@ pub fn MatViewsTab() -> Element {
                         }
                     }
                 }
-                ResizeHandle { surface: SURFACE, target: "history", size: HISTORY_SIZE, side: Side::After }
-                div { class: "workbench", style: "{history_style}",
-                    Panel {
-                        surface: SURFACE,
-                        id: "history",
-                        title: "Refresh history",
-                        class: "fill",
-                        if let Some(v) = selected {
-                            HistoryPanel { view: v }
+                if caps.refresh_history {
+                    ResizeHandle { surface: SURFACE, target: "history", size: HISTORY_SIZE, side: Side::After }
+                    div { class: "workbench", style: "{history_style}",
+                        Panel {
+                            surface: SURFACE,
+                            id: "history",
+                            title: "Refresh history",
+                            class: "fill",
+                            if let Some(v) = selected {
+                                HistoryPanel { view: v }
+                            }
                         }
                     }
                 }

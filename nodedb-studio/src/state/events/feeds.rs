@@ -4,7 +4,7 @@
 //! window shows and never what the server delivers.
 
 use crate::models::feeds::draft::FeedDraft;
-use crate::models::feeds::{FeedEvent, FeedSession};
+use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
 
 /// The most events the tail holds on screen. The oldest drop first.
 pub const TAIL_LIMIT: usize = 200;
@@ -29,6 +29,13 @@ impl FeedTab {
     }
 }
 
+/// What a claimed tail click is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailBusy {
+    Opening,
+    Stopping,
+}
+
 /// Studio's observation of one feed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tail {
@@ -44,13 +51,25 @@ pub struct Tail {
     pub held: Vec<FeedEvent>,
     /// Events dropped because the held buffer filled.
     pub skipped: usize,
-    /// Why the last read failed. The events already shown stay, marked stale.
+    /// Events read and shown that fell past `TAIL_LIMIT` off the display.
+    pub dropped: usize,
+    /// Why the last read or commit failed, as a sentence. The events
+    /// already shown stay, marked stale.
     pub error: Option<String>,
+    /// Where the tail started reading.
+    pub start: TailStart,
+    /// When the tail opened: `13:40:04`, UTC.
+    pub opened_at: String,
 }
 
 impl Tail {
     pub fn running(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Whether `session` is the one this tail runs now.
+    pub fn holds(&self, session: &FeedSession) -> bool {
+        self.session.as_ref() == Some(session)
     }
 
     /// A tail that belongs to `feed`.
@@ -77,8 +96,14 @@ impl Tail {
                 self.held.truncate(TAIL_LIMIT);
             }
         } else {
-            self.shown.truncate(TAIL_LIMIT);
+            self.trim_shown();
         }
+    }
+
+    /// Keep the newest `TAIL_LIMIT` shown events, and count the rest.
+    fn trim_shown(&mut self) {
+        self.dropped += self.shown.len().saturating_sub(TAIL_LIMIT);
+        self.shown.truncate(TAIL_LIMIT);
     }
 
     /// Resume the display: the held events join the shown ones.
@@ -90,14 +115,17 @@ impl Tail {
                 self.shown.insert(0, e);
             }
         }
-        self.shown.truncate(TAIL_LIMIT);
+        self.trim_shown();
     }
 
-    /// Start observing `feed` with `session`. The old buffer goes.
-    pub fn start(&mut self, feed: &str, session: FeedSession) {
+    /// Start observing `feed` with `session`, read from `start`, opened at
+    /// `opened_at`. The old buffer goes.
+    pub fn start(&mut self, feed: &str, session: FeedSession, start: TailStart, opened_at: &str) {
         *self = Tail {
             feed: Some(feed.to_string()),
             session: Some(session),
+            start,
+            opened_at: opened_at.to_string(),
             ..Tail::default()
         };
     }
@@ -143,8 +171,15 @@ pub struct FeedEditor {
 }
 
 impl FeedEditor {
-    pub fn create(source: &str) -> Self {
-        Self::with(EditorMode::Create, FeedDraft::blank(source))
+    /// A Create drawer on `source`. `settings` offers the settings fields,
+    /// for a server that can set them.
+    pub fn create(source: &str, settings: bool) -> Self {
+        let draft = if settings {
+            FeedDraft::blank(source)
+        } else {
+            FeedDraft::plain(source)
+        };
+        Self::with(EditorMode::Create, draft)
     }
 
     pub fn edit(id: &str, revision: u64, draft: FeedDraft) -> Self {
@@ -196,6 +231,9 @@ pub struct FeedsUi {
     /// Delivery attempts of the selected event only.
     pub attempts_for_event: bool,
     pub tail: Tail,
+    /// A tail is opening or stopping: Start waits. Two opens, or a close
+    /// and an open, act on one group name.
+    pub busy: Option<TailBusy>,
     pub editor: Option<FeedEditor>,
     /// Delete feed is waiting for its confirmation.
     pub confirm_delete: bool,
@@ -239,7 +277,7 @@ mod tests {
             received_at: String::new(),
             op: ChangeOp::Insert,
             record_id: format!("r{n}"),
-            delivery: DeliveryStatus::Acknowledged,
+            delivery: Some(DeliveryStatus::Acknowledged),
             payload: String::new(),
         }
     }
@@ -249,9 +287,13 @@ mod tests {
         t.start(
             "feed_01",
             FeedSession {
+                id: 1,
                 feed: "feed_01".into(),
                 group: "studio_feed_01".into(),
+                others: Vec::new(),
             },
+            TailStart::Now,
+            "13:40:04",
         );
         t
     }
@@ -263,6 +305,33 @@ mod tests {
         t.receive(vec![ev(3)]);
         let ids: Vec<_> = t.shown.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["e3", "e2", "e1"]);
+    }
+
+    /// A read in flight across a Stop, or a Start of another session, finds
+    /// its session gone and writes nothing.
+    #[test]
+    fn only_the_running_session_is_the_tails() {
+        let mut t = running();
+        let session = t.session.clone().expect("running");
+        assert!(t.holds(&session));
+        t.stop();
+        assert!(!t.holds(&session), "stopped");
+        let mut next = session.clone();
+        next.id = 2;
+        t.start("feed_01", next, TailStart::Now, "13:40:05");
+        assert!(!t.holds(&session), "another session of the same feed");
+    }
+
+    /// Every event read stays counted: shown, or counted as no longer shown.
+    #[test]
+    fn events_past_the_limit_are_counted_as_no_longer_shown() {
+        let mut t = running();
+        t.receive((0..TAIL_LIMIT as u32 + 5).map(ev).collect());
+        assert_eq!((t.shown.len(), t.dropped), (TAIL_LIMIT, 5));
+        t.paused = true;
+        t.receive(vec![ev(9000), ev(9001)]);
+        t.resume();
+        assert_eq!((t.shown.len(), t.dropped), (TAIL_LIMIT, 7));
     }
 
     #[test]
@@ -316,9 +385,13 @@ mod tests {
         t.start(
             "feed_02",
             FeedSession {
+                id: 2,
                 feed: "feed_02".into(),
                 group: "g".into(),
+                others: Vec::new(),
             },
+            TailStart::Now,
+            "13:40:04",
         );
         assert!(t.shown.is_empty());
         assert!(t.is_for("feed_02"));

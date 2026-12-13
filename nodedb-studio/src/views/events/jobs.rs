@@ -13,12 +13,14 @@ use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side, region_style};
 use crate::models::feeds::Tone;
-use crate::models::jobs::{JobForm, ScheduledJob};
+use crate::models::jobs::{JobForm, ListClock, ScheduledJob};
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::jobs_caps;
 use crate::state::connection::ActiveConnection;
 use crate::state::events::EventsUi;
 use crate::state::events::jobs::{Editing, JobEditor, JobsUi};
+use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::{NoticeLine, StatusText};
 use crate::views::events::job_editor::JobDetails;
@@ -42,6 +44,7 @@ pub fn matching<'a>(jobs: &'a [ScheduledJob], filter: &str) -> Vec<&'a Scheduled
 
 /// Start editing a new job. The draft sits in the list until it is created.
 pub fn new_job(ui: &mut JobsUi, source: &str, owner: &str) {
+    ui.discard();
     ui.editor = Some(JobEditor {
         target: Editing::New,
         form: JobForm::blank(source, owner),
@@ -51,7 +54,6 @@ pub fn new_job(ui: &mut JobsUi, source: &str, owner: &str) {
         error: None,
     });
     ui.selected = None;
-    ui.switch_to = None;
 }
 
 #[component]
@@ -61,6 +63,7 @@ pub fn JobsTab() -> Element {
     let mut ui = use_context::<EventsUi>().jobs;
     let layout = use_context::<Signal<Workspace>>();
     let active = use_context::<Signal<Option<ActiveConnection>>>();
+    let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
 
     let mut jobs = {
@@ -82,25 +85,21 @@ pub fn JobsTab() -> Element {
     let state = resource_state(&jobs);
     let list = state.loaded().cloned();
     let all: Vec<ScheduledJob> = list.as_ref().map(|l| l.jobs.clone()).unwrap_or_default();
-    let now = list.as_ref().map_or(0, |l| l.observed_at);
+    // The list's clock moved on by the time since it was read, so a preview
+    // drawn later never shows a run already past.
+    let read_at = use_memo(move || {
+        let _ = jobs.read();
+        std::time::Instant::now()
+    });
+    let clock = ListClock::of(jobs.read().as_ref(), *read_at.read());
 
     let selected_id = use_memo(move || {
-        let (chosen, drafting) = {
-            let u = ui.read();
-            (
-                u.selected.clone(),
-                matches!(u.editor.as_ref().map(|e| &e.target), Some(Editing::New)),
-            )
-        };
-        if drafting {
-            return None;
-        }
         let read = jobs.read();
         let list = read.as_ref().and_then(|r| r.as_ref().ok())?;
-        chosen
-            .filter(|id| list.jobs.iter().any(|j| &j.id == id))
-            .or_else(|| list.jobs.first().map(|j| j.id.clone()))
+        ui.read().shown(&list.jobs)
     });
+    // The job an open edit is on, once a read list no longer has it.
+    let gone = list.as_ref().and_then(|l| ui.read().gone(&l.jobs));
     let selected: Option<ScheduledJob> = selected_id
         .read()
         .as_ref()
@@ -221,10 +220,21 @@ pub fn JobsTab() -> Element {
                             JobDetails {
                                 job: selected.clone(),
                                 editor: editor.clone(),
-                                now,
+                                clock,
                                 sources: sources.clone(),
                                 switch_to,
                                 jobs: all.clone(),
+                            }
+                        } else if let Some(name) = gone.clone() {
+                            div { class: "callout warn", role: "alert",
+                                Ico { icon: Icon::TriangleAlert, size: 16 }
+                                div { class: "stack",
+                                    strong { "{name} is no longer listed." }
+                                    span { "Another session can have dropped it. Its actions are off, and your edits cannot be saved." }
+                                    div { class: "row",
+                                        button { class: "btn sm", onclick: move |_| ui.write().discard(), "Discard edits" }
+                                    }
+                                }
                             }
                         } else {
                             div { class: "async-empty", "Select a job to see its schedule." }
@@ -242,31 +252,34 @@ pub fn JobsTab() -> Element {
                             RunsPanel { job: j }
                         }
                     }
-                    ResizeHandle { surface: SURFACE, target: "log", size: LOG_SIZE, side: Side::After }
-                    Panel {
-                        surface: SURFACE,
-                        id: "log",
-                        title: "Run log",
-                        size: LOG_SIZE,
-                        actions: rsx! {
-                            button {
-                                class: "btn sm",
-                                title: "Open the run log at full size",
-                                disabled: selected.is_none(),
-                                onclick: move |_| ui.write().log_open = true,
-                                Ico { icon: Icon::ExternalLink, size: 16 }
-                                "Open"
+                    // NodeDB 0.7.0 keeps no run log.
+                    if caps.run_control {
+                        ResizeHandle { surface: SURFACE, target: "log", size: LOG_SIZE, side: Side::After }
+                        Panel {
+                            surface: SURFACE,
+                            id: "log",
+                            title: "Run log",
+                            size: LOG_SIZE,
+                            actions: rsx! {
+                                button {
+                                    class: "btn sm",
+                                    title: "Open the run log at full size",
+                                    disabled: selected.is_none(),
+                                    onclick: move |_| ui.write().log_open = true,
+                                    Ico { icon: Icon::ExternalLink, size: 16 }
+                                    "Open"
+                                }
+                            },
+                            if let Some(j) = selected.clone() {
+                                LogPanel { job: j, full: false }
                             }
-                        },
-                        if let Some(j) = selected.clone() {
-                            LogPanel { job: j, full: false }
                         }
                     }
                 }
-                if let Some(r) = review {
-                    ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), now }
+                if let Some(r) = review.filter(|_| gone.is_none()) {
+                    ReviewSheet { editor: r, job: selected.clone(), jobs: all.clone(), clock }
                 }
-                if log_open {
+                if log_open && caps.run_control {
                     if let Some(j) = selected.clone() {
                         LogPanel { job: j, full: true }
                     }
@@ -301,9 +314,7 @@ fn JobRow(job: ScheduledJob, selected: bool, dirty: bool) -> Element {
                         // Unsaved edits stay until the person decides.
                         w.switch_to = Some(id.clone());
                     } else {
-                        w.selected = Some(id.clone());
-                        w.selected_run = None;
-                        w.editor = None;
+                        w.select(id.clone());
                     }
                 }
             },
@@ -313,9 +324,7 @@ fn JobRow(job: ScheduledJob, selected: bool, dirty: bool) -> Element {
                     if dirty {
                         w.switch_to = Some(id.clone());
                     } else {
-                        w.selected = Some(id.clone());
-                        w.selected_run = None;
-                        w.editor = None;
+                        w.select(id.clone());
                     }
                 }
             },
@@ -348,11 +357,13 @@ mod tests {
         let mut ui = JobsUi {
             selected: Some("job_01".into()),
             switch_to: Some("job_02".into()),
+            confirm_enable: Some("job_01".into()),
             ..JobsUi::default()
         };
         new_job(&mut ui, "analytics.sales", "admin");
         assert_eq!(ui.selected, None);
         assert_eq!(ui.switch_to, None);
+        assert_eq!(ui.confirm_enable, None);
         let e = ui.editor.expect("a draft");
         assert_eq!(e.target, Editing::New);
         assert_eq!(e.form.owner, "admin");

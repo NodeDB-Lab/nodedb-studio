@@ -29,8 +29,10 @@ pub fn changefeeds() -> EventsSeed {
     let tail = Tail {
         feed: Some("feed_01".into()),
         session: Some(FeedSession {
+            id: 1,
             feed: "feed_01".into(),
             group: "studio_feed_01".into(),
+            others: Vec::new(),
         }),
         ..Tail::default()
     };
@@ -55,7 +57,7 @@ pub fn feed_editor() -> EventsSeed {
     draft.alias = "warehouse_sink".into();
     EventsSeed {
         feeds: Some(FeedsUi {
-            editor: Some(FeedEditor::create("analytics.sales").with_draft(draft)),
+            editor: Some(FeedEditor::create("analytics.sales", true).with_draft(draft)),
             ..FeedsUi::default()
         }),
         ..base()

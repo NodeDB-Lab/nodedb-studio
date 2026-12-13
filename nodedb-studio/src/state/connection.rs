@@ -65,6 +65,13 @@ pub struct Capabilities {
     /// The server runs EXPLAIN ANALYZE: the Plan view's Analyze mode.
     #[serde(default = "yes")]
     pub explain_analyze: bool,
+    /// What the Scheduled jobs and Materialized views tabs can offer.
+    #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
+    pub jobs: crate::state::caps::jobs::JobsCaps,
+    /// Change feeds, topics and notifications: the parts of each the
+    /// server can serve.
+    #[serde(default = "crate::state::caps::streams::StreamsCaps::all")]
+    pub streams: crate::state::caps::streams::StreamsCaps,
     /// The parts of the Cluster page the server can serve.
     #[serde(default = "crate::state::caps::cluster::ClusterCaps::all")]
     pub cluster_caps: crate::state::caps::cluster::ClusterCaps,
@@ -283,6 +290,8 @@ mod tests {
             config: true,
             credentials: true,
             explain_analyze: true,
+            jobs: crate::state::caps::jobs::JobsCaps::all(),
+            streams: crate::state::caps::streams::StreamsCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
         }
     }

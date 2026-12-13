@@ -28,6 +28,8 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         config: true,
         credentials: true,
         explain_analyze: true,
+        jobs: crate::state::caps::jobs::JobsCaps::all(),
+        streams: crate::state::caps::streams::StreamsCaps::all(),
         cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
     }
 }

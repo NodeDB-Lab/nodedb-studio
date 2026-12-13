@@ -2,8 +2,8 @@
 //! delivery attempts.
 
 use crate::models::feeds::{
-    AttemptOutcome, ChangeFeed, ChangeOp, ConsumerState, DeliveryAttempt, DeliveryKind,
-    DeliveryStatus, FeedConsumer, FeedEvent,
+    AttemptOutcome, ChangeFeed, ChangeOp, ConsumerDelivery, ConsumerState, DeliveryAttempt,
+    DeliveryKind, DeliveryStatus, FeedConsumer, FeedDelivery, FeedEvent,
 };
 
 /// An event payload: the change, its record, and the new values.
@@ -42,8 +42,20 @@ fn event(
         op,
         payload: payload(op, collection, &record_id, after),
         record_id,
-        delivery,
+        delivery: Some(delivery),
     }
+}
+
+/// The feed's delivery. Every seeded feed reports one.
+fn delivery(feed: &ChangeFeed) -> FeedDelivery {
+    feed.delivery.clone().unwrap_or(FeedDelivery {
+        kind: DeliveryKind::ClientSubscription,
+        consumer: String::new(),
+        endpoint: None,
+        state: crate::models::feeds::FeedState::Running,
+        error: None,
+        checkpoint: String::new(),
+    })
 }
 
 const SALE: [(&str, &str); 3] = [
@@ -165,18 +177,21 @@ pub(super) fn upcoming(feed: &ChangeFeed) -> Vec<FeedEvent> {
 }
 
 pub(super) fn consumers(feed: &ChangeFeed) -> Vec<FeedConsumer> {
+    let d = delivery(feed);
     let primary = |state, pending, last_ack: &str| FeedConsumer {
-        id: format!("{}_{}", feed.id, feed.consumer),
-        name: feed.consumer.clone(),
-        kind: feed.delivery,
-        destination: feed
-            .endpoint
-            .clone()
-            .unwrap_or_else(|| "Client subscription".to_string()),
-        checkpoint: feed.checkpoint.clone(),
-        last_ack: last_ack.to_string(),
-        state,
-        pending,
+        id: format!("{}_{}", feed.id, d.consumer),
+        name: d.consumer.clone(),
+        delivery: Some(ConsumerDelivery {
+            kind: d.kind,
+            destination: d
+                .endpoint
+                .clone()
+                .unwrap_or_else(|| "Client subscription".to_string()),
+            checkpoint: d.checkpoint.clone(),
+            last_ack: last_ack.to_string(),
+            state,
+            pending,
+        }),
     };
     match feed.id.as_str() {
         "feed_01" => vec![
@@ -184,12 +199,14 @@ pub(super) fn consumers(feed: &ChangeFeed) -> Vec<FeedConsumer> {
             FeedConsumer {
                 id: "feed_01_analytics_replay".to_string(),
                 name: "analytics_replay".to_string(),
-                kind: DeliveryKind::ClientSubscription,
-                destination: "Client subscription".to_string(),
-                checkpoint: "…c19".to_string(),
-                last_ack: "2026-06-13 13:39:58.020".to_string(),
-                state: ConsumerState::Active,
-                pending: None,
+                delivery: Some(ConsumerDelivery {
+                    kind: DeliveryKind::ClientSubscription,
+                    destination: "Client subscription".to_string(),
+                    checkpoint: "…c19".to_string(),
+                    last_ack: "2026-06-13 13:39:58.020".to_string(),
+                    state: ConsumerState::Active,
+                    pending: None,
+                }),
             },
         ],
         "feed_02" => vec![primary(
@@ -206,12 +223,13 @@ pub(super) fn consumers(feed: &ChangeFeed) -> Vec<FeedConsumer> {
 }
 
 pub(super) fn attempts(feed: &ChangeFeed) -> Vec<DeliveryAttempt> {
+    let consumer = delivery(feed).consumer;
     let a = |id: &str, event: u32, at: &str, number, outcome, detail: &str| DeliveryAttempt {
         id: format!("{}_{id}", feed.id),
         event_id: format!("{}_e{event}", feed.id),
         record_id: format!("sale_{event}"),
         at: format!("2026-06-13 {at}"),
-        consumer: feed.consumer.clone(),
+        consumer: consumer.clone(),
         number,
         outcome,
         detail: detail.to_string(),

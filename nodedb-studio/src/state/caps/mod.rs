@@ -7,3 +7,5 @@
 //! it talks to.
 
 pub mod cluster;
+pub mod jobs;
+pub mod streams;

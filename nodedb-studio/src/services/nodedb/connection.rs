@@ -269,6 +269,9 @@ impl ConnectionService for NodeDbConnectionService {
                 credentials: false,
                 // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
+                // Schedules and materialized views as 0.7.0 serves them.
+                jobs: crate::state::caps::jobs::JobsCaps::nodedb_0_7(),
+                streams: crate::state::caps::streams::StreamsCaps::nodedb_0_7(),
                 cluster_caps: crate::state::caps::cluster::ClusterCaps::nodedb_0_6(),
             },
             current_database: database,
