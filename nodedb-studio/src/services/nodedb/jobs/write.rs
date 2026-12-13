@@ -13,7 +13,7 @@ use crate::models::cron::normalized;
 use crate::models::jobs::{JobForm, OverlapPolicy, ScheduledJob};
 use crate::services::error::StudioError;
 use crate::services::nodedb::sql::{ident, literal};
-use crate::services::nodedb::workbench::sql::{comment_len, statements};
+use crate::services::nodedb::workbench::sql::statements;
 use crate::state::caps::jobs::JobsCaps;
 
 /// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.7.0's rules
@@ -47,27 +47,14 @@ pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
         form.sql.as_deref().unwrap_or_default().trim()
     );
     // The server splits a request at `;`, past the body's END, and runs
-    // every piece: what follows the job would run now, outside it.
-    if statements(&sql).iter().skip(1).any(|s| !only_comments(s)) {
+    // every piece: a statement there would run now, outside the job, and a
+    // comment alone fails the whole create.
+    if statements(&sql).len() > 1 {
         return Err(StudioError::Refused {
-            reason: "The SQL holds a statement after the job's BEGIN ... END block, or a `;` outside one. NodeDB would run that statement at once, outside the job. Keep the whole SQL in one BEGIN ... END block: only comments may follow its END.".to_string(),
+            reason: "The SQL holds text after the `;` that ends the job's BEGIN ... END block, or a `;` outside one. NodeDB splits the request there: it runs a statement after it at once, outside the job, and fails the whole create on a comment alone. Keep the whole SQL in one BEGIN ... END block, with nothing after `END;`.".to_string(),
         });
     }
     Ok((sql, cron))
-}
-
-/// Whether `sql` holds nothing but whitespace and comments.
-fn only_comments(sql: &str) -> bool {
-    let b = sql.as_bytes();
-    let mut at = 0;
-    while at < b.len() {
-        at += match (b[at].is_ascii_whitespace(), comment_len(&b[at..])) {
-            (true, _) => 1,
-            (false, 0) => return false,
-            (false, n) => n,
-        };
-    }
-    true
 }
 
 /// `ALTER SCHEDULE ... SET CRON` with the cron as sent.
@@ -235,7 +222,8 @@ mod tests {
 
     /// The server splits a request at `;` and runs each piece. Text after
     /// the body's END, or after a `;` in a body with no block, would run at
-    /// once and outside the job. A trailing comment runs nothing.
+    /// once and outside the job. A comment alone there fails the whole
+    /// create as an empty statement.
     #[test]
     fn create_refuses_sql_that_would_run_outside_the_job() {
         for body in [
@@ -244,6 +232,8 @@ mod tests {
             "UPSERT INTO t (id) VALUES ('a'); DELETE FROM orders",
             // The server reads END inside a dollar quote and splits after it.
             "BEGIN UPSERT INTO t (id) VALUES ('a'); END x $$ end $$; DELETE FROM orders",
+            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- nightly",
+            "BEGIN UPSERT INTO t (id) VALUES ('a;b'); END; /* c */",
         ] {
             let mut f = form();
             f.sql = Some(body.into());
@@ -253,8 +243,7 @@ mod tests {
             );
         }
         for body in [
-            "BEGIN UPSERT INTO t (id) VALUES ('a'); END; -- nightly",
-            "BEGIN UPSERT INTO t (id) VALUES ('a;b'); END; /* c */",
+            "BEGIN UPSERT INTO t (id) VALUES ('a;b'); END;",
             "BEGIN IF 1 = 1 THEN UPSERT INTO t (id) VALUES ('a'); END IF; END",
         ] {
             let mut f = form();
