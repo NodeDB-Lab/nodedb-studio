@@ -28,6 +28,29 @@ const POLL: Duration = Duration::from_millis(1500);
 /// The most events one read of the tail returns.
 const BATCH: usize = 20;
 
+/// What a running tail does after a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The backend ended the tail.
+    Stop,
+    /// Read again after `POLL`.
+    Wait,
+    /// Read again at once.
+    Again,
+}
+
+/// The step after a read of `read` events and its commit (`None`: an empty
+/// read commits nothing). A full batch leaves more behind. A failed commit
+/// waits, because the next read returns the same events.
+pub fn next_step(read: usize, commit: Option<&Result<(), StudioError>>) -> Step {
+    match commit {
+        Some(Err(StudioError::Refused { .. })) => Step::Stop,
+        Some(Err(_)) => Step::Wait,
+        Some(Ok(())) | None if read == BATCH => Step::Again,
+        Some(Ok(())) | None => Step::Wait,
+    }
+}
+
 /// The events on screen: what the tail shows, then what the feed retained.
 pub fn displayed(tail_shown: &[FeedEvent], retained: &[FeedEvent]) -> Vec<FeedEvent> {
     let mut out: Vec<FeedEvent> = tail_shown.to_vec();
@@ -116,16 +139,14 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             let session = session();
             async move {
                 let Some(session) = session else { return };
-                let mut again = false;
+                let mut step = Step::Wait;
                 loop {
-                    if !again {
+                    if step == Step::Wait {
                         tokio::time::sleep(POLL).await;
                     }
-                    again = false;
                     match backend.read_feed_events(&session, BATCH).await {
                         Ok(events) => {
                             let read = events.len();
-                            let read_any = read > 0;
                             {
                                 let mut w = ui.write();
                                 w.tail.error = None;
@@ -135,23 +156,22 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             // never after an empty read. A commit this loop
                             // drops leaves the events to be read again, and
                             // `receive` shows each once.
-                            if read_any && let Err(e) = backend.commit_feed_offsets(&session).await
-                            {
-                                // The backend ended the tail: stop here.
-                                if let StudioError::Refused { .. } = e {
-                                    let mut w = ui.write();
+                            let commit = match read {
+                                0 => None,
+                                _ => Some(backend.commit_feed_offsets(&session).await),
+                            };
+                            step = next_step(read, commit.as_ref());
+                            if let Some(Err(e)) = commit {
+                                let mut w = ui.write();
+                                if step == Step::Stop {
                                     w.tail.stop();
                                     w.tail.error = Some(e.to_string());
                                     return;
                                 }
-                                ui.write().tail.error = Some(format!(
+                                w.tail.error = Some(format!(
                                     "The tail read events but could not commit its position: {e} It reads them again and shows each once."
                                 ));
-                                // The next read returns the same events: wait.
-                                continue;
                             }
-                            // A full batch leaves more behind: read at once.
-                            again = read == BATCH;
                         }
                         // The backend no longer holds this tail: stop here.
                         Err(e @ StudioError::Refused { .. }) => {
@@ -161,6 +181,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             return;
                         }
                         Err(e) => {
+                            step = Step::Wait;
                             ui.write().tail.error = Some(format!(
                                 "The tail could not read: {e} The events below are from before the error."
                             ));
@@ -480,6 +501,25 @@ mod tests {
         assert!(now.starts_with("Showing changes since 13:40:04 UTC, when this tail opened."));
         assert!(now.contains("Studio does not show them"));
         assert!(since_label(TailStart::Oldest, "13:40:04").contains("oldest"));
+    }
+
+    /// After a read: stop when the backend ended the tail, read again at
+    /// once after a full batch, and wait otherwise. A failed commit waits:
+    /// the next read returns the same events.
+    #[test]
+    fn the_tail_stops_waits_or_reads_again_by_what_the_read_did() {
+        let refused = || -> Result<(), StudioError> {
+            Err(StudioError::Refused {
+                reason: "ended".into(),
+            })
+        };
+        let failed = || -> Result<(), StudioError> { Err(StudioError::NotConnected) };
+        assert_eq!(next_step(BATCH, Some(&Ok(()))), Step::Again);
+        assert_eq!(next_step(BATCH - 1, Some(&Ok(()))), Step::Wait);
+        assert_eq!(next_step(0, None), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&failed())), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&refused())), Step::Stop);
+        assert_eq!(next_step(1, Some(&refused())), Step::Stop);
     }
 
     #[test]
