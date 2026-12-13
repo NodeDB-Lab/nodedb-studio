@@ -323,42 +323,43 @@ pub fn ReviewPanel(
                         }
                     }
                 }
-                if let Some(result) = state_of.result.clone() {
-                    match result {
-                        ApplyResult::Applied(_) => rsx! {},
-                        ApplyResult::Partial { applied, failed, reason } => {
-                            let (title, rest) = failed_as(&failed);
-                            rsx! {
-                                div { class: "callout err", role: "alert",
-                                    Ico { icon: Icon::CircleAlert, size: 16 }
-                                    span { "{applied} applied. {title}: {reason}{rest}" }
-                                }
+            }
+            // Outside the scroll, so the answer of Apply is always in view.
+            if let Some(result) = state_of.result.clone() {
+                match result {
+                    ApplyResult::Applied(_) => rsx! {},
+                    ApplyResult::Partial { applied, failed, reason } => {
+                        let (title, rest) = failed_as(&failed);
+                        rsx! {
+                            div { class: "callout err", role: "alert",
+                                Ico { icon: Icon::CircleAlert, size: 16 }
+                                span { "{applied} applied. {title}: {reason}{rest}" }
                             }
                         }
-                        ApplyResult::Stale(reason) => rsx! {
-                            div { class: "callout err", role: "alert",
-                                Ico { icon: Icon::CircleAlert, size: 16 }
-                                span { "Nothing was applied: {reason}" }
-                                button {
-                                    class: "link-btn",
-                                    onclick: move |_| {
-                                        let mut s = state.write();
-                                        if let Some(r) = s.review.as_mut() {
-                                            r.result = None;
-                                        }
-                                        s.bump();
-                                    },
-                                    "Review again"
-                                }
-                            }
-                        },
-                        ApplyResult::Failed(reason) => rsx! {
-                            div { class: "callout err", role: "alert",
-                                Ico { icon: Icon::CircleAlert, size: 16 }
-                                span { "Nothing was applied: {reason}" }
-                            }
-                        },
                     }
+                    ApplyResult::Stale(reason) => rsx! {
+                        div { class: "callout err", role: "alert",
+                            Ico { icon: Icon::CircleAlert, size: 16 }
+                            span { "Nothing was applied: {reason}" }
+                            button {
+                                class: "link-btn",
+                                onclick: move |_| {
+                                    let mut s = state.write();
+                                    if let Some(r) = s.review.as_mut() {
+                                        r.result = None;
+                                    }
+                                    s.bump();
+                                },
+                                "Review again"
+                            }
+                        }
+                    },
+                    ApplyResult::Failed(reason) => rsx! {
+                        div { class: "callout err", role: "alert",
+                            Ico { icon: Icon::CircleAlert, size: 16 }
+                            span { "Nothing was applied: {reason}" }
+                        }
+                    },
                 }
             }
             footer { id: "review-permissions", class: "sheet-footer review-footer",
