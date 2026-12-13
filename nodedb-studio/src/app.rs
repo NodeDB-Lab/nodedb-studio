@@ -6,8 +6,8 @@
 //!   - Connected    -> `Studio`, with the manager over it on demand
 //!
 //! Global state is exposed as fine-grained signals via context. The backend
-//! seam is a `dyn Backend` behind an `Rc`: the mock by default, the NodeDB
-//! client when `NODEDB_STUDIO_BACKEND=native`.
+//! seam is a `dyn Backend` behind an `Rc`: the NodeDB client by default, the
+//! mock when `NODEDB_STUDIO_BACKEND=mock`.
 
 use std::rc::Rc;
 
@@ -139,24 +139,26 @@ new MutationObserver((changes) => {
 /// The environment variable that selects the backend.
 const BACKEND_ENV: &str = "NODEDB_STUDIO_BACKEND";
 
-/// Which backend serves the app.
+/// Which backend serves the app. A root context of this type wins over the
+/// environment: the tests and the screenshot run put `Mock` there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackendKind {
+pub enum BackendKind {
     Mock,
     Native,
 }
 
 /// The backend `value` of `NODEDB_STUDIO_BACKEND` selects. Unset, empty, and
-/// `mock` select the mock. Any other value is a mistake: it warns and uses the mock.
+/// `native` select the NodeDB client. Any other value but `mock` is a mistake:
+/// it warns and uses the client.
 fn backend_from(value: Option<&str>) -> BackendKind {
     match value.map(str::trim) {
-        None | Some("") | Some("mock") => BackendKind::Mock,
-        Some("native") => BackendKind::Native,
+        None | Some("") | Some("native") => BackendKind::Native,
+        Some("mock") => BackendKind::Mock,
         Some(other) => {
             tracing::warn!(
-                "{BACKEND_ENV}={other:?} is not a backend: use \"native\" or \"mock\". Using the mock."
+                "{BACKEND_ENV}={other:?} is not a backend: use \"native\" or \"mock\". Using native."
             );
-            BackendKind::Mock
+            BackendKind::Native
         }
     }
 }
@@ -164,21 +166,16 @@ fn backend_from(value: Option<&str>) -> BackendKind {
 // Dioxus components are PascalCase by convention; `App` is the root component.
 #[allow(non_snake_case)]
 pub fn App() -> Element {
-    // The single seam to the outside world, provided as a trait object. The
-    // mock is the default. `NODEDB_STUDIO_BACKEND=native` selects the
-    // client-backed service. Built once: a resource re-runs with the closure
-    // from the latest render, so an instance per render answers those re-runs
-    // from fresh state (a connection switch undid mark-all-read).
+    // The single seam to the outside world, provided as a trait object. Built
+    // once: a resource re-runs with the closure from the latest render, so an
+    // instance per render answers those re-runs from fresh state (a connection
+    // switch undid mark-all-read).
     let service: Rc<dyn Backend> = use_context_provider(|| {
-        // The scene runner always renders the mock, whatever the environment.
         // `try_consume_context`, not `try_use_context`: this closure runs
         // inside a hook, and a hook called from a hook panics.
-        #[cfg(all(feature = "screenshots", target_os = "linux"))]
-        if dioxus::prelude::try_consume_context::<crate::screenshots::RunConfig>().is_some() {
-            return Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>;
-        }
-        let value = std::env::var(BACKEND_ENV).ok();
-        match backend_from(value.as_deref()) {
+        let kind = try_consume_context::<BackendKind>()
+            .unwrap_or_else(|| backend_from(std::env::var(BACKEND_ENV).ok().as_deref()));
+        match kind {
             BackendKind::Mock => Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>,
             BackendKind::Native => {
                 let mode = try_consume_context::<PersistMode>().unwrap_or(PersistMode::On);
@@ -430,12 +427,12 @@ mod backend_tests {
 
     #[test]
     fn backend_choice() {
-        assert_eq!(backend_from(None), BackendKind::Mock);
-        assert_eq!(backend_from(Some("")), BackendKind::Mock);
+        assert_eq!(backend_from(None), BackendKind::Native);
+        assert_eq!(backend_from(Some("")), BackendKind::Native);
         assert_eq!(backend_from(Some("mock")), BackendKind::Mock);
         assert_eq!(backend_from(Some("native")), BackendKind::Native);
-        assert_eq!(backend_from(Some(" native ")), BackendKind::Native);
-        assert_eq!(backend_from(Some("nativ")), BackendKind::Mock);
+        assert_eq!(backend_from(Some(" mock ")), BackendKind::Mock);
+        assert_eq!(backend_from(Some("mok")), BackendKind::Native);
     }
 }
 
@@ -449,7 +446,7 @@ pub(crate) mod scope_tests {
     use dioxus::dioxus_core::NoOpMutations;
     use dioxus::prelude::*;
 
-    use super::App;
+    use super::{App, BackendKind};
     use crate::services::backend::Backend;
     use crate::services::error::StudioError;
     use crate::state::admin::AdminUi;
@@ -465,7 +462,9 @@ pub(crate) mod scope_tests {
     pub(crate) const CONNECTION: &str = "staging-cluster";
 
     pub(crate) fn mount() -> VirtualDom {
-        let mut dom = VirtualDom::new(App).with_root_context(PersistMode::Off);
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(BackendKind::Mock)
+            .with_root_context(PersistMode::Off);
         dom.rebuild_in_place();
         dom
     }

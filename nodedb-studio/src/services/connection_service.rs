@@ -1,8 +1,8 @@
 //! The backend seam.
 //!
 //! Everything the UI needs from "the outside world" goes through this trait.
-//! Two implementors: `MockConnectionService`, reading `crate::data::mock`
-//! (the default), and `NodeDbConnectionService`, over the NodeDB client.
+//! Two implementors: `NodeDbConnectionService`, over the NodeDB client (the
+//! default), and `MockConnectionService`, reading `crate::data::mock`.
 //! Async (`use_resource`) lives at this boundary, not in the views.
 
 use async_trait::async_trait;

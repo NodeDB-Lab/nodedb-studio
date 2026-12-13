@@ -1,6 +1,6 @@
-//! Service traits at the backend seam. Two impls: `mock` (the default, and the
-//! only one tests and screenshots use) and `nodedb` (the NodeDB client, chosen
-//! with `NODEDB_STUDIO_BACKEND=native`).
+//! Service traits at the backend seam. Two impls: `nodedb` (the NodeDB client,
+//! the default) and `mock` (sample data, chosen with
+//! `NODEDB_STUDIO_BACKEND=mock`, and the only one screenshots use).
 
 pub mod admin_data;
 pub mod async_state;
