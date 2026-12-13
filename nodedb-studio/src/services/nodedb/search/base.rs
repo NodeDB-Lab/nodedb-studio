@@ -1,5 +1,6 @@
 //! Search on a NodeDB 0.7 server: keyword search over full-text indexes
-//! (`search::run`) and the index list (`search::catalog`).
+//! (`search::run`), the index list (`search::catalog`), and the write
+//! that creates one (`search::write`).
 //!
 //! The server has no analyzer output, no index build history or state, and
 //! no rebuild plan: those methods return `Unsupported`, and
@@ -62,5 +63,13 @@ impl SearchData for NodeDbConnectionService {
         _target_revision: u32,
     ) -> Result<BuildRun, StudioError> {
         Err(unsupported("runs no rebuild job"))
+    }
+
+    async fn search_create_index(
+        &self,
+        collection: &str,
+        field: &str,
+    ) -> Result<IndexOverview, StudioError> {
+        self.create_index(collection, field).await
     }
 }

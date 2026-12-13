@@ -10,6 +10,7 @@ mod index_details;
 mod index_history;
 mod index_list;
 mod indexes;
+mod needs_index;
 mod page;
 mod query_bar;
 mod query_strip;

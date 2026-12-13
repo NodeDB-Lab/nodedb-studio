@@ -1,0 +1,133 @@
+//! The Search write: create a full-text index.
+//!
+//! NodeDB 0.7.0, checked live over native:
+//! - `CREATE FULLTEXT INDEX ON c (field)` builds the index before it
+//!   answers. Unnamed, the index is `fts_<c>`. A quoted field keeps its
+//!   case.
+//! - The server takes a full-text index on a field the collection does
+//!   not declare, and on a field that holds numbers. A search on either
+//!   fails later. So on a collection with declared fields Studio offers
+//!   and takes only a declared text field.
+//!
+//! A statement whose answer is lost has an unknown outcome: the screen
+//! reads the collection again and says so.
+
+use nodedb_client::NativeClient;
+
+use crate::models::schema::FieldType;
+use crate::models::search::index::IndexOverview;
+use crate::services::error::StudioError;
+use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::meta;
+use crate::services::nodedb::explorer::sql::{Meta, refused};
+use crate::services::nodedb::jobs::write::unanswered;
+use crate::services::nodedb::search::catalog::overview;
+use crate::services::nodedb::sql::quoted;
+
+/// The statement that creates a full-text index on `field` of `meta`.
+fn create_sql(meta: &Meta, field: &str) -> Result<String, StudioError> {
+    let field = meta.field(field)?;
+    if meta.schema.typed_headers
+        && !matches!(
+            meta.schema.field(field).map(|f| f.ty),
+            Some(FieldType::String { .. })
+        )
+    {
+        return Err(refused(format!(
+            "`{field}` does not hold text. A full-text index covers a text field of {}.",
+            meta.collection
+        )));
+    }
+    Ok(format!(
+        "CREATE FULLTEXT INDEX ON {} ({})",
+        meta.collection,
+        quoted(field, "field")?
+    ))
+}
+
+/// What a lost answer to `what` means.
+fn outcome_unknown(what: &str, cause: &StudioError) -> StudioError {
+    refused(format!(
+        "The outcome of {what} is unknown: {cause}. Read the collection's indexes before you try again."
+    ))
+}
+
+/// `sql` on `c`, then the indexes of `collection`.
+async fn send(
+    c: &NativeClient,
+    sql: &str,
+    collection: &str,
+    what: &str,
+) -> Result<IndexOverview, StudioError> {
+    match c.query(sql).await {
+        Ok(_) => overview(c, collection).await,
+        Err(e) => {
+            let e = StudioError::from(e);
+            Err(if unanswered(&e) {
+                outcome_unknown(what, &e)
+            } else {
+                e
+            })
+        }
+    }
+}
+
+impl NodeDbConnectionService {
+    pub(super) async fn create_index(
+        &self,
+        collection: &str,
+        field: &str,
+    ) -> Result<IndexOverview, StudioError> {
+        let _write = self.outside_tx()?;
+        let c = self.client(None)?;
+        self.limited(async {
+            let meta = meta(&c, collection).await?;
+            let sql = create_sql(&meta, field)?;
+            let what = format!("creating a full-text index on {}", meta.collection);
+            let o = send(&c, &sql, &meta.collection, &what).await?;
+            if o.indexes.iter().any(|i| i.fields.iter().any(|f| f == field)) {
+                Ok(o)
+            } else {
+                Err(refused(format!(
+                    "The server accepted {what}, but its index list does not show one on `{field}`. Read the indexes again before you try again."
+                )))
+            }
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::nodedb::explorer::sql::tests::{field, schemaless, strict};
+
+    #[test]
+    fn a_declared_text_field_or_any_schemaless_name_gets_one_quoted_statement() {
+        let mut m = strict();
+        m.schema
+            .fields
+            .push(field("Body", FieldType::String { max: None }));
+        assert_eq!(
+            create_sql(&m, "Body").expect("text"),
+            "CREATE FULLTEXT INDEX ON c (\"Body\")"
+        );
+        assert_eq!(
+            create_sql(&schemaless(), "body").expect("any"),
+            "CREATE FULLTEXT INDEX ON d (\"body\")"
+        );
+    }
+
+    #[test]
+    fn a_field_that_is_not_declared_text_or_cannot_be_quoted_is_refused() {
+        let mut m = strict();
+        m.schema.fields.push(field("views", FieldType::Int64));
+        for f in ["views", "nope", "a\"b); DROP COLLECTION c; --", ""] {
+            assert!(
+                matches!(create_sql(&m, f), Err(StudioError::Refused { .. })),
+                "{f}"
+            );
+        }
+        assert!(create_sql(&schemaless(), "a\"b").is_err());
+    }
+}

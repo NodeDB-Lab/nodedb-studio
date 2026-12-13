@@ -18,6 +18,7 @@ use crate::state::search::{ResultsUi, SearchUi};
 use crate::state::workspace::Surface;
 use crate::views::search::compare::CompareSheet;
 use crate::views::search::hit_details::DetailsBody;
+use crate::views::search::needs_index::NeedsIndex;
 use crate::views::search::page::resolve;
 use crate::views::search::query_bar::QueryBar;
 use crate::views::search::ranked::{RankedBody, ViewToggle};
@@ -128,6 +129,9 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 move |_| run_search(r, &collection, &form)
             },
         }
+        if collection.text.is_none() && collection.vector.is_none() {
+            NeedsIndex { key: "{collection_name}", collection: collection.clone() }
+        } else {
         div { class: "workbench srch-results",
             Panel {
                 surface: SURFACE,
@@ -167,6 +171,7 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                     selected,
                 }
             }
+        }
         }
         if state.compare.is_some() {
             CompareSheet { collection_name: collection_name.clone() }

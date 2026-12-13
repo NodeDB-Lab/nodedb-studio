@@ -240,3 +240,45 @@ async fn live_search_text_cannot_change_the_statement() {
         .expect("still there");
     assert_eq!(ids(&still), ["s1"]);
 }
+
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_search_create_index_makes_a_collection_searchable() {
+    let svc = live().await;
+    seed(&svc).await;
+    let o = svc
+        .search_create_index(COLS, "body")
+        .await
+        .expect("created");
+    let ix: Vec<(&str, &[String])> = o
+        .indexes
+        .iter()
+        .map(|i| (i.name.as_str(), i.fields.as_slice()))
+        .collect();
+    assert_eq!(ix, [(&*format!("fts_{COLS}"), &["body".to_string()][..])]);
+    let setup = svc.search_setup().await.expect("setup");
+    assert!(setup.collection(COLS).expect("listed").text.is_some());
+    let r = svc
+        .search_run(&request(COLS, "database"))
+        .await
+        .expect("search");
+    assert_eq!(ids(&r), ["c1"]);
+    // The server refuses a second index with the same name.
+    let e = svc
+        .search_create_index(COLS, "body")
+        .await
+        .expect_err("twice");
+    assert!(e.to_string().contains("already exists"), "{e}");
+    // Studio refuses what the server would take and a search cannot use.
+    for f in ["n", "nofield"] {
+        let e = svc.search_create_index(COLS, f).await.expect_err(f);
+        assert!(matches!(e, StudioError::Refused { .. }), "{f}: {e}");
+    }
+    let e = svc
+        .search_create_index("studio_probe_s_missing", "body")
+        .await
+        .expect_err("no collection");
+    // Studio reads the collection first, so the server never takes an
+    // index on a collection that does not exist.
+    assert!(matches!(e, StudioError::NotFound(_)), "{e}");
+}

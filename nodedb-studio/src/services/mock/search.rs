@@ -77,4 +77,17 @@ impl SearchData for MockConnectionService {
             .borrow_mut()
             .start_rebuild(index, target_revision)
     }
+
+    async fn search_create_index(
+        &self,
+        collection: &str,
+        _field: &str,
+    ) -> Result<IndexOverview, StudioError> {
+        apply_one(self.behavior, || ()).await?;
+        // Every fixture collection has a full-text index already.
+        mock::search_indexes(collection)?;
+        Err(StudioError::Refused {
+            reason: format!("{collection} has a full-text index already."),
+        })
+    }
 }

@@ -89,6 +89,10 @@ pub struct ResultsUi {
     pub view: ResultsView,
     /// The Compare modes sheet, when open.
     pub compare: Option<CompareUi>,
+    /// The collection a full-text index is being created on.
+    pub indexing: Option<String>,
+    /// Why the last index create failed: the collection, then the reason.
+    pub index_error: Option<(String, String)>,
 }
 
 /// The Analyze tab.
