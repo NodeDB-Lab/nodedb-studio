@@ -61,7 +61,12 @@ mod tests {
     #[test]
     fn the_snapshot_adds_up() {
         let s = index_status("articles", "embedding").expect("status");
-        assert_eq!(s.counts.live, 1_108_492);
+        let c = &s.counts;
+        assert_eq!(c.live, c.sealed + c.growing - c.tombstoned);
+        assert_eq!(
+            c.tombstone_ratio,
+            c.tombstoned as f64 / (c.sealed + c.growing) as f64
+        );
         assert_eq!(percent(s.counts.tombstone_ratio), "0.18%");
         assert_eq!(s.memory_bytes.text(estimate), "≈ 1.1 GiB");
         assert_eq!(s.disk_bytes.text(estimate), "≈ 3.2 GiB");
