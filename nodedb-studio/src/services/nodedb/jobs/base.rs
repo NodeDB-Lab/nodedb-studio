@@ -287,10 +287,10 @@ mod tests {
 
     /// A disabled schedule whose cron the tests change. It never runs.
     async fn seed_disabled(svc: &NodeDbConnectionService, name: &str) {
-        let _ = run(svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let _ = run(svc, "CREATE COLLECTION jb7_log").await;
         let _ = run(
             svc,
-            &format!("CREATE SCHEDULE {name} CRON '0 3 * * *' AS BEGIN UPSERT INTO studio_probe_j_log (id, n) VALUES ('{name}', 1); END"),
+            &format!("CREATE SCHEDULE {name} CRON '0 3 * * *' AS BEGIN UPSERT INTO jb7_log (id, n) VALUES ('{name}', 1); END"),
         )
         .await;
         run(svc, &format!("ALTER SCHEDULE {name} DISABLE"))
@@ -303,10 +303,10 @@ mod tests {
     /// server and Studio's NodeDB dialect must give the same verdict, and
     /// the server's next run must be Studio's.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_jobs_cron_dialect_matches_the_server() {
         let svc = live().await;
-        let name = "studio_probe_j_cron";
+        let name = "jb7_cron";
         seed_disabled(&svc, name).await;
         let mut disagree = Vec::new();
         for (expr, accepted) in NODEDB_CRON_CASES {
@@ -338,6 +338,22 @@ mod tests {
             .await
             .expect("disables");
         assert!(disagree.is_empty(), "{disagree:#?}");
+        // No column holds the job's SQL, its time zone or a revision.
+        assert_eq!(
+            shown.columns,
+            [
+                "name",
+                "cron",
+                "scope",
+                "target",
+                "overlap",
+                "missed_policy",
+                "enabled",
+                "last_status",
+                "next_run",
+                "owner"
+            ]
+        );
         let next = decode_rows(&shown, &["name", "next_run"], |r| {
             Ok((
                 r.field("name")?.to_string(),
@@ -366,23 +382,22 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_jobs_create_change_and_read_back() {
         let svc = live().await;
-        let name = "studio_probe_j_made";
+        let name = "jb7_made";
         let _ = run(&svc, &format!("DROP SCHEDULE IF EXISTS {name}")).await;
-        let _ = run(&svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let _ = run(&svc, "CREATE COLLECTION jb7_log").await;
         let mut form = JobForm::blank("", "nodedb");
         form.name = name.into();
         // Feb 30th never comes, so the job never runs.
         form.cron = "0  0 30 2 *".into();
         form.overlap = OverlapPolicy::Skip;
-        form.sql =
-            Some("BEGIN\n  UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1);\nEND".into());
+        form.sql = Some("BEGIN\n  UPSERT INTO jb7_log (id, n) VALUES ('made', 1);\nEND".into());
         // A body that is no block reaches the server's parser, which
         // refuses it before anything is stored.
         let mut bare = form.clone();
-        bare.sql = Some("UPSERT INTO studio_probe_j_log (id, n) VALUES ('made', 1)".into());
+        bare.sql = Some("UPSERT INTO jb7_log (id, n) VALUES ('made', 1)".into());
         let refused = svc.create_job(&bare).await;
         assert!(
             matches!(&refused, Err(StudioError::Setup(e)) if e.to_string().contains("expected Begin")),
@@ -418,7 +433,7 @@ mod tests {
         let stale = svc.save_job(&job.id, job.revision, &edit).await;
         assert!(
             matches!(&stale, Err(StudioError::Refused { reason })
-                if !reason.chars().any(|c| c.is_ascii_digit())),
+                if !reason.replace(name, "").chars().any(|c| c.is_ascii_digit())),
             "a stale edit names no revision number: {stale:?}"
         );
         let mut other = JobForm::of(&saved);
@@ -456,8 +471,7 @@ mod tests {
                 .enabled
         );
         assert!(matches!(
-            svc.set_job_enabled(&id("studio_probe_j_nosuch"), true)
-                .await,
+            svc.set_job_enabled(&id("jb7_nosuch"), true).await,
             Err(StudioError::NotFound(_))
         ));
         run(&svc, &format!("DROP SCHEDULE {name}"))
@@ -468,17 +482,17 @@ mod tests {
     /// The server lets a readonly user and a transaction's ROLLBACK leave an
     /// ALTER SCHEDULE in place. Studio refuses both before sending it.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_jobs_changes_are_refused_to_a_reader_and_inside_a_transaction() {
         let admin = live().await;
-        let name = "studio_probe_j_guard";
+        let name = "jb7_guard";
         seed_disabled(&admin, name).await;
         let _ = run(
             &admin,
-            "CREATE USER studio_probe_j_ro WITH PASSWORD 'jro12345' ROLE readonly",
+            "CREATE USER jb7_ro WITH PASSWORD 'jro12345' ROLE readonly",
         )
         .await;
-        let (ro, _) = live_as("studio_probe_j_ro", "jro12345").await;
+        let (ro, _) = live_as("jb7_ro", "jro12345").await;
         assert!(matches!(
             ro.set_job_enabled(&id(name), true).await,
             Err(StudioError::Refused { .. })
@@ -487,6 +501,13 @@ mod tests {
             !listed(&ro, name).await.expect("listed").enabled,
             "nothing reached the server"
         );
+        // Why Studio checks: under the default `ddl_authorization = open`
+        // the server runs a reader's ALTER SCHEDULE.
+        let raw = run(&ro, &format!("ALTER SCHEDULE {name} ENABLE")).await;
+        run(&admin, &format!("ALTER SCHEDULE {name} DISABLE"))
+            .await
+            .expect("disables");
+        assert!(raw.is_ok(), "the server now checks ALTER SCHEDULE: {raw:?}");
 
         admin
             .begin_transaction(TxAccess::ReadWrite)
@@ -534,25 +555,40 @@ mod tests {
     /// must not act on a same-named object of the database the connection
     /// switched to.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_jobs_an_action_on_another_databases_list_is_refused() {
         use crate::services::connection_service::ConnectionService;
         use crate::services::matview_data::MatViewData;
         let svc = live().await;
-        let name = "studio_probe_j_twin";
-        let _ = run(&svc, "CREATE DATABASE studio_probe_j_db2").await;
+        let name = "jb7_twin";
+        let _ = run(&svc, "CREATE DATABASE jb7_db2").await;
         seed_disabled(&svc, name).await;
+        let _ = run(&svc, "CREATE COLLECTION jb7_src").await;
+        let _ = run(
+            &svc,
+            "CREATE MATERIALIZED VIEW jb7_mv ON jb7_src AS SELECT id, n FROM jb7_src",
+        )
+        .await;
         let job = listed(&svc, name).await.expect("listed in default");
         let view = svc
             .materialized_views()
             .await
             .expect("views")
             .into_iter()
-            .next()
+            .find(|v| v.name == "jb7_mv")
             .expect("a view in default");
-        svc.select_database("studio_probe_j_db2")
-            .await
-            .expect("switches");
+        svc.select_database("jb7_db2").await.expect("switches");
+        // The other database lists neither default's job nor its view.
+        let _ = run(&svc, &format!("DROP SCHEDULE IF EXISTS {name}")).await;
+        assert!(
+            listed(&svc, name).await.is_none(),
+            "schedules are per database"
+        );
+        let views = svc.materialized_views().await.expect("views");
+        assert!(
+            views.iter().all(|v| v.name != "jb7_mv"),
+            "views are per database"
+        );
         seed_disabled(&svc, name).await;
         let acted = svc.set_job_enabled(&job.id, true).await;
         let refreshed = svc.refresh_view(&view.id).await;
@@ -566,7 +602,7 @@ mod tests {
         for outcome in [acted.map(drop), refreshed.map(drop)] {
             assert!(
                 matches!(&outcome, Err(StudioError::Refused { reason })
-                    if reason.contains("default") && reason.contains("studio_probe_j_db2")),
+                    if reason.contains("default") && reason.contains("jb7_db2")),
                 "{outcome:?}"
             );
         }
@@ -576,19 +612,19 @@ mod tests {
     /// Runs come back newest first, finished only, with their errors. A
     /// schedule with no run yet is enabled until it has one, then disabled.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_jobs_history_lists_finished_runs() {
         let svc = live().await;
-        let _ = run(&svc, "CREATE COLLECTION studio_probe_j_log").await;
+        let _ = run(&svc, "CREATE COLLECTION jb7_log").await;
         let jobs = [
             (
-                "studio_probe_j_ok",
-                "UPSERT INTO studio_probe_j_log (id, n) VALUES ('tick', 1)",
+                "jb7_ok",
+                "UPSERT INTO jb7_log (id, n) VALUES ('tick', 1)",
                 RunState::Success,
             ),
             (
-                "studio_probe_j_fail",
-                "INSERT INTO studio_probe_j_nosuch (id) VALUES ('t')",
+                "jb7_fail",
+                "INSERT INTO jb7_nosuch (id) VALUES ('t')",
                 RunState::Failed,
             ),
         ];
@@ -629,7 +665,7 @@ mod tests {
             assert!(runs.windows(2).all(|w| w[0].started >= w[1].started));
         }
         assert!(matches!(
-            svc.job_runs(&id("studio_probe_j_nosuch")).await,
+            svc.job_runs(&id("jb7_nosuch")).await,
             Err(StudioError::NotFound(_))
         ));
     }
