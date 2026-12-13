@@ -231,18 +231,30 @@ const PROCEDURAL: [&str; 11] = [
 /// quote count too. Every delimiter is ASCII, so the byte scan never splits
 /// a character.
 pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
-    split(sql, true)
+    twice(sql, true)
 }
 
 /// The pieces of `sql` between every `;` outside a quote, a dollar quote
 /// and a comment, as `statements` finds them with no body rule. Each
 /// statement `statements` finds outside a body is one of these pieces.
 pub(in crate::services::nodedb) fn pieces(sql: &str) -> Vec<&str> {
-    split(sql, false)
+    twice(sql, false)
 }
 
-/// `statements`, or with `bodies` off, `pieces`.
-fn split(sql: &str, bodies: bool) -> Vec<&str> {
+/// The server's splitter opens a block comment at `/*` inside a `--`
+/// comment. Its SQL planner then reads each piece with plain comments and
+/// runs every statement it finds there. So split as the splitter does, then
+/// split each piece again.
+fn twice(sql: &str, bodies: bool) -> Vec<&str> {
+    split(sql, bodies, true)
+        .into_iter()
+        .flat_map(|piece| split(piece, bodies, false))
+        .collect()
+}
+
+/// `statements`, or with `bodies` off, `pieces`, read once. `splitter`:
+/// comments as the server's splitter reads them.
+fn split(sql: &str, bodies: bool, splitter: bool) -> Vec<&str> {
     let bytes = sql.as_bytes();
     let mut out = Vec::new();
     let (mut start, mut at) = (0, 0);
@@ -285,7 +297,11 @@ fn split(sql: &str, bodies: bool) -> Vec<&str> {
                 .iter()
                 .position(|&b| b == b'"')
                 .map_or(rest.len(), |i| i + 2)
-        } else if let n @ 1.. = comment_len(rest) {
+        } else if let n @ 1.. = if splitter {
+            splitter_comment_len(rest)
+        } else {
+            comment_len(rest)
+        } {
             n
         } else if let Some(d) = (c == b'$')
             .then(|| sql[..at].chars().next_back().filter(|_| at != closed_at))
@@ -382,7 +398,23 @@ pub(super) fn comment_len(rest: &[u8]) -> usize {
     if !rest.starts_with(b"/*") {
         return 0;
     }
-    let (mut i, mut depth) = (2, 1usize);
+    block_end(rest, 2)
+}
+
+/// `comment_len` as the server's splitter reads it: a `/*` inside a `--`
+/// comment opens a block comment that runs past the newline. The rest of
+/// that line neither nests nor closes it.
+fn splitter_comment_len(rest: &[u8]) -> usize {
+    let n = comment_len(rest);
+    if !rest.starts_with(b"--") || n == rest.len() || !rest[..n].windows(2).any(|w| w == b"/*") {
+        return n;
+    }
+    block_end(rest, n + 1)
+}
+
+/// Where the block comment open at depth 1 before `from` ends in `rest`.
+fn block_end(rest: &[u8], from: usize) -> usize {
+    let (mut i, mut depth) = (from, 1usize);
     while i < rest.len() && depth > 0 {
         if rest[i..].starts_with(b"*/") {
             depth -= 1;
@@ -628,6 +660,18 @@ mod tests {
             ),
             // A `$` after any letter opens no quote, a non-ASCII one too.
             ("SELECT é$$; SELECT 2", &["SELECT é$$", "SELECT 2"]),
+            // The server's splitter opens a block comment at `/*` inside a
+            // `--` comment, open past the newline. Both texts ran the
+            // DELETE live.
+            (
+                "SELECT 1 -- a /*\n-- */; DELETE FROM t",
+                &["SELECT 1 -- a /*\n-- */", "DELETE FROM t"],
+            ),
+            // Its planner reads each piece with plain comments.
+            (
+                "SELECT 1 -- a /* b */\n; DELETE FROM t",
+                &["SELECT 1 -- a /* b */", "DELETE FROM t"],
+            ),
             // After a dollar quote closes, the server forgets the `$`.
             (
                 "SELECT $a$x$a$$$; SELECT 2",
