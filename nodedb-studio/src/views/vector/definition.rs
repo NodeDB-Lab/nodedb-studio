@@ -10,7 +10,8 @@ use crate::models::vector::index::IndexDefinition;
 #[component]
 pub fn DefinitionBody(
     definition: IndexDefinition,
-    /// `None`: the field's own index, which has no name to edit.
+    /// `None`: no Designer link. The index has no name (the field's own
+    /// index), or the server takes no index edits.
     index: Option<String>,
     on_edit: EventHandler<String>,
 ) -> Element {

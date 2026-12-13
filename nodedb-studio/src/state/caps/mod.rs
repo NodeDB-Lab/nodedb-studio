@@ -10,3 +10,4 @@ pub mod cluster;
 pub mod jobs;
 pub mod streams;
 pub mod timeseries;
+pub mod vector;

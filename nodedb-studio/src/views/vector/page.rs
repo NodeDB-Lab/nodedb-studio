@@ -13,7 +13,9 @@ use crate::models::vector::{QuerySource, VectorSetup, VectorTarget};
 use crate::routes::Route;
 use crate::routes::tabs::VectorTab;
 use crate::services::backend::Backend;
+use crate::state::caps::vector::vector_caps;
 use crate::state::connection::{ActiveConnection, Stamp};
+use crate::state::gates::use_caps;
 use crate::state::query::QueryWorkspace;
 use crate::state::vector::{TargetChoice, VectorUi, target_key};
 use crate::views::vector::index::IndexTab;
@@ -43,6 +45,8 @@ pub fn VectorPage(tab: VectorTab) -> Element {
     let conn = use_context::<Memo<Option<String>>>();
     let ui = use_context::<VectorUi>();
     let nav = use_navigator();
+    let caps = vector_caps(use_caps().as_ref());
+    let tab = caps.tab(tab);
 
     let mut setup_read = {
         let backend = backend.clone();
@@ -59,7 +63,7 @@ pub fn VectorPage(tab: VectorTab) -> Element {
 
     rsx! {
         RouteTabs {
-            items: tab_items(VectorTab::ALL, |t| t.label(), |tab| Route::Vector { tab }),
+            items: tab_items(&caps.tabs(), |t| t.label(), |tab| Route::Vector { tab }),
             current: Route::Vector { tab },
             actions: rsx! { OpenInQuery { tab, target: target.clone() } },
         }
@@ -76,12 +80,14 @@ pub fn VectorPage(tab: VectorTab) -> Element {
                     Ico { icon: Icon::Grid3x3, size: 24 }
                     h2 { "No vector index" }
                     p { "No collection has a field with a vector index. Add one in the Designer, and it appears here." }
-                    div { class: "actions",
-                        button {
-                            class: "btn",
-                            onclick: move |_| { nav.push(Route::Designer {}); },
-                            Ico { icon: Icon::Pencil, size: 16 }
-                            "Open Designer"
+                    if caps.index_edits {
+                        div { class: "actions",
+                            button {
+                                class: "btn",
+                                onclick: move |_| { nav.push(Route::Designer {}); },
+                                Ico { icon: Icon::Pencil, size: 16 }
+                                "Open Designer"
+                            }
                         }
                     }
                 }

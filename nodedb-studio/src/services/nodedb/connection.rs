@@ -271,6 +271,8 @@ impl ConnectionService for NodeDbConnectionService {
                 // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
                 timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::nodedb_0_7(),
+                // Search and index status, as 0.7.0 serves them.
+                vector_caps: crate::state::caps::vector::VectorCaps::nodedb_0_7(),
                 // Schedules and materialized views as 0.7.0 serves them.
                 jobs: crate::state::caps::jobs::JobsCaps::nodedb_0_7(),
                 streams: crate::state::caps::streams::StreamsCaps::nodedb_0_7(),

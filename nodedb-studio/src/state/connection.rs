@@ -69,6 +69,9 @@ pub struct Capabilities {
     /// The parts of the Timeseries pages the server can serve.
     #[serde(default = "TimeseriesCaps::all")]
     pub timeseries_caps: TimeseriesCaps,
+    /// What the Vector screen can offer. `vector` turns the screen on.
+    #[serde(default = "crate::state::caps::vector::VectorCaps::all")]
+    pub vector_caps: crate::state::caps::vector::VectorCaps,
     /// What the Scheduled jobs and Materialized views tabs can offer.
     #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
     pub jobs: crate::state::caps::jobs::JobsCaps,
@@ -295,6 +298,7 @@ mod tests {
             credentials: true,
             explain_analyze: true,
             timeseries_caps: TimeseriesCaps::all(),
+            vector_caps: crate::state::caps::vector::VectorCaps::all(),
             jobs: crate::state::caps::jobs::JobsCaps::all(),
             streams: crate::state::caps::streams::StreamsCaps::all(),
             cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
