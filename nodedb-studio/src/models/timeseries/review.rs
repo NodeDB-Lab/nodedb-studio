@@ -193,6 +193,7 @@ mod tests {
     fn no_policy() -> Lifecycle {
         Lifecycle {
             policy: None,
+            policy_disabled: false,
             raw_keep: Retention::Forever,
             ..lifecycle()
         }

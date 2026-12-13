@@ -126,11 +126,19 @@ async fn live_timeseries_a_retention_policy_is_created_and_dropped_with_its_tier
         (l.policy.as_deref(), l.raw_keep),
         (Some(policy), Retention::Days(400))
     );
+    assert!(!l.policy_disabled);
+    // A disabled policy expires nothing: the server enforces enabled ones only.
+    run(
+        &svc,
+        &format!("ALTER RETENTION POLICY {policy} ON {c} DISABLE"),
+    )
+    .await;
+    let off = svc.lifecycle(c).await.expect("lifecycle");
+    assert!(off.policy_disabled, "{off:?}");
+    assert_ne!(off.revision, l.revision, "a disable moves the revision");
     apply(&svc, c, LifecycleChange::DropRetention(policy.into())).await;
-    assert_eq!(
-        svc.lifecycle(c).await.expect("lifecycle").raw_keep,
-        Retention::Forever
-    );
+    let l = svc.lifecycle(c).await.expect("lifecycle");
+    assert_eq!((l.raw_keep, l.policy_disabled), (Retention::Forever, false));
 
     // A policy with a tier, made by hand: the tier is a rollup the policy
     // owns, and the server drops it with the policy.

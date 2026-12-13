@@ -57,6 +57,7 @@ impl LifecycleStore {
                 time_field: "sold_at".into(),
                 partition: Some("1d".into()),
                 policy: Some("sales_retention".into()),
+                policy_disabled: false,
                 raw_keep: Retention::Days(90),
                 archive: None,
                 rollups: vec![

@@ -96,7 +96,7 @@ pub(in crate::services::nodedb) fn refresh_of(text: &str) -> Result<RefreshPolic
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::services::nodedb) struct PolicyRow {
     pub name: String,
-    pub enabled: String,
+    pub enabled: bool,
     pub tiers: String,
 }
 
@@ -149,9 +149,20 @@ pub(in crate::services::nodedb) fn decode_policies(
     t: &Table,
 ) -> Result<Vec<PolicyRow>, StudioError> {
     decode_rows(t, &["policy_name", "collection", "enabled", "tiers"], |r| {
+        let name = r.field("policy_name")?.to_string();
+        // The server prints a Rust bool.
+        let enabled = match r.field("enabled")? {
+            "true" => true,
+            "false" => false,
+            other => {
+                return Err(malformed(format!(
+                    "retention policy {name} is enabled `{other}`, neither true nor false"
+                )));
+            }
+        };
         Ok(PolicyRow {
-            name: r.field("policy_name")?.to_string(),
-            enabled: r.field("enabled")?.to_string(),
+            name,
+            enabled,
             tiers: r.field("tiers")?.to_string(),
         })
     })
@@ -307,6 +318,7 @@ pub(in crate::services::nodedb) async fn lifecycle(
             Some(p) => p.raw_keep()?,
             None => Retention::Forever,
         },
+        policy_disabled: policy.as_ref().is_some_and(|p| !p.enabled),
         policy: policy.map(|p| p.name),
         archive: None,
         rollups,
@@ -458,6 +470,33 @@ mod tests {
             ..p.clone()
         };
         assert!(odd.raw_keep().is_err());
+    }
+
+    /// `SHOW RETENTION POLICY ON` prints `enabled` as `true` or `false`
+    /// (`policy.enabled.to_string()`). Any other text is an error.
+    #[test]
+    fn a_policy_reads_whether_it_is_enabled() {
+        let row = |enabled: &str| {
+            table(
+                POLICY_COLS,
+                &[&[
+                    "p1",
+                    "c1",
+                    enabled,
+                    "false",
+                    "1",
+                    "RAW (90d)",
+                    "1h",
+                    "nodedb",
+                    "1795279353",
+                ]],
+            )
+        };
+        assert!(decode_policies(&row("true")).expect("decodes")[0].enabled);
+        assert!(!decode_policies(&row("false")).expect("decodes")[0].enabled);
+        for bad in ["t", "", "TRUE", "yes"] {
+            assert!(decode_policies(&row(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

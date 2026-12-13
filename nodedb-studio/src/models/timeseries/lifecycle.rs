@@ -137,6 +137,9 @@ pub struct Lifecycle {
     /// The retention policy's name. `None`: the collection has none and
     /// keeps raw rows forever.
     pub policy: Option<String>,
+    /// The retention policy is disabled: the server expires nothing, raw or
+    /// tier, while it is off. `false` when there is no policy.
+    pub policy_disabled: bool,
     pub raw_keep: Retention,
     /// Where expired raw rows go. `None` is not configured.
     pub archive: Option<String>,
@@ -325,6 +328,7 @@ pub(crate) mod tests {
             time_field: "sold_at".into(),
             partition: Some("1d".into()),
             policy: Some("sales_retention".into()),
+            policy_disabled: false,
             raw_keep: Retention::Days(90),
             archive: None,
             rollups: vec![hourly()],

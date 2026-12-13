@@ -61,6 +61,9 @@ pub fn RetentionBody(
                             let input = t.input.clone().unwrap_or_else(|| "—".to_string());
                             let bucket = t.bucket.clone().unwrap_or_else(|| "Raw".to_string());
                             let keep = t.keep.map_or_else(|| "Not reported".to_string(), |k| k.label());
+                            // A disabled policy expires none of its tiers.
+                            let governed = t.input.is_none() || l.rollup(&t.name).is_some_and(|r| r.policy().is_some());
+                            let keep = if l.policy_disabled && governed { format!("{keep}, policy off") } else { keep };
                             let refresh = t.refresh.as_ref().map_or_else(|| "—".to_string(), |r| r.label());
                             rsx! {
                                 tr {
@@ -129,6 +132,7 @@ pub fn RetentionBody(
                     dt { "Raw retention" }
                     dd {
                         match &l.policy {
+                            Some(p) if l.policy_disabled => rsx! { "{l.raw_keep.label()} " span { class: "ts-muted", "(policy {p} is disabled: nothing expires while it is off)" } },
                             Some(p) => rsx! { "{l.raw_keep.label()} " span { class: "ts-muted", "(policy {p})" } },
                             None => rsx! { "Forever " span { class: "ts-muted", "(no retention policy)" } },
                         }
