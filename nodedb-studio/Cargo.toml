@@ -23,6 +23,7 @@ sonic-rs = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
+keyring = { workspace = true }
 
 [features]
 # Builds the scene runner that captures every screen to PNG
