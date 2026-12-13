@@ -57,6 +57,7 @@ async fn seed(svc: &NodeDbConnectionService) {
         format!(
             "INSERT INTO {COL} (id, emb) VALUES ('k1', ARRAY[1.0, 0.0]), ('k2', ARRAY[0.0, 1.0])"
         ),
+        format!("INSERT INTO {COL} (id) VALUES ('k3')"),
         format!("CREATE COLLECTION {DOC}"),
         format!(
             "INSERT INTO {DOC} (id, title, emb) VALUES ('d1', 'one', ARRAY[1.0, 0.0, 0.0]), ('d2', 'two', ARRAY[0.9, 0.1, 0.0])"
@@ -196,9 +197,15 @@ async fn live_vector_search_without_an_index_is_what_the_server_does() {
     let own = ranked(&svc, &pasted(OWN, &[1.0, 0.0, 0.0])).await;
     assert_eq!(ids(&own), ["o1", "o3", "o2"]);
     assert!(close(own[1].1, 1.04) && close(own[2].1, 82.0));
-    // No index at all: the server scans every row.
+    // No index at all: the server scans every row, and ranks k3, which
+    // holds no vector, last with a NULL distance. Studio leaves it out.
     let col = ranked(&svc, &pasted(COL, &[1.0, 0.0])).await;
     assert_eq!(ids(&col), ["k1", "k2"]);
+    // A field no record holds: every row has a NULL distance.
+    let mut nope = pasted(DOC, &[1.0, 0.0, 0.0]);
+    nope.field = "nope".into();
+    let e = svc.vector_search(&nope).await.expect_err("no vector");
+    assert!(matches!(e, StudioError::Refused { .. }), "{e:?}");
     // An index with no vector: no row, and no error.
     assert!(
         ranked(&svc, &pasted(NONE, &[1.0, 0.0, 0.0]))

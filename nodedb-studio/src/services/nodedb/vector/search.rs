@@ -12,9 +12,10 @@
 //!   column's type (`n = '5'` matches 5). Filters and the source
 //!   exclusion sit in the same `SELECT` as the `LIMIT`, so they apply
 //!   before the top-k cut.
-//! - A record with no vector in the field is left out of the result. On a
-//!   schemaless collection a field no record holds ranks every row with a
-//!   NULL distance: Studio refuses such a row.
+//! - An index leaves a record with no vector in the field out of the
+//!   result. A scan without one ranks it last with a NULL distance: Studio
+//!   leaves that row out too. When every row has a NULL distance (a field
+//!   no record holds), Studio says so, never shows an empty list.
 //! - A query of another length is the server's error
 //!   `vector dimension mismatch: expected 3, got 2`.
 
@@ -118,8 +119,9 @@ fn statement(
     })
 }
 
-/// The ranked rows of `result`, read by column name.
-fn neighbors(result: &QueryResult, key: &str) -> Result<Vec<Neighbor>, StudioError> {
+/// The ranked rows of `result`, read by column name. A row with a NULL
+/// distance holds no vector in `field` and is left out.
+fn neighbors(result: &QueryResult, key: &str, field: &str) -> Result<Vec<Neighbor>, StudioError> {
     let col = |name: &str| {
         result
             .columns
@@ -129,12 +131,13 @@ fn neighbors(result: &QueryResult, key: &str) -> Result<Vec<Neighbor>, StudioErr
     };
     let (k, d) = (col(key)?, col(DISTANCE)?);
     let mut out = Vec::with_capacity(result.rows.len());
-    for (i, row) in result.rows.iter().enumerate() {
+    for row in &result.rows {
         let id = row.get(k).and_then(id_text).ok_or_else(|| {
             malformed("the search result holds a row without a key Studio can address".into())
         })?;
         let distance = match row.get(d) {
             Some(Value::Float(f)) => *f as f32,
+            Some(Value::Null) => continue,
             other => {
                 return Err(malformed(format!(
                     "the search result gives {id} the distance {other:?}, not a number"
@@ -142,12 +145,17 @@ fn neighbors(result: &QueryResult, key: &str) -> Result<Vec<Neighbor>, StudioErr
             }
         };
         out.push(Neighbor {
-            rank: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            rank: u32::try_from(out.len() + 1).unwrap_or(u32::MAX),
             id,
             distance,
             title: None,
             excerpt: None,
         });
+    }
+    if out.is_empty() && !result.rows.is_empty() {
+        return Err(refused(format!(
+            "No record the search reached holds a vector in {field}."
+        )));
     }
     Ok(out)
 }
@@ -216,7 +224,7 @@ pub(super) async fn search(
     let result = c.execute_sql(&st.sql, &st.params).await?;
     Ok(NeighborResult {
         request: request.clone(),
-        neighbors: neighbors(&result, meta.key()?)?,
+        neighbors: neighbors(&result, meta.key()?, field)?,
     })
 }
 
@@ -379,7 +387,7 @@ mod tests {
                 vec![Value::Float(0.25), Value::Integer(7)],
             ],
         );
-        let n = neighbors(&r, "id").expect("rows");
+        let n = neighbors(&r, "id", "emb").expect("rows");
         assert_eq!(
             n.iter()
                 .map(|x| (x.rank, x.id.as_str(), x.distance))
@@ -389,14 +397,48 @@ mod tests {
         assert!(n.iter().all(|x| x.title.is_none() && x.excerpt.is_none()));
     }
 
+    /// A columnar scan ranks a record without a vector last, with a NULL
+    /// distance. An index leaves such a record out, so Studio does too.
     #[test]
-    fn a_null_distance_is_an_error_never_a_number() {
+    fn a_row_without_a_vector_is_left_out() {
+        let r = result(
+            &["id", DISTANCE],
+            vec![
+                vec![Value::String("a".into()), Value::Float(0.5)],
+                vec![Value::String("b".into()), Value::Null],
+            ],
+        );
+        let n = neighbors(&r, "id", "emb").expect("rows");
+        assert_eq!(
+            n.iter()
+                .map(|x| (x.rank, x.id.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "a")]
+        );
+    }
+
+    /// A field no record holds gives every row a NULL distance: an error
+    /// that says so, never an empty list.
+    #[test]
+    fn rows_that_all_lack_a_vector_are_an_error_never_an_empty_list() {
         let r = result(
             &["id", DISTANCE],
             vec![vec![Value::String("a".into()), Value::Null]],
         );
-        assert!(neighbors(&r, "id").is_err());
-        assert!(neighbors(&result(&["id"], Vec::new()), "id").is_err());
+        let e = neighbors(&r, "id", "emb").expect_err("no vector");
+        assert!(matches!(e, StudioError::Refused { .. }), "{e:?}");
+        assert!(e.to_string().contains("holds a vector in emb"), "{e}");
+        let text = result(
+            &["id", DISTANCE],
+            vec![vec![Value::String("a".into()), Value::String("0.5".into())]],
+        );
+        assert!(
+            neighbors(&text, "id", "emb").is_err(),
+            "text is no distance"
+        );
+        assert!(neighbors(&result(&["id"], Vec::new()), "id", "emb").is_err());
+        let none = neighbors(&result(&["id", DISTANCE], Vec::new()), "id", "emb");
+        assert!(none.expect("no rows").is_empty());
     }
 
     #[test]
