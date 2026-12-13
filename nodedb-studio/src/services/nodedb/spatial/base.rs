@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use nodedb_client::{NativeClient, NodeDb, QueryResult};
+use nodedb_types::error::ErrorDetails;
 
 use crate::models::spatial::analyze::{AnalysisRequest, AnalysisResult};
 use crate::models::spatial::geo_ops::Validity;
@@ -68,7 +69,14 @@ impl SpatialData for NodeDbConnectionService {
             let schema = schema_of(name, profile, &describe, &indexes)?;
             for mut source in read::sources_of(profile, &schema, &describe)? {
                 let srid = read::srid_statement(name, &source.source.field)?;
-                source.srid = read::srid_of(&c.query(&srid).await?)?;
+                source.srid = match c.query(&srid).await {
+                    Ok(answer) => read::srid_of(&answer)?,
+                    // The value it read is not a geometry, as text in a
+                    // document: the SRID is unknown. Any other error is not
+                    // about this source, so it fails the list.
+                    Err(e) if matches!(e.details(), ErrorDetails::DataException { .. }) => None,
+                    Err(e) => return Err(e.into()),
+                };
                 sources.push(source);
             }
         }
@@ -172,7 +180,7 @@ mod tests {
         let point = |id: &str, name: &str, lon: f64, lat: f64| {
             format!("('{id}', '{name}', ST_Point({lon}, {lat}))")
         };
-        let collections: [(&str, &str, Vec<String>); 7] = [
+        let collections: [(&str, &str, Vec<String>); 8] = [
             (
                 "pts",
                 "(id TEXT PRIMARY KEY, name TEXT, geom GEOMETRY SPATIAL_INDEX) WITH (engine='spatial')",
@@ -209,6 +217,7 @@ mod tests {
             ),
             ("nogeo", "(id TEXT PRIMARY KEY, name TEXT) WITH (engine='document_strict')", vec![]),
             ("doc", "", vec![]),
+            ("txt", "", vec![]),
         ];
         for (name, shape, rows) in collections {
             c.query(&format!("DROP COLLECTION IF EXISTS {P}{name}"))
@@ -228,11 +237,16 @@ mod tests {
                     .expect("inserts");
             }
         }
-        c.query(&format!(
-            "CREATE SPATIAL INDEX {P}doc_idx ON {P}doc FIELDS loc"
-        ))
-        .await
-        .expect("indexes");
+        for name in ["doc", "txt"] {
+            c.query(&format!(
+                "CREATE SPATIAL INDEX {P}{name}_idx ON {P}{name} FIELDS loc"
+            ))
+            .await
+            .expect("indexes");
+        }
+        c.query(&format!("INSERT INTO {P}txt {{ id: 'a', loc: 'unknown' }}"))
+            .await
+            .expect("inserts");
         // A native geometry, then GeoJSON stored as an object and as text.
         for row in [
             "(id, name, loc) VALUES ('a', 'Alpha', ST_Point(10, 50))",
@@ -334,6 +348,8 @@ mod tests {
                 r#"merc.geom Some(3857) id name Columnar / Spatial ["SPATIAL_INDEX"]"#.into(),
                 "plain.geom Some(4326) id name Document (strict) []".into(),
                 r#"pts.geom Some(4326) id name Columnar / Spatial ["SPATIAL_INDEX"]"#.into(),
+                // Its one `loc` is text, so its SRID is unknown.
+                format!(r#"txt.loc None id id Document (flexible) ["{P}txt_idx"]"#),
             ]
         );
         assert!(setup.sources.iter().all(|s| s.ordinates.is_none()
