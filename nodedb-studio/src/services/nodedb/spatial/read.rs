@@ -123,9 +123,11 @@ pub(super) fn sources_of(
         .collect())
 }
 
-/// The SRID of one stored geometry of a source. A spatial index fixes its
-/// SRID at its first entry and refuses any other, so one geometry speaks
-/// for the source.
+/// The SRID of one stored geometry of a source. The document and columnar
+/// engines refuse a second SRID in a field, index or not, so one geometry
+/// speaks for the source. The key-value engine accepts one, so there this is
+/// a sample, and the server refuses a spatial query on the mix (both checked
+/// live).
 pub(super) fn srid_statement(collection: &str, field: &str) -> Result<String, StudioError> {
     let (c, g) = (quoted(collection, "collection")?, quoted(field, "field")?);
     Ok(format!(
@@ -135,19 +137,18 @@ pub(super) fn srid_statement(collection: &str, field: &str) -> Result<String, St
 
 /// `None` for a source with no geometry stored yet.
 pub(super) fn srid_of(result: &QueryResult) -> Result<Option<u32>, StudioError> {
-    let at = result.columns.iter().position(|c| c == "srid");
-    match (at, result.rows.first()) {
-        (_, None) => Ok(None),
-        (Some(i), Some(row)) => match row.get(i) {
-            Some(Value::Integer(n)) => u32::try_from(*n)
-                .map(Some)
-                .map_err(|_| malformed(format!("ST_SRID answered {n}"))),
-            other => Err(malformed(format!("ST_SRID answered {other:?}"))),
-        },
-        (None, Some(_)) => Err(StudioError::UnexpectedColumns {
+    let Some(i) = result.columns.iter().position(|c| c == "srid") else {
+        return Err(StudioError::UnexpectedColumns {
             expected: "srid".to_string(),
             got: result.columns.join(", "),
-        }),
+        });
+    };
+    match result.rows.first().map(|row| row.get(i)) {
+        None => Ok(None),
+        Some(Some(Value::Integer(n))) => u32::try_from(*n)
+            .map(Some)
+            .map_err(|_| malformed(format!("ST_SRID answered {n}"))),
+        Some(other) => Err(malformed(format!("ST_SRID answered {other:?}"))),
     }
 }
 
@@ -365,10 +366,12 @@ fn number(record: &Record, column: &str) -> Result<f64, StudioError> {
     }
 }
 
-/// `ST_X` and `ST_Y` as the server answers them: NULL for a polygon.
+/// `ST_X` and `ST_Y` as the server answers them. Only a point has them: the
+/// server answers NULL for any other kind, shown as a dash because the row
+/// does have a location.
 fn ordinate(record: &Record, column: &str) -> Result<String, StudioError> {
     match record.get(column) {
-        Some(Value::Null) => Ok("NULL".to_string()),
+        Some(Value::Null) => Ok("—".to_string()),
         _ => Ok(number(record, column)?.to_string()),
     }
 }
@@ -394,7 +397,8 @@ fn column(name: &str, numeric: bool) -> ResultColumn {
     }
 }
 
-/// The rows of an analysis page. `matching` is the count read beside it.
+/// The rows of an analysis page. `matching` is the count read before it: a
+/// row that lands between the two reads can make the page longer.
 pub(super) fn analysis_of(
     meta: &Meta,
     req: &AnalysisRequest,
@@ -434,8 +438,8 @@ pub(super) fn analysis_of(
     Ok(AnalysisResult {
         request: req.clone(),
         columns,
+        matching: matching.max(rows.len() as u64),
         rows,
-        matching,
         measure_note: nearby
             .then(|| "Distance in metres · geodesic on the WGS 84 ellipsoid".to_string()),
     })
@@ -655,6 +659,10 @@ mod tests {
         assert_eq!(srid_of(&one(Value::Integer(3857))).ok(), Some(Some(3857)));
         assert_eq!(srid_of(&result(&["srid"], vec![])).ok(), Some(None));
         assert!(srid_of(&one(Value::Null)).is_err());
+        assert!(matches!(
+            srid_of(&result(&["setting"], vec![])),
+            Err(StudioError::UnexpectedColumns { .. })
+        ));
         assert!(srid_of(&one(Value::Integer(-1))).is_err());
         assert!(matches!(
             srid_of(&result(&["setting"], vec![vec![Value::Integer(1)]])),
@@ -971,9 +979,10 @@ mod tests {
                 vec![s("c"), s("Gamma"), square, Value::Null, Value::Null],
             ],
         );
-        let out = analysis_of(&m, &area, &r, 2).expect("rows");
+        let out = analysis_of(&m, &area, &r, 1).expect("rows");
+        assert_eq!(out.matching, 2, "a row landed after the count");
         assert_eq!(out.rows[0].cells, ["a", "Alpha", "10", "50"]);
-        assert_eq!(out.rows[1].cells, ["c", "Gamma", "NULL", "NULL"]);
+        assert_eq!(out.rows[1].cells, ["c", "Gamma", "—", "—"]);
         assert_eq!(
             out.rows[1].at,
             (10.1, 50.1),

@@ -457,6 +457,10 @@ mod tests {
         assert_eq!(ids(&r), ["c", "a"], "nearest first");
         assert_eq!(r.rows[1].cells, ["a", "Alpha", "71695.2"]);
         assert_eq!(r.matching, 2);
+        let mut nearest = nearby(&s, 11.0, 50.0, 80_000.0);
+        nearest.limit = 1;
+        let nearest = svc.spatial_analyze(&nearest).await.expect("runs");
+        assert_eq!(ids(&nearest), ["c"], "the limit keeps the nearest row");
         // The SQL the Query panel shows answers the same rows.
         let shown = svc
             .client(None)
@@ -480,7 +484,7 @@ mod tests {
             .expect("runs");
         assert_eq!(ids(&within), ["a", "c"]);
         assert_eq!(within.rows[0].cells, ["a", "Alpha", "10", "50"]);
-        assert_eq!(within.rows[1].cells, ["c", "Gamma", "NULL", "NULL"]);
+        assert_eq!(within.rows[1].cells, ["c", "Gamma", "—", "—"]);
         assert_eq!(within.matching, 2);
         // A box over part of c: it intersects c, and holds nothing whole.
         let part = Bbox::new(10.015, 50.005, 10.03, 50.02);
@@ -585,12 +589,12 @@ mod tests {
             .spatial_analyze(&nearby(&s, 10.0, 50.0, 100.0))
             .await
             .expect("runs");
-        assert_eq!(ids(&r), ["a"]);
+        assert_eq!((ids(&r), r.matching), (vec!["a"], 1));
         let v = svc
             .spatial_viewport(&view("plain", "geom", Bbox::new(9.0, 49.0, 11.0, 51.0), 10))
             .await
             .expect("viewport");
-        assert_eq!(page_ids(&v), ["a"]);
+        assert_eq!((page_ids(&v), v.layers[0].matching), (vec!["a"], 1));
     }
 
     /// One source in another SRID and one that holds a line must not take
