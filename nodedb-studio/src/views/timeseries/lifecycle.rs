@@ -160,11 +160,11 @@ pub fn LifecycleTab() -> Element {
                 div { class: "empty-state",
                     Ico { icon: Icon::ChartColumn, size: 24 }
                     h2 { "No timeseries collection" }
-                    p { "Lifecycle manages retention and rollups of a native timeseries collection. This database has none. A collection without a TIME_KEY has no lifecycle: explore it in Explore, or create a timeseries collection in the Designer." }
+                    p { "Lifecycle manages retention and rollups of a native timeseries collection. This database has none. A collection without a TIME_KEY has no lifecycle: explore it in Explore, or create a timeseries collection with a statement in the Query workbench." }
                     div { class: "actions",
-                        button { class: "btn", onclick: move |_| { nav.push(Route::Designer {}); },
-                            Ico { icon: Icon::Pencil, size: 16 }
-                            "Open Designer"
+                        button { class: "btn", onclick: move |_| { nav.push(Route::Query {}); },
+                            Ico { icon: Icon::FileCode, size: 16 }
+                            "Open Query"
                         }
                     }
                 }

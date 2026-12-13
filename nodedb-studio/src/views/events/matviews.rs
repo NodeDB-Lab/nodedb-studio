@@ -130,7 +130,7 @@ pub fn MatViewsTab() -> Element {
                             error: state.error_message(),
                             retriable: state.is_retriable(),
                             on_retry: move |_| views.restart(),
-                            empty_message: "This database has no materialized views. Define one in the Designer.",
+                            empty_message: "This database has no materialized views. Define one with a statement in the Query workbench.",
                         }
                         if state.loaded().is_some() {
                             div { class: "list view-list",
@@ -173,7 +173,7 @@ pub fn MatViewsTab() -> Element {
                             button {
                                 class: "btn primary",
                                 disabled: true,
-                                title: "Defining a materialized view is a Designer flow that is not designed yet",
+                                title: "Studio has no form for a new view yet. Define it with a statement in the Query workbench.",
                                 Ico { icon: Icon::Plus, size: 16 }
                                 "New view"
                             }
