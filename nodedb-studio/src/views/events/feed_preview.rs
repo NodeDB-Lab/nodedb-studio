@@ -82,11 +82,19 @@ pub fn PreviewColumn(state: AsyncState<FeedPreview>, open: Vec<String>) -> Eleme
                 retriable: false,
             }
             if let Some(p) = state.loaded() {
-                div { class: "schema-tree", role: "tree", "aria-label": "Event schema",
-                    SchemaTree { nodes: p.schema.clone(), open: open.clone(), parent: String::new(), depth: 0 }
+                if let Some(schema) = p.schema.clone() {
+                    div { class: "schema-tree", role: "tree", "aria-label": "Event schema",
+                        SchemaTree { nodes: schema, open: open.clone(), parent: String::new(), depth: 0 }
+                    }
+                } else {
+                    div { class: "insp-note", "Not reported: the server does not describe a feed's events before the feed exists." }
                 }
                 h3 { class: "section-title", "Sample event" }
-                JsonView { text: p.sample.clone(), class: "sample-json" }
+                if let Some(sample) = p.sample.clone() {
+                    JsonView { text: sample, class: "sample-json" }
+                } else {
+                    div { class: "insp-note", "Not reported." }
+                }
             }
         }
     }
@@ -140,21 +148,29 @@ pub fn ReviewStep(
                             span { "Operations" }
                             span { {d.operations.iter().map(|o| o.label()).collect::<Vec<_>>().join(" · ")} }
                         }
-                        div { class: "kv-row", span { "Filter" } span { class: "mono", if d.filter.trim().is_empty() { "None" } else { "{d.filter.trim()}" } } }
-                        div { class: "kv-row", span { "Projection" } span { class: "mono", if d.projection.trim().is_empty() { "Whole document" } else { "{d.projection.trim()}" } } }
-                        div { class: "kv-row", span { "Before image" } span { if d.before_image { "Included" } else { "Not included" } } }
+                        if d.settings {
+                            div { class: "kv-row", span { "Filter" } span { class: "mono", if d.filter.trim().is_empty() { "None" } else { "{d.filter.trim()}" } } }
+                            div { class: "kv-row", span { "Projection" } span { class: "mono", if d.projection.trim().is_empty() { "Whole document" } else { "{d.projection.trim()}" } } }
+                            div { class: "kv-row", span { "Before image" } span { if d.before_image { "Included" } else { "Not included" } } }
+                        }
                         div { class: "kv-row", span { "Start position" } span { "{d.start.label()}" } }
-                        div { class: "kv-row", span { "Consumer" } span { "{d.alias} · {d.delivery.consumer_label()}" } }
+                        if d.settings {
+                            div { class: "kv-row", span { "Consumer" } span { "{d.alias} · {d.delivery.consumer_label()}" } }
+                        } else {
+                            div { class: "kv-row", span { "Consumer" } span { "{d.delivery.consumer_label()}" } }
+                        }
                         if d.delivery == crate::models::feeds::DeliveryKind::Webhook {
                             div { class: "kv-row", span { "Endpoint" } span { class: "mono", "{d.endpoint}" } }
                         }
-                        div { class: "kv-row", span { "Retries" } span { "{d.backoff.label()}, up to {d.max_retries}" } }
-                        div { class: "kv-row", span { "Retention" } span { "{d.retention} {d.retention_unit.label().to_lowercase()}" } }
+                        if d.settings {
+                            div { class: "kv-row", span { "Retries" } span { "{d.backoff.label()}, up to {d.max_retries}" } }
+                            div { class: "kv-row", span { "Retention" } span { "{d.retention} {d.retention_unit.label().to_lowercase()}" } }
+                        }
                     }
                 }
             }
             div { class: "review-block",
-                h3 { class: "section-title", "Server checks" }
+                h3 { class: "section-title", "Checks" }
                 AsyncView {
                     loading: preview.is_loading(),
                     empty: false,
@@ -189,7 +205,8 @@ pub fn ReviewStep(
                 Ico { icon: Icon::Info, size: 16 }
                 span {
                     strong { "At-least-once delivery. " }
-                    "{d.alias} can receive an event more than once, including after a retry or a replay. Make it duplicate-aware. A delivery acknowledgment is not a Lite sync acknowledgment."
+                    if d.alias.trim().is_empty() { "A consumer" } else { "{d.alias}" }
+                    " can receive an event more than once, including after a retry or a replay. Make it duplicate-aware. A delivery acknowledgment is not a Lite sync acknowledgment."
                 }
             }
         }

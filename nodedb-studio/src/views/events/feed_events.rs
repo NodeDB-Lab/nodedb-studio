@@ -12,15 +12,45 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::clipboard::use_copier;
 use crate::components::icon::{Ico, Icon};
-use crate::models::feeds::{ChangeFeed, FeedEvent, export_jsonl};
+use crate::models::feeds::{ChangeFeed, FeedEvent, TailStart, export_jsonl};
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
+use crate::state::caps::streams::{reads_feed_history, shows_feed_delivery};
 use crate::state::events::EventsUi;
-use crate::state::events::feeds::Notice;
+use crate::state::events::feeds::{Notice, TAIL_LIMIT, TailBusy};
+use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::feed_tasks;
 
 /// How often a running tail reads.
 const POLL: Duration = Duration::from_millis(1500);
+
+/// The most events one read of the tail returns.
+const BATCH: usize = 20;
+
+/// What a running tail does after a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The backend ended the tail.
+    Stop,
+    /// Read again after `POLL`.
+    Wait,
+    /// Read again at once.
+    Again,
+}
+
+/// The step after a read of `read` events and its commit (`None`: an empty
+/// read commits nothing). A full batch leaves more behind: read at once,
+/// before the server evicts what the tail has not read. A failed commit
+/// waits, because the next read returns the same events.
+pub fn next_step(read: usize, commit: Option<&Result<(), StudioError>>) -> Step {
+    match commit {
+        Some(Err(StudioError::Refused { .. })) => Step::Stop,
+        Some(Err(_)) => Step::Wait,
+        Some(Ok(())) | None if read == BATCH => Step::Again,
+        Some(Ok(())) | None => Step::Wait,
+    }
+}
 
 /// The events on screen: what the tail shows, then what the feed retained.
 pub fn displayed(tail_shown: &[FeedEvent], retained: &[FeedEvent]) -> Vec<FeedEvent> {
@@ -33,8 +63,46 @@ pub fn displayed(tail_shown: &[FeedEvent], retained: &[FeedEvent]) -> Vec<FeedEv
     out
 }
 
+/// What the panel says when it shows no event. One empty read is not proof
+/// that a feed has no events: the server can show a change seconds after it
+/// is written.
+pub fn empty_label(history: bool, running: bool) -> &'static str {
+    match (history, running) {
+        (true, _) => "This feed has retained no events.",
+        (false, true) => {
+            "No new events yet. The server can show a change a few seconds after it is written."
+        }
+        (false, false) => {
+            "Start the tail to read this feed's events. This server reads a feed only through Studio's tail."
+        }
+    }
+}
+
+/// Which changes the tail shows, by where it started.
+pub fn since_label(start: TailStart, opened_at: &str) -> String {
+    match start {
+        TailStart::Now => format!(
+            "Showing changes since {opened_at} UTC, when this tail opened. The server still holds earlier changes (up to 24 h or 1,000,000 events), and Studio does not show them."
+        ),
+        TailStart::Oldest => format!(
+            "This tail reads from the oldest change the server still held when it opened at {opened_at} UTC."
+        ),
+    }
+}
+
 /// What the status line says about the tail.
-pub fn status_label(running: bool, stopped_with_events: bool, paused: bool, held: usize) -> String {
+pub fn status_label(
+    busy: Option<TailBusy>,
+    running: bool,
+    stopped_with_events: bool,
+    paused: bool,
+    held: usize,
+) -> String {
+    match busy {
+        Some(TailBusy::Opening) => return "Opening…".to_string(),
+        Some(TailBusy::Stopping) => return "Stopping…".to_string(),
+        None => {}
+    }
     match (running, paused) {
         (true, false) => "Receiving…".to_string(),
         (true, true) => format!("Display paused · {held} new"),
@@ -52,6 +120,10 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
     let mut export_open = use_signal(|| false);
     let epoch = use_memo(move || ui.read().epoch);
     let selected_id = selected.as_ref().map(|f| f.id.clone());
+    let caps = use_caps();
+    // Without a history read, the tail is the only read of a feed.
+    let history = reads_feed_history(caps.as_ref());
+    let offers_delivery = shows_feed_delivery(caps.as_ref());
 
     // The retained events of the selected feed.
     let mut retained = {
@@ -79,19 +151,66 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             let session = session();
             async move {
                 let Some(session) = session else { return };
+                // A Stop or a new Start can land during any wait: then this
+                // loop writes nothing more.
+                let ours = {
+                    let session = session.clone();
+                    move || ui.peek().tail.holds(&session)
+                };
+                let mut step = Step::Wait;
                 loop {
-                    tokio::time::sleep(POLL).await;
-                    match backend.read_feed_events(&session, 20).await {
+                    if step == Step::Wait {
+                        tokio::time::sleep(POLL).await;
+                    }
+                    let read = backend.read_feed_events(&session, BATCH).await;
+                    if !ours() {
+                        return;
+                    }
+                    match read {
                         Ok(events) => {
-                            if !events.is_empty() {
-                                // Commit only what this read delivered.
-                                let _ = backend.commit_feed_offsets(&session).await;
+                            let read = events.len();
+                            {
+                                let mut w = ui.write();
+                                w.tail.error = None;
+                                w.tail.receive(events);
                             }
-                            let mut w = ui.write();
-                            w.tail.error = None;
-                            w.tail.receive(events);
+                            // Commit only once the events are on screen, and
+                            // never after an empty read. A commit this loop
+                            // drops leaves the events to be read again, and
+                            // `receive` shows each once.
+                            let commit = match read {
+                                0 => None,
+                                _ => Some(backend.commit_feed_offsets(&session).await),
+                            };
+                            if !ours() {
+                                return;
+                            }
+                            step = next_step(read, commit.as_ref());
+                            if let Some(Err(e)) = commit {
+                                let mut w = ui.write();
+                                if step == Step::Stop {
+                                    w.tail.stop();
+                                    w.tail.error = Some(e.to_string());
+                                    return;
+                                }
+                                w.tail.error = Some(format!(
+                                    "The tail read events but could not commit its position: {e} It reads them again and shows each once."
+                                ));
+                            }
                         }
-                        Err(e) => ui.write().tail.error = Some(e.to_string()),
+                        // The backend no longer holds this tail: stop here.
+                        Err(e @ StudioError::Refused { .. }) => {
+                            let mut w = ui.write();
+                            w.tail.stop();
+                            w.tail.error = Some(e.to_string());
+                            return;
+                        }
+                        Err(e) => {
+                            step = Step::Wait;
+                            ui.write().tail.error = Some(format!(
+                                "The tail could not read: {e} The events below are from before the error."
+                            ));
+                        }
                     }
                 }
             }
@@ -99,7 +218,13 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
     }
 
     let state = resource_state(&retained);
-    let retained_events: Vec<FeedEvent> = state.loaded().cloned().unwrap_or_default();
+    // A server without a history read answers `Unsupported`: the panel then
+    // shows only what the tail read.
+    let retained_events: Vec<FeedEvent> = if history {
+        state.loaded().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let (tail, chosen_event) = {
         let u = ui.read();
         (u.tail.clone(), u.selected_event.clone())
@@ -111,7 +236,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         .filter(|id| events.iter().any(|e| &e.id == id))
         .or_else(|| events.first().map(|e| e.id.clone()));
     let running = own_tail && tail.running();
+    let busy = ui.read().busy;
     let label = status_label(
+        busy,
         running,
         own_tail && !tail.shown.is_empty(),
         own_tail && tail.paused,
@@ -160,8 +287,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                     onclick: {
                         let backend = backend.clone();
                         move |_| {
+                            if !feed_tasks::claim(ui, TailBusy::Stopping) { return; }
                             let backend = backend.clone();
-                            spawn_forever(async move { feed_tasks::stop_tail(ui, backend).await });
+                            spawn_forever(async move { feed_tasks::stop_claimed(ui, backend).await });
                         }
                     },
                     Ico { icon: Icon::Square, size: 16 }
@@ -170,19 +298,37 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             } else {
                 button {
                     class: "btn",
-                    disabled: selected.is_none(),
-                    title: "Open a Studio session on {feed_name}, starting at the latest event",
+                    disabled: selected.is_none() || busy.is_some(),
+                    title: "Open a Studio session on {feed_name}, starting after the newest change",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
+                            if !feed_tasks::claim(ui, TailBusy::Opening) { return; }
                             let backend = backend.clone();
-                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id).await });
+                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Now).await });
                         }
                     },
                     Ico { icon: Icon::Play, size: 16 }
                     "Start tail"
+                }
+                button {
+                    class: "btn",
+                    disabled: selected.is_none() || busy.is_some(),
+                    title: "Open a Studio session on {feed_name}, starting at the oldest change the server still holds",
+                    onclick: {
+                        let backend = backend.clone();
+                        let id = selected_id.clone();
+                        move |_| {
+                            let Some(id) = id.clone() else { return };
+                            if !feed_tasks::claim(ui, TailBusy::Opening) { return; }
+                            let backend = backend.clone();
+                            spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Oldest).await });
+                        }
+                    },
+                    Ico { icon: Icon::History, size: 16 }
+                    "Start from the oldest retained change"
                 }
             }
             button {
@@ -257,19 +403,26 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 }
             }
         }
+        if own_tail && !history && !tail.opened_at.is_empty() {
+            div { class: "insp-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
+        }
         if let Some(e) = tail.error.clone() {
             div { class: "callout warn notice-line", role: "alert",
                 Ico { icon: Icon::TriangleAlert, size: 16 }
-                span { class: "notice-text", "The tail could not read: {e} The events below are from before the error." }
+                span { class: "notice-text", "{e}" }
             }
         }
-        AsyncView {
-            loading: state.is_loading(),
-            empty: state.is_empty() && shown_by_tail.is_empty(),
-            error: state.error_message(),
-            retriable: state.is_retriable(),
-            on_retry: move |_| retained.restart(),
-            empty_message: "This feed has retained no events.",
+        if history {
+            AsyncView {
+                loading: state.is_loading(),
+                empty: state.is_empty() && shown_by_tail.is_empty(),
+                error: state.error_message(),
+                retriable: state.is_retriable(),
+                on_retry: move |_| retained.restart(),
+                empty_message: empty_label(true, running),
+            }
+        } else if events.is_empty() {
+            div { class: "async-empty", "{empty_label(false, running)}" }
         }
         if !events.is_empty() {
             div { class: "dt-wrap",
@@ -279,7 +432,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             th { "Received (UTC)" }
                             th { "Operation" }
                             th { "Record" }
-                            th { "Delivery" }
+                            if offers_delivery {
+                                th { "Delivery" }
+                            }
                         }
                     }
                     tbody {
@@ -309,7 +464,12 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                                         td { class: "mono", "{e.received_at}" }
                                         td { "{e.op.label()}" }
                                         td { class: "mono", "{e.record_id}" }
-                                        td { StatusText { tone: e.delivery.tone(), text: e.delivery.label().to_string() } }
+                                        if offers_delivery {
+                                            match e.delivery {
+                                                Some(d) => rsx! { td { StatusText { tone: d.tone(), text: d.label().to_string() } } },
+                                                None => rsx! { td { class: "muted", "Not reported" } },
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -322,8 +482,11 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             Ico { icon: Icon::Info, size: 16 }
             span {
                 "Display pause does not stop delivery."
-                if tail.skipped > 0 {
+                if own_tail && tail.skipped > 0 {
                     " {tail.skipped} events were not held while the display was paused."
+                }
+                if own_tail && tail.dropped > 0 {
+                    " {tail.dropped} earlier events were read and are no longer shown. The panel keeps the newest {TAIL_LIMIT}."
                 }
             }
         }
@@ -340,7 +503,10 @@ mod tests {
     async fn tail_events_sit_above_the_retained_ones_without_repeats() {
         let svc = MockConnectionService::ready();
         let retained = svc.recent_events("feed_01").await.expect("events");
-        let session = svc.open_feed_session("feed_01").await.expect("session");
+        let session = svc
+            .open_feed_session("feed_01", crate::models::feeds::TailStart::Now)
+            .await
+            .expect("session");
         let live = svc.read_feed_events(&session, 2).await.expect("read");
         let all = displayed(&live, &retained);
         assert_eq!(all.len(), 5);
@@ -350,10 +516,54 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_tail_never_says_the_feed_has_no_events() {
+        for running in [true, false] {
+            let text = empty_label(false, running);
+            assert!(!text.contains("no events"), "{text}");
+            assert!(!text.contains("retained"), "{text}");
+        }
+        assert!(empty_label(false, true).starts_with("No new events yet"));
+    }
+
+    #[test]
+    fn the_panel_says_where_the_tail_started() {
+        let now = since_label(TailStart::Now, "13:40:04");
+        assert!(now.starts_with("Showing changes since 13:40:04 UTC, when this tail opened."));
+        assert!(now.contains("Studio does not show them"));
+        assert!(since_label(TailStart::Oldest, "13:40:04").contains("oldest"));
+    }
+
+    /// After a read: stop when the backend ended the tail, read again at
+    /// once after a full batch, and wait otherwise. A failed commit waits:
+    /// the next read returns the same events.
+    #[test]
+    fn the_tail_stops_waits_or_reads_again_by_what_the_read_did() {
+        let refused = || -> Result<(), StudioError> {
+            Err(StudioError::Refused {
+                reason: "ended".into(),
+            })
+        };
+        let failed = || -> Result<(), StudioError> { Err(StudioError::NotConnected) };
+        assert_eq!(next_step(BATCH, Some(&Ok(()))), Step::Again);
+        assert_eq!(next_step(BATCH - 1, Some(&Ok(()))), Step::Wait);
+        assert_eq!(next_step(0, None), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&failed())), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&refused())), Step::Stop);
+        assert_eq!(next_step(1, Some(&refused())), Step::Stop);
+    }
+
+    #[test]
     fn the_status_names_every_tail_state() {
-        assert_eq!(status_label(true, true, false, 0), "Receiving…");
-        assert_eq!(status_label(true, true, true, 4), "Display paused · 4 new");
-        assert_eq!(status_label(false, true, false, 0), "Tail stopped");
-        assert_eq!(status_label(false, false, false, 0), "Not tailing");
+        assert_eq!(status_label(None, true, true, false, 0), "Receiving…");
+        assert_eq!(
+            status_label(None, true, true, true, 4),
+            "Display paused · 4 new"
+        );
+        assert_eq!(status_label(None, false, true, false, 0), "Tail stopped");
+        assert_eq!(status_label(None, false, false, false, 0), "Not tailing");
+        let opening = Some(TailBusy::Opening);
+        assert_eq!(status_label(opening, false, true, false, 0), "Opening…");
+        let stopping = Some(TailBusy::Stopping);
+        assert_eq!(status_label(stopping, false, true, false, 0), "Stopping…");
     }
 }

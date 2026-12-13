@@ -143,8 +143,8 @@ mod tests {
         .await
         .expect("applies");
         let after = svc.consumer_groups("topic_01").await.expect("groups");
-        assert_eq!(after[0].offsets[1].committed, 80);
-        assert_eq!(after[0].offsets[0].committed, 98);
+        assert_eq!(after[0].offsets()[1].committed, 80);
+        assert_eq!(after[0].offsets()[0].committed, 98);
     }
 
     #[tokio::test]

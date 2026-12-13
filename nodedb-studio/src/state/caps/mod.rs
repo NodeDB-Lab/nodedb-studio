@@ -6,4 +6,6 @@
 //! turns every flag on. The client-backed backend sets them for the server
 //! it talks to.
 
+pub mod jobs;
+pub mod streams;
 pub mod timeseries;

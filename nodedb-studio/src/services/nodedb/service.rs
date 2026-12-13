@@ -18,6 +18,7 @@ use nodedb_types::protocol::AuthMethod as WireAuth;
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
+use crate::services::nodedb::feeds::tail::Tail;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
@@ -53,6 +54,13 @@ pub struct NodeDbConnectionService {
     /// signed-in user, each filed under its database.
     // ponytail: memory only, like `libraries`.
     pub(super) dashboards: RefCell<HashMap<LibraryKey, Dashboards>>,
+    /// Studio's open tails on change feeds, by `FeedSession::id`. Each
+    /// keeps its own client, so it outlives a database pick or a connect.
+    pub(super) tails: RefCell<HashMap<u64, Tail>>,
+    /// The feeds a tail close runs on. An open of one waits: the server
+    /// orders the close's DROP and the open's CREATE of a group by its own
+    /// lock, not by the order Studio sends them.
+    pub(super) closing: RefCell<HashSet<String>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
@@ -126,6 +134,11 @@ impl Session {
     /// Forget `database`'s client: the next call opens a fresh one.
     pub fn drop_client(&mut self, database: &str) {
         self.clients.remove(database);
+    }
+
+    /// Forget `client`, whichever database holds it. Another client stays.
+    pub fn drop_this_client(&mut self, client: &Rc<NativeClient>) {
+        self.clients.retain(|_, c| !Rc::ptr_eq(c, client));
     }
 
     /// `database`, or the session's database when blank.
@@ -599,24 +612,27 @@ mod tests {
     async fn stub_events_reads_and_session_are_not_connected() {
         let svc = NodeDbConnectionService::default();
         let session = FeedSession {
+            id: 1,
             feed: "feed_01".into(),
             group: "studio_feed_01".into(),
+            others: Vec::new(),
         };
         assert!(matches!(
-            svc.open_feed_session("feed_01").await,
+            svc.open_feed_session("feed_01", crate::models::feeds::TailStart::Now)
+                .await,
             Err(StudioError::NotConnected)
         ));
         assert!(matches!(
             svc.read_feed_events(&session, 10).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.commit_feed_offsets(&session).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.close_feed_session(&session).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.change_feeds().await,
@@ -633,7 +649,7 @@ mod tests {
         ));
         assert!(matches!(
             svc.notify_channels().await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Unsupported { .. })
         ));
     }
 

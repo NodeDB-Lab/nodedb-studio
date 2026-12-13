@@ -4,13 +4,13 @@
 //! three retained events on `sales_changes`, and a warehouse webhook that
 //! retried one of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::feed_history::{attempts, consumers, retained, upcoming};
 use crate::models::feeds::draft::FeedDraft;
 use crate::models::feeds::{
-    Backoff, ChangeFeed, ChangeOp, DeliveryAttempt, DeliveryKind, FeedConsumer, FeedEvent,
-    FeedState, StartPosition,
+    Backoff, ChangeFeed, ChangeOp, DeliveryAttempt, DeliveryKind, FeedConsumer, FeedDelivery,
+    FeedEvent, FeedSettings, FeedState, StartPosition, TailStart,
 };
 use crate::services::error::StudioError;
 
@@ -31,21 +31,44 @@ fn feed(
         database: DATABASE.to_string(),
         collection: collection.to_string(),
         operations: ChangeOp::ALL.to_vec(),
-        filter: String::new(),
-        projection: String::new(),
-        before_image: false,
-        delivery,
-        consumer: consumer.to_string(),
-        endpoint: endpoint.map(str::to_string),
-        state,
-        error: None,
-        checkpoint: checkpoint_for(name),
-        backoff: Backoff::Exponential,
-        max_retries: 10,
-        retention_hours: 168,
-        start: StartPosition::SnapshotThenTail,
-        revision: 4,
+        delivery: Some(FeedDelivery {
+            kind: delivery,
+            consumer: consumer.to_string(),
+            endpoint: endpoint.map(str::to_string),
+            state,
+            error: None,
+            checkpoint: checkpoint_for(name),
+        }),
+        settings: Some(FeedSettings {
+            filter: String::new(),
+            projection: String::new(),
+            before_image: false,
+            backoff: Backoff::Exponential,
+            max_retries: 10,
+            retention_hours: 168,
+            start: StartPosition::SnapshotThenTail,
+            revision: 4,
+        }),
     }
+}
+
+/// The delivery every seeded feed has. The mock reports it for each feed.
+fn delivery_of(feed: &mut ChangeFeed) -> Result<&mut FeedDelivery, StudioError> {
+    let id = feed.id.clone();
+    feed.delivery.as_mut().ok_or(StudioError::UnknownObject {
+        kind: "feed delivery",
+        id,
+    })
+}
+
+/// The settings every seeded feed has. The mock reports them for each feed.
+fn settings_of(feed: &ChangeFeed) -> Result<&FeedSettings, StudioError> {
+    feed.settings
+        .as_ref()
+        .ok_or_else(|| StudioError::UnknownObject {
+            kind: "feed settings",
+            id: feed.id.clone(),
+        })
 }
 
 pub fn seeded_feeds() -> Vec<ChangeFeed> {
@@ -58,8 +81,10 @@ pub fn seeded_feeds() -> Vec<ChangeFeed> {
         Some("crm.acme.test/hooks/customers"),
         FeedState::Error,
     );
-    customers.checkpoint = "…5c2".to_string();
-    customers.error = Some("The endpoint answered HTTP 503 on the last 9 attempts.".to_string());
+    if let Some(d) = customers.delivery.as_mut() {
+        d.checkpoint = "…5c2".to_string();
+        d.error = Some("The endpoint answered HTTP 503 on the last 9 attempts.".to_string());
+    }
     let mut changes = feed(
         1,
         "sales_changes",
@@ -69,7 +94,9 @@ pub fn seeded_feeds() -> Vec<ChangeFeed> {
         Some("events.acme.test/sales"),
         FeedState::Running,
     );
-    changes.checkpoint = "…d81".to_string();
+    if let Some(d) = changes.delivery.as_mut() {
+        d.checkpoint = "…d81".to_string();
+    }
     let mut audit = feed(
         2,
         "sales_audit",
@@ -79,7 +106,9 @@ pub fn seeded_feeds() -> Vec<ChangeFeed> {
         None,
         FeedState::Paused,
     );
-    audit.checkpoint = "…a07".to_string();
+    if let Some(d) = audit.delivery.as_mut() {
+        d.checkpoint = "…a07".to_string();
+    }
     vec![changes, audit, customers]
 }
 
@@ -104,6 +133,8 @@ pub struct FeedStore {
     extra_consumers: BTreeMap<String, Vec<FeedConsumer>>,
     committed: BTreeMap<String, usize>,
     read_end: BTreeMap<String, usize>,
+    /// Feeds whose tail started at the oldest retained event.
+    from_oldest: BTreeSet<String>,
 }
 
 impl FeedStore {
@@ -114,6 +145,7 @@ impl FeedStore {
             extra_consumers: BTreeMap::new(),
             committed: BTreeMap::new(),
             read_end: BTreeMap::new(),
+            from_oldest: BTreeSet::new(),
         }
     }
 
@@ -162,18 +194,22 @@ impl FeedStore {
     fn apply(feed: &mut ChangeFeed, draft: &FeedDraft) {
         feed.name = draft.name.trim().to_string();
         feed.operations = draft.operations.clone();
-        feed.filter = draft.filter.trim().to_string();
-        feed.projection = draft.projection.trim().to_string();
-        feed.before_image = draft.before_image;
-        feed.delivery = draft.delivery;
-        feed.consumer = draft.alias.trim().to_string();
-        feed.endpoint = match draft.delivery {
-            DeliveryKind::Webhook => Some(display_endpoint(&draft.endpoint)),
-            DeliveryKind::ClientSubscription => None,
-        };
-        feed.backoff = draft.backoff;
-        feed.max_retries = draft.max_retries_value().unwrap_or(feed.max_retries);
-        feed.retention_hours = draft.retention_hours().unwrap_or(feed.retention_hours);
+        if let Some(d) = feed.delivery.as_mut() {
+            d.kind = draft.delivery;
+            d.consumer = draft.alias.trim().to_string();
+            d.endpoint = match draft.delivery {
+                DeliveryKind::Webhook => Some(display_endpoint(&draft.endpoint)),
+                DeliveryKind::ClientSubscription => None,
+            };
+        }
+        if let Some(s) = feed.settings.as_mut() {
+            s.filter = draft.filter.trim().to_string();
+            s.projection = draft.projection.trim().to_string();
+            s.before_image = draft.before_image;
+            s.backoff = draft.backoff;
+            s.max_retries = draft.max_retries_value().unwrap_or(s.max_retries);
+            s.retention_hours = draft.retention_hours().unwrap_or(s.retention_hours);
+        }
     }
 
     pub fn create(&mut self, draft: &FeedDraft) -> Result<ChangeFeed, StudioError> {
@@ -189,8 +225,10 @@ impl FeedStore {
             FeedState::Running,
         );
         feed.database = draft.database().to_string();
-        feed.start = draft.start;
-        feed.revision = 1;
+        if let Some(s) = feed.settings.as_mut() {
+            s.start = draft.start;
+            s.revision = 1;
+        }
         Self::apply(&mut feed, draft);
         self.next += 1;
         self.feeds.push(feed.clone());
@@ -203,7 +241,7 @@ impl FeedStore {
         revision: u64,
         draft: &FeedDraft,
     ) -> Result<ChangeFeed, StudioError> {
-        let stored = self.find(id)?.revision;
+        let stored = settings_of(self.find(id)?)?.revision;
         if stored != revision {
             return Err(StudioError::StaleRevision {
                 object: format!("change feed `{}`", self.find(id)?.name),
@@ -219,7 +257,9 @@ impl FeedStore {
             }
         })?;
         Self::apply(feed, draft);
-        feed.revision += 1;
+        if let Some(s) = feed.settings.as_mut() {
+            s.revision += 1;
+        }
         // The consumer list is derived from the feed again.
         self.extra_consumers.remove(id);
         Ok(feed.clone())
@@ -233,13 +273,16 @@ impl FeedStore {
                 id: id.to_string(),
             }
         })?;
-        feed.state = if paused {
+        let d = delivery_of(feed)?;
+        d.state = if paused {
             FeedState::Paused
         } else {
             FeedState::Running
         };
-        feed.error = None;
-        feed.revision += 1;
+        d.error = None;
+        if let Some(s) = feed.settings.as_mut() {
+            s.revision += 1;
+        }
         Ok(feed.clone())
     }
 
@@ -251,11 +294,32 @@ impl FeedStore {
         Ok(())
     }
 
+    /// Start a tail on `id` at `start`, with a fresh cursor.
+    pub fn open(&mut self, id: &str, start: TailStart) -> Result<(), StudioError> {
+        self.find(id)?;
+        self.reset(id);
+        match start {
+            TailStart::Now => {}
+            TailStart::Oldest => {
+                self.from_oldest.insert(id.to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Up to `limit` events from the committed cursor. Reading never moves it.
     pub fn peek(&self, id: &str, limit: usize) -> Result<Vec<FeedEvent>, StudioError> {
+        let feed = self.find(id)?;
         let start = self.committed.get(id).copied().unwrap_or(0);
-        Ok(upcoming(self.find(id)?)
+        // The retained events are newest first: a tail reads oldest first.
+        let held = if self.from_oldest.contains(id) {
+            retained(feed).into_iter().rev().collect()
+        } else {
+            Vec::new()
+        };
+        Ok(held
             .into_iter()
+            .chain(upcoming(feed))
             .skip(start)
             .take(limit)
             .collect())
@@ -276,6 +340,7 @@ impl FeedStore {
     pub fn reset(&mut self, id: &str) {
         self.committed.remove(id);
         self.read_end.remove(id);
+        self.from_oldest.remove(id);
     }
 }
 
@@ -289,11 +354,12 @@ mod tests {
         let rows: Vec<_> = feeds
             .iter()
             .map(|f| {
+                let d = f.delivery.as_ref().expect("reported");
                 (
                     f.name.as_str(),
                     f.collection.as_str(),
-                    f.delivery.label(),
-                    f.state.label(),
+                    d.kind.label(),
+                    d.state.label(),
                 )
             })
             .collect();
@@ -318,7 +384,7 @@ mod tests {
                     e.received_at.as_str(),
                     e.op.label(),
                     e.record_id.as_str(),
-                    e.delivery.label(),
+                    e.delivery.expect("reported").label(),
                 )
             })
             .collect();
@@ -389,7 +455,7 @@ mod tests {
         let f = s.create(&d).expect("creates");
         assert_eq!(f.id, "feed_04");
         assert_eq!(
-            f.endpoint.as_deref(),
+            f.delivery.and_then(|d| d.endpoint).as_deref(),
             Some("warehouse.example.com/webhooks/sales")
         );
         assert_eq!(s.consumers(&f.id).expect("consumers").len(), 1);
@@ -403,24 +469,33 @@ mod tests {
     fn a_stale_edit_is_refused() {
         let mut s = FeedStore::seeded();
         let feed = s.list().remove(0);
+        let revision = feed.settings.as_ref().expect("reported").revision;
         let mut d = FeedDraft::of(&feed);
         d.max_retries = "3".into();
         assert!(matches!(
-            s.update(&feed.id, feed.revision - 1, &d),
+            s.update(&feed.id, revision - 1, &d),
             Err(StudioError::StaleRevision { .. })
         ));
-        let saved = s.update(&feed.id, feed.revision, &d).expect("saves");
-        assert_eq!((saved.max_retries, saved.revision), (3, feed.revision + 1));
+        let saved = s.update(&feed.id, revision, &d).expect("saves");
+        let settings = saved.settings.expect("reported");
+        assert_eq!((settings.max_retries, settings.revision), (3, revision + 1));
     }
 
     #[test]
     fn pausing_changes_delivery_and_resuming_clears_the_error() {
         let mut s = FeedStore::seeded();
         assert_eq!(
-            s.set_paused("feed_01", true).expect("pauses").state,
-            FeedState::Paused
+            s.set_paused("feed_01", true)
+                .expect("pauses")
+                .delivery
+                .map(|d| d.state),
+            Some(FeedState::Paused)
         );
-        let resumed = s.set_paused("feed_03", false).expect("resumes");
+        let resumed = s
+            .set_paused("feed_03", false)
+            .expect("resumes")
+            .delivery
+            .expect("reported");
         assert_eq!((resumed.state, resumed.error), (FeedState::Running, None));
     }
 }

@@ -13,9 +13,11 @@ use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
 use crate::models::feeds::ChangeFeed;
 use crate::routes::tabs::EventsTab;
 use crate::services::backend::Backend;
+use crate::state::caps::streams::{edits_feed_settings, shows_feed_delivery};
 use crate::state::connection::ActiveConnection;
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::FeedEditor;
+use crate::state::gates::use_caps;
 use crate::state::workspace::Surface;
 use crate::views::events::common::{NoticeLine, StatusText};
 use crate::views::events::feed_details::FeedDetails;
@@ -39,8 +41,9 @@ pub fn matching<'a>(
         .iter()
         .filter(|f| collection.is_none_or(|c| f.collection == c))
         .filter(|f| {
+            let delivery = f.delivery.as_ref().map_or("", |d| d.kind.label());
             needle.is_empty()
-                || [&f.name, &f.collection, f.delivery.label()]
+                || [f.name.as_str(), f.collection.as_str(), delivery]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&needle))
         })
@@ -67,6 +70,9 @@ pub fn FeedsTab() -> Element {
     let events = use_context::<EventsUi>();
     let mut ui = events.feeds;
     let epoch = use_memo(move || ui.read().epoch);
+    let caps = use_caps();
+    let settings = edits_feed_settings(caps.as_ref());
+    let delivery = shows_feed_delivery(caps.as_ref());
 
     let mut feeds = {
         let backend = backend.clone();
@@ -183,7 +189,7 @@ pub fn FeedsTab() -> Element {
                                 class: "btn primary",
                                 title: "Create a change feed on {new_source}",
                                 onclick: move |_| {
-                                    ui.write().editor = Some(FeedEditor::create(&new_source));
+                                    ui.write().editor = Some(FeedEditor::create(&new_source, settings));
                                 },
                                 Ico { icon: Icon::Plus, size: 16 }
                                 "Change feed"
@@ -208,8 +214,10 @@ pub fn FeedsTab() -> Element {
                                         tr {
                                             th { "Name" }
                                             th { "Collection" }
-                                            th { "Delivery" }
-                                            th { "State" }
+                                            if delivery {
+                                                th { "Delivery" }
+                                                th { "State" }
+                                            }
                                         }
                                     }
                                     tbody {
@@ -218,6 +226,7 @@ pub fn FeedsTab() -> Element {
                                                 key: "{f.id}",
                                                 feed: (*f).clone(),
                                                 selected: selected_id.read().as_deref() == Some(f.id.as_str()),
+                                                delivery,
                                             }
                                         }
                                     }
@@ -258,7 +267,7 @@ pub fn FeedsTab() -> Element {
 }
 
 #[component]
-fn FeedRow(feed: ChangeFeed, selected: bool) -> Element {
+fn FeedRow(feed: ChangeFeed, selected: bool, delivery: bool) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let ui = use_context::<EventsUi>().feeds;
     let id = feed.id.clone();
@@ -282,8 +291,18 @@ fn FeedRow(feed: ChangeFeed, selected: bool) -> Element {
             },
             td { class: "key", "{feed.name}" }
             td { "{feed.collection}" }
-            td { "{feed.delivery.label()}" }
-            td { StatusText { tone: feed.state.tone(), text: feed.state.label().to_string() } }
+            if delivery {
+                match feed.delivery.as_ref() {
+                    Some(d) => rsx! {
+                        td { "{d.kind.label()}" }
+                        td { StatusText { tone: d.state.tone(), text: d.state.label().to_string() } }
+                    },
+                    None => rsx! {
+                        td { class: "muted", "Not reported" }
+                        td { class: "muted", "Not reported" }
+                    },
+                }
+            }
         }
     }
 }

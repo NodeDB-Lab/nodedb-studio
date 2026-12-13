@@ -407,7 +407,7 @@ mod backend_tests {
 /// The studio is mounted once per scope. Proven on the mounted `App` with
 /// the mock: the old studio's signals are gone after each scope change.
 #[cfg(test)]
-mod scope_tests {
+pub(crate) mod scope_tests {
     use std::rc::Rc;
 
     use dioxus::dioxus_core::NoOpMutations;
@@ -426,20 +426,20 @@ mod scope_tests {
     use crate::state::query::{QueryWorkspace, RunState};
     use crate::state::ui::ModalKind;
 
-    const CONNECTION: &str = "staging-cluster";
+    pub(crate) const CONNECTION: &str = "staging-cluster";
 
-    fn mount() -> VirtualDom {
+    pub(crate) fn mount() -> VirtualDom {
         let mut dom = VirtualDom::new(App).with_root_context(PersistMode::Off);
         dom.rebuild_in_place();
         dom
     }
 
-    fn at_app<T: Clone + 'static>(dom: &VirtualDom) -> T {
+    pub(crate) fn at_app<T: Clone + 'static>(dom: &VirtualDom) -> T {
         dom.in_scope(ScopeId::APP, consume_context::<T>)
     }
 
     /// A context the studio provides, read from any scope inside it.
-    fn in_studio<T: Clone + 'static>(dom: &VirtualDom) -> Option<T> {
+    pub(crate) fn in_studio<T: Clone + 'static>(dom: &VirtualDom) -> Option<T> {
         (0..10_000).map(ScopeId).find_map(|id| {
             dom.get_scope(id)?;
             dom.in_scope(id, try_consume_context::<T>)
@@ -447,7 +447,7 @@ mod scope_tests {
     }
 
     /// Connect as the connector does: the seam, then `apply_connect`.
-    async fn connect(dom: &mut VirtualDom, name: &str, fail: bool) {
+    pub(crate) async fn connect(dom: &mut VirtualDom, name: &str, fail: bool) {
         let backend: Rc<dyn Backend> = at_app(dom);
         let saved = backend.list_connections().await.expect("the mock lists");
         let entry = saved.iter().find(|c| c.name == name).expect("saved");

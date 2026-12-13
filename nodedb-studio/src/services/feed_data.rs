@@ -12,7 +12,9 @@
 use async_trait::async_trait;
 
 use crate::models::feeds::draft::{FeedDraft, FeedPreview};
-use crate::models::feeds::{ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession};
+use crate::models::feeds::{
+    ChangeFeed, DeliveryAttempt, FeedConsumer, FeedEvent, FeedSession, TailStart,
+};
 use crate::services::error::StudioError;
 
 #[async_trait(?Send)]
@@ -50,9 +52,13 @@ pub trait FeedData {
     /// Delete the feed, its consumers, and their checkpoints.
     async fn delete_feed(&self, id: &str) -> Result<(), StudioError>;
 
-    /// Open a Studio-owned consumer group on `feed`. Pair with
-    /// `close_feed_session`.
-    async fn open_feed_session(&self, feed: &str) -> Result<FeedSession, StudioError>;
+    /// Open a Studio-owned consumer group on `feed`, reading from `start`.
+    /// Pair with `close_feed_session`.
+    async fn open_feed_session(
+        &self,
+        feed: &str,
+        start: TailStart,
+    ) -> Result<FeedSession, StudioError>;
 
     /// Up to `limit` events from the session's cursor. Idempotent.
     async fn read_feed_events(
@@ -146,31 +152,45 @@ mod tests {
         let svc = MockConnectionService::ready();
         svc.set_feed_paused("feed_01", true).await.expect("pauses");
         let feeds = svc.change_feeds().await.expect("feeds");
-        assert_eq!(feeds[0].state, FeedState::Paused);
+        assert_eq!(
+            feeds[0].delivery.as_ref().map(|d| d.state),
+            Some(FeedState::Paused)
+        );
     }
 
     #[tokio::test]
     async fn the_tail_never_changes_server_delivery() {
         let svc = MockConnectionService::ready();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         svc.read_feed_events(&s, 10).await.expect("read");
         svc.commit_feed_offsets(&s).await.expect("commit");
         svc.close_feed_session(&s).await.expect("close");
         let feeds = svc.change_feeds().await.expect("feeds");
-        assert_eq!(feeds[0].state, FeedState::Running);
-        assert_eq!(feeds[0].checkpoint, "…d81");
+        let d = feeds[0]
+            .delivery
+            .as_ref()
+            .expect("the mock reports delivery");
+        assert_eq!(d.state, FeedState::Running);
+        assert_eq!(d.checkpoint, "…d81");
     }
 
     #[tokio::test]
     async fn session_group_is_studio_scoped() {
         let svc = MockConnectionService::ready();
         let s = svc
-            .open_feed_session("feed_01")
+            .open_feed_session("feed_01", TailStart::Now)
             .await
             .expect("session opens");
         assert_eq!(s.group, "studio_feed_01");
         assert_eq!(s.feed, "feed_01");
-        assert!(svc.open_feed_session("feed_99").await.is_err());
+        assert!(
+            svc.open_feed_session("feed_99", TailStart::Now)
+                .await
+                .is_err()
+        );
     }
 
     /// Reads do not advance the cursor: two reads without a commit return the
@@ -178,7 +198,10 @@ mod tests {
     #[tokio::test]
     async fn reads_are_idempotent_until_committed() {
         let svc = MockConnectionService::ready();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         let first = svc.read_feed_events(&s, 10).await.expect("first read");
         let second = svc.read_feed_events(&s, 10).await.expect("second read");
         assert_eq!(first, second, "an uncommitted re-read must be identical");
@@ -188,7 +211,10 @@ mod tests {
     #[tokio::test]
     async fn commit_advances_past_the_batch() {
         let svc = MockConnectionService::ready();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         let first = svc.read_feed_events(&s, 3).await.expect("first read");
         svc.commit_feed_offsets(&s).await.expect("commit");
         let after = svc
@@ -199,10 +225,35 @@ mod tests {
         assert_ne!(first, after, "commit must advance the cursor");
     }
 
+    /// A tail from now never shows what the feed held before it opened. A
+    /// tail from the oldest change starts with the oldest one held.
+    #[tokio::test]
+    async fn a_tail_starts_now_or_at_the_oldest_retained_change() {
+        let svc = MockConnectionService::ready();
+        let held = svc.recent_events("feed_01").await.expect("retained");
+        let now = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("opens");
+        let read = svc.read_feed_events(&now, 50).await.expect("reads");
+        assert!(read.iter().all(|e| !held.iter().any(|h| h.id == e.id)));
+        svc.close_feed_session(&now).await.expect("closes");
+        let oldest = svc
+            .open_feed_session("feed_01", TailStart::Oldest)
+            .await
+            .expect("opens");
+        let read = svc.read_feed_events(&oldest, 50).await.expect("reads");
+        assert_eq!(read.first().map(|e| &e.id), held.last().map(|e| &e.id));
+        assert_eq!(read.len(), held.len() + 8, "then what arrived after");
+    }
+
     #[tokio::test]
     async fn limit_is_respected() {
         let svc = MockConnectionService::ready();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         assert!(svc.read_feed_events(&s, 2).await.expect("read").len() <= 2);
     }
 
@@ -211,11 +262,17 @@ mod tests {
     #[tokio::test]
     async fn close_resets_the_cursor_for_the_next_session() {
         let svc = MockConnectionService::ready();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         let first = svc.read_feed_events(&s, 3).await.expect("first read");
         svc.commit_feed_offsets(&s).await.expect("commit");
         svc.close_feed_session(&s).await.expect("close");
-        let s2 = svc.open_feed_session("feed_01").await.expect("reopened");
+        let s2 = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("reopened");
         let again = svc
             .read_feed_events(&s2, 3)
             .await
@@ -227,7 +284,7 @@ mod tests {
     async fn commit_and_close_succeed_even_when_reads_error() {
         let svc = MockConnectionService::erroring();
         let s = svc
-            .open_feed_session("feed_01")
+            .open_feed_session("feed_01", TailStart::Now)
             .await
             .expect("open is not a read");
         assert!(
@@ -241,7 +298,10 @@ mod tests {
     #[tokio::test]
     async fn an_empty_read_delivers_no_events() {
         let svc = MockConnectionService::empty();
-        let s = svc.open_feed_session("feed_01").await.expect("session");
+        let s = svc
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("session");
         assert!(
             svc.read_feed_events(&s, 10)
                 .await
@@ -256,7 +316,10 @@ mod tests {
     #[tokio::test]
     async fn erroring_read_then_commit_does_not_skip_events_once_reads_recover() {
         let erroring = MockConnectionService::erroring();
-        let s = erroring.open_feed_session("feed_01").await.expect("open");
+        let s = erroring
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("open");
         assert!(erroring.read_feed_events(&s, 10).await.is_err());
         erroring.commit_feed_offsets(&s).await.expect("commit");
         let recovered = erroring.with_shared_state(MockBehavior::Ready);
@@ -274,7 +337,10 @@ mod tests {
     #[tokio::test]
     async fn empty_read_then_commit_does_not_skip_events_once_reads_recover() {
         let empty = MockConnectionService::empty();
-        let s = empty.open_feed_session("feed_01").await.expect("open");
+        let s = empty
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("open");
         assert!(
             empty
                 .read_feed_events(&s, 10)

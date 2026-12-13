@@ -141,6 +141,8 @@ mod tests {
             credentials: true,
             explain_analyze: true,
             timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::all(),
+            jobs: crate::state::caps::jobs::JobsCaps::all(),
+            streams: crate::state::caps::streams::StreamsCaps::all(),
         }
     }
 

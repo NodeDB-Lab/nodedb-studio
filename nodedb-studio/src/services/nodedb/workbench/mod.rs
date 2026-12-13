@@ -8,3 +8,4 @@ pub mod conn;
 pub mod secret;
 pub mod sql;
 pub mod tx;
+pub(in crate::services::nodedb) use base::render_cell;
