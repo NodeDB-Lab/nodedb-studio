@@ -6,6 +6,7 @@
 //! which the Query page shares.
 
 use crate::models::workbench::console::{ConsoleReply, HistoryEntry, HistoryWindow, Protocol};
+use crate::services::nodedb::workbench::secret::redacted;
 
 /// One command and what it answered, in transcript order.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,14 +78,15 @@ impl ConsoleState {
         self.entries.clear();
     }
 
-    /// Add a finished command to the transcript.
+    /// Add a finished command to the transcript. A person copies and exports
+    /// the transcript, so a typed password does not enter it.
     pub fn push(&mut self, protocol: Protocol, text: &str, outcome: Result<ConsoleReply, String>) {
         let id = self.next_id;
         self.next_id += 1;
         self.entries.push(ConsoleEntry {
             id,
             protocol,
-            text: text.trim().to_string(),
+            text: redacted(text.trim()),
             outcome,
         });
         self.epoch += 1;
@@ -150,6 +152,20 @@ mod tests {
         assert!(s.entries.is_empty());
         s.push(Protocol::Sql, "SELECT 3;", Ok(reply()));
         assert_eq!(s.entries[0].id, 3, "an id is never reused");
+    }
+
+    #[test]
+    fn a_typed_password_does_not_enter_the_transcript() {
+        let mut s = ConsoleState::default();
+        for outcome in [Ok(reply()), Err("refused".into())] {
+            s.push(
+                Protocol::Sql,
+                "CREATE USER bob WITH PASSWORD 'pw-1'",
+                outcome,
+            );
+        }
+        assert!(s.entries.iter().all(|e| !e.text.contains("pw-1")));
+        assert!(s.entries[0].text.starts_with("CREATE USER bob"));
     }
 
     #[test]

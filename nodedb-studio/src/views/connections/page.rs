@@ -235,7 +235,7 @@ pub fn ConnectionManager() -> Element {
                                         },
                                     }
                                     div { class: "dt-footer",
-                                        "{list.len()} saved connections"
+                                        "Saved connections: {list.len()}"
                                     }
                                 }
                             }
@@ -290,6 +290,8 @@ pub fn ConnectionManager() -> Element {
                                         }
                                     }
                                 }
+                            } else {
+                                div { class: "async-empty", "Select a connection to see its details." }
                             }
                         }
                     }

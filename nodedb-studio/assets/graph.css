@@ -141,7 +141,7 @@
 .graph-inspector .kv-row { min-height: 34px; }
 .graph-inspector .kv-row > :last-child { font-size: var(--fs-sm); }
 .graph-actions { margin-top: 12px; }
-.graph-actions > .btn { flex: 1 1 0; padding: 0 8px; }
+.graph-actions > .btn { flex: 1 1 auto; padding: 0 8px; }
 .graph-inspector .callout { margin-top: 12px; }
 .inspector-note.padded { padding: 16px; }
 .path-title { display: flex; align-items: center; gap: 8px; }

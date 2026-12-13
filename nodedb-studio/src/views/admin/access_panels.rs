@@ -125,14 +125,7 @@ pub fn MembershipBody(
             let mut rows: Vec<(String, String, Option<u32>, bool)> = a
                 .memberships
                 .iter()
-                .map(|m| {
-                    (
-                        m.database.clone(),
-                        m.role.clone(),
-                        Some(m.collections),
-                        false,
-                    )
-                })
+                .map(|m| (m.database.clone(), m.role.clone(), m.collections, false))
                 .collect();
             for c in &u.staged {
                 if let AccessChange::AddMembership {
@@ -191,6 +184,8 @@ pub fn MembershipBody(
                     for db in databases {
                         {
                             let group: Vec<_> = rows.iter().filter(|r| r.0 == db).collect();
+                            // A role on every collection covers the others.
+                            let all = group.iter().any(|r| r.2.is_none() && !r.3);
                             let count: u32 = group.iter().filter_map(|r| r.2).sum();
                             // An empty database: the roles are not tied to one.
                             let every = db.is_empty();
@@ -203,7 +198,9 @@ pub fn MembershipBody(
                                         span { class: "muted", "Database" }
                                         strong { "{db}" }
                                     }
-                                    span { class: "muted", "({count} " if count == 1 { "collection" } else { "collections" } ")" }
+                                    span { class: "muted",
+                                        if all { "(every collection)" } else if count == 1 { "(1 collection)" } else { "({count} collections)" }
+                                    }
                                     InfoTip {
                                         text: if every {
                                             "A role is not tied to a database: it applies in each database the principal can open. The count covers the collections the roles below grant on, in any database.".to_string()
@@ -236,7 +233,8 @@ pub fn MembershipBody(
                                                         td {
                                                             match n {
                                                                 Some(n) => rsx! { "{n} " if *n == 1 { "collection" } else { "collections" } },
-                                                                None => rsx! { span { class: "badge amber", "Staged" } },
+                                                                None if *is_new => rsx! { span { class: "badge amber", "Staged" } },
+                                                                None => rsx! { "Every collection" },
                                                             }
                                                             if gone {
                                                                 span { class: "badge amber", "Removal staged" }

@@ -239,7 +239,7 @@ pub fn NodesTab() -> Element {
                                 }
                             }
                             div { class: "dt-footer",
-                                "{counts.0} members · {counts.1} active, as node {on} holds them"
+                                "Members: {counts.0} · {counts.1} active, as node {on} holds them"
                             }
                         }
                     }

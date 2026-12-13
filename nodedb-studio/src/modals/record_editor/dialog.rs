@@ -187,7 +187,7 @@ pub fn RecordEditorDialog() -> Element {
                                     class: "input",
                                     value: "{e.id}",
                                     readonly: !insert || reviewing,
-                                    placeholder: "Assigned by the server",
+                                    placeholder: if e.needs_key() { "Required" } else { "Assigned by the server" },
                                     oninput: move |ev| {
                                         if let Some(open) = editor.write().as_mut() {
                                             open.id = ev.value();

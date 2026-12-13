@@ -305,16 +305,20 @@ pub fn SeriesDetails(
     let order = schema
         .default_sort
         .as_ref()
-        .map(|(f, d)| format!("{f} {}", if *d { "desc" } else { "asc" }))
-        .unwrap_or_default();
+        .map(|(f, d)| format!("{f} {}", if *d { "desc" } else { "asc" }));
     let when = record
         .get(&time_key)
         .map(|v| time_label(v, offset))
         .unwrap_or_default();
+    // A series has no key: its id is Studio's own, and means nothing to read.
+    let title = match &schema.id_field {
+        Some(_) => format!("Row {}", record.id),
+        None => when.clone(),
+    };
     rsx! {
         div { class: "inspector",
             div { class: "inspector-head split",
-                h3 { class: "inspector-title", "Row {record.id}" }
+                h3 { class: "inspector-title", "{title}" }
                 Stepper { prev, next }
             }
             div { class: "time-key",
@@ -341,7 +345,9 @@ pub fn SeriesDetails(
                 div { class: "kv-row", span { "Collection" } span { "{collection.name}" } }
                 div { class: "kv-row", span { "Storage type" } span { "{collection.profile.storage_label()}" } }
                 div { class: "kv-row", span { "Event time field" } span { "{time_key} ({zone})" } }
-                div { class: "kv-row", span { "Order by" } span { "{order}" } }
+                if let Some(order) = order {
+                    div { class: "kv-row", span { "Order by" } span { "{order}" } }
+                }
             }
             h4 { class: "inspector-section", "Permissions" }
             if let Some(a) = access.as_ref() {

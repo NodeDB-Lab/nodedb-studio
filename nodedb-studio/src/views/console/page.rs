@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::components::async_view::resource_state;
@@ -113,12 +114,15 @@ pub fn ConsolePage() -> Element {
         }
     });
 
-    // Keep the newest line in view.
+    // Keep the newest line in view. An effect runs after the new lines are
+    // on screen; a resource scrolls before, to the old end.
     let end = use_signal(|| None::<Rc<MountedData>>);
-    let _scroll = use_resource(move || async move {
+    use_effect(move || {
         let _count = state.read().entries.len();
         if let Some(el) = end.read().clone() {
-            let _ = el.scroll_to(ScrollBehavior::Instant).await;
+            spawn_forever(async move {
+                let _ = el.scroll_to(ScrollBehavior::Instant).await;
+            });
         }
     });
 

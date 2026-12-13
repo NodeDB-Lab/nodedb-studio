@@ -33,7 +33,7 @@ use crate::views::timeseries::notice::TsNotice;
 use crate::views::timeseries::panel_editor::PanelEditorSheet;
 
 const SURFACE: Surface = Surface::Timeseries(TimeseriesTab::Dashboards);
-const LIBRARY_SIZE: PanelSize = PanelSize::width(300.0, 240.0, 420.0);
+const LIBRARY_SIZE: PanelSize = PanelSize::width(320.0, 240.0, 420.0);
 
 #[component]
 pub fn DashboardsTab() -> Element {

@@ -1,0 +1,3 @@
+disallowed-types = [
+    { path = "nodedb_client::NativeClient", reason = "it sends a statement again when the answer is lost, so a write can run twice: use services::nodedb::client::NativeClient" },
+]

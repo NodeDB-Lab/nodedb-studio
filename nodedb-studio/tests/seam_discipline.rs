@@ -348,3 +348,96 @@ fn views_components_and_modals_never_use_use_action() {
         violations.join("\n")
     );
 }
+
+/// Every `.rs` file under `src`, as (path from `src`, text without its
+/// `#[cfg(test)] mod tests`). Files that are test modules whole are left out.
+fn shipped_sources() -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src, &mut files);
+    assert!(!files.is_empty(), "no .rs files under {}", src.display());
+    files
+        .iter()
+        .filter(|f| !f.ends_with("live.rs") && !f.ends_with("tests.rs"))
+        .filter_map(|f| {
+            let rel = f.strip_prefix(&src).ok()?.to_string_lossy();
+            let text = fs::read_to_string(f).ok()?;
+            let shipped = text.split("#[cfg(test)]\nmod tests").next()?;
+            Some((rel.replace('\\', "/"), shipped.to_string()))
+        })
+        .collect()
+}
+
+/// The names of the types in `text` that derive `Debug` and hold a secret in
+/// a plain `String`.
+fn printable_secrets(text: &str) -> Vec<String> {
+    const NAMES: &[&str] = &["password", "passphrase", "secret", "api_key"];
+    let mut found = Vec::new();
+    let (mut derives, mut inside) = (false, None);
+    for line in text.lines() {
+        let code = code_part(line).trim();
+        if let Some(name) = &inside {
+            let (field, kind) = code.split_once(':').unwrap_or_default();
+            let field = field.rsplit(' ').next().unwrap_or_default();
+            if NAMES.contains(&field) && kind.contains("String") {
+                found.push(format!("{name}.{field}"));
+            }
+            if line == "}" {
+                (derives, inside) = (false, None);
+            }
+        } else if code.starts_with("#[derive(") {
+            derives = code.contains("Debug");
+        } else if let Some((_, rest)) = code.split_once("struct ") {
+            let name = rest.split([' ', '<', '(', ';']).next().unwrap_or_default();
+            inside = (derives && code.ends_with('{')).then(|| name.to_string());
+            derives = false;
+        }
+    }
+    found
+}
+
+/// A derived `Debug` prints every field, so a password in a `String` reaches
+/// a log line through one `{:?}`. `Secret` in `models/admin/password.rs`
+/// redacts itself.
+#[test]
+fn no_type_that_derives_debug_holds_a_secret_as_text() {
+    let leaks = "#[derive(Clone, Debug)]\nstruct A {\n    pub password: Option<String>,\n}\n";
+    let safe = "#[derive(Debug)]\nstruct B {\n    password: Secret,\n}\nstruct C {\n    secret: String,\n}\n";
+    assert_eq!(printable_secrets(leaks), ["A.password"]);
+    assert!(printable_secrets(safe).is_empty());
+
+    let found: Vec<String> = shipped_sources()
+        .iter()
+        .flat_map(|(rel, text)| {
+            printable_secrets(text)
+                .into_iter()
+                .map(move |f| format!("{rel}: {f}"))
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "a secret in a String, in a type that derives Debug. Use `Secret`, or write `Debug` by hand:\n{}",
+        found.join("\n")
+    );
+}
+
+/// On NodeDB 0.7.0, `CREATE COLLECTION` over the name of a dropped collection
+/// deletes its data for good, unless it runs inside a transaction. The
+/// Designer sends it that way, so no other code builds one.
+#[test]
+fn only_the_designer_builds_a_create_collection() {
+    let found: Vec<String> = shipped_sources()
+        .iter()
+        .filter(|(rel, _)| rel != "models/designer/ddl.rs" && !rel.starts_with("data/mock/"))
+        .flat_map(|(rel, text)| {
+            text.lines()
+                .filter(|l| code_part(l).contains("\"CREATE COLLECTION"))
+                .map(move |l| format!("{rel}: {}", l.trim()))
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "a CREATE COLLECTION outside the Designer can delete a dropped collection's data:\n{}",
+        found.join("\n")
+    );
+}

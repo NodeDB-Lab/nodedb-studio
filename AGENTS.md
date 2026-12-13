@@ -96,6 +96,8 @@ of auth kind, user name, host, port and whether TLS is required
 (`services/nodedb/saved.rs`). Every write reads the file again and changes one entry, so
 two Studio windows keep each other's entries. A file that
 cannot be parsed is never overwritten: the list errors until the user fixes it.
+macOS asks for the login keychain password after every rebuild, because an
+unsigned build gets a new signature each time. Use a throwaway login there.
 `NodeDbConnectionService::default()` has no disk and no keychain, and the tests
 use it. `PersistMode::Off` also gives the memory-only service.
 
@@ -113,9 +115,31 @@ Shared SQL helpers (identifiers, quoted names, string literals) live in
 `services/nodedb/sql.rs`.
 Statements go through `NativeClient` in `services/nodedb/client.rs`, never
 through `nodedb_client::NativeClient`: that one sends a statement again when the
-answer is lost, so a write can run twice.
+answer is lost, so a write can run twice (`clippy.toml` enforces it).
 A Studio-side refusal uses `StudioError::Refused`, and a feature the server
 lacks uses `StudioError::Unsupported`, never a hand-built client error.
+
+Rules from bugs found on a real server. The build checks the ones that name a test:
+
+- **Send the text you checked.** Split the final statement again and refuse it
+  when the parts differ, as `designer/apply.rs` does.
+- **Refuse a filter the server reads differently.** Say why. Never show its
+  empty answer as "no match".
+- **Claim only what was read back.** When the server does not report a
+  property, the screen says so. It never says "holds all" or "applied".
+- **A lost answer is "unknown"**, never "failed".
+- **An error text carries no statement to run** on an object Studio cannot show it
+  made. The one exception is `UNDROP COLLECTION`.
+- **Each source on a screen carries its own error.** One bad source does not
+  empty the others.
+- **A task that outlives its dialog or form** checks that the same form is
+  still open before it writes there.
+- **No `.await` between a session swap and the return of `connect`.**
+- **A secret travels in `Secret`** (`models/admin/password.rs`), never in a
+  `String` that a derived `Debug` prints (`tests/seam_discipline.rs`).
+- **Only the Designer builds a `CREATE COLLECTION`.** Over a dropped name it
+  deletes that collection's data (`tests/seam_discipline.rs`).
+- **A bug found becomes a check**: a lint, a test or a type. A line here comes last.
 
 ## Project structure
 
@@ -164,8 +188,8 @@ scripts/            screenshot capture + PR diff report (CI: .github/workflows/s
   closures over existing handlers.
 - **Forms submit by default in 0.7** — call `e.prevent_default()` in `onsubmit`.
 - **Never block the main thread.** CPU work → `std::thread::spawn`; async IO →
-  `use_resource` / `use_action`; event-handler tasks → `spawn_forever` (never
-  scope-bound `spawn(` in views, components, or modals).
+  `use_resource`; event-handler tasks → `spawn_forever` (never scope-bound
+  `spawn(` or `use_action` in views, components, or modals).
 - Views, components, and modals read data only through the `Backend` seam, never
   `data::mock` or `services::mock`; connect through `apply_connect`.
   `tests/seam_discipline.rs` enforces both.

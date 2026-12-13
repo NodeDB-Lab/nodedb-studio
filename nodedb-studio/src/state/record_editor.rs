@@ -175,13 +175,15 @@ impl RecordEditor {
         }
     }
 
-    /// An Insert dialog with a template of the required fields.
+    /// An Insert dialog with a template of the required fields. The key is
+    /// not one of them: it has its own box.
     pub fn insert(collection: &str, profile: Profile, schema: CollectionSchema) -> Self {
         let template: Value = Value::Object(
             schema
                 .fields
                 .iter()
                 .filter(|f| f.required && !matches!(f.ty, FieldType::Vector { .. }))
+                .filter(|f| Some(&f.name) != schema.id_field.as_ref())
                 .map(|f| (f.name.clone(), blank(f.ty)))
                 .collect(),
         );
@@ -227,7 +229,25 @@ impl RecordEditor {
         for (k, v) in &self.held {
             map.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        // A blank key is no key: the server stores "" as one.
+        if let (EditorMode::Insert, Some(key)) = (self.mode, &self.schema.id_field)
+            && map.get(key).is_some_and(|v| match v {
+                Value::Null => true,
+                Value::String(s) => s.trim().is_empty(),
+                _ => false,
+            })
+        {
+            map.remove(key);
+        }
         Ok(Value::Object(map))
+    }
+
+    /// Whether the person must give the new record's key. The server assigns
+    /// one only in a schemaless collection, and a series has none.
+    pub fn needs_key(&self) -> bool {
+        self.mode == EditorMode::Insert
+            && self.schema.id_field.is_some()
+            && !matches!(self.profile, Profile::Document | Profile::Vector)
     }
 
     /// The stored record as it compares: vectors held back on both sides.
@@ -258,6 +278,18 @@ impl RecordEditor {
             }
         };
         let mut out = violations(self.profile.enforces_schema(), &self.schema.fields, &draft);
+        if let (EditorMode::Insert, Some(key), Value::Object(m)) =
+            (self.mode, &self.schema.id_field, &draft)
+            && !m.contains_key(key)
+        {
+            out.retain(|v| v.field != *key);
+            if self.needs_key() && self.insert_id().is_none() {
+                out.push(Violation {
+                    field: key.clone(),
+                    message: "is required: type it in Document ID".to_string(),
+                });
+            }
+        }
         if let (EditorMode::Edit, Some(stored), Some(id_field)) =
             (&self.mode, &self.stored, &self.schema.id_field)
         {
@@ -428,10 +460,30 @@ mod tests {
     fn an_insert_template_holds_the_required_fields_and_everything_is_added() {
         let schema = collection_schema("orders").expect("schema");
         let e = RecordEditor::insert("orders", Profile::DocumentStrict, schema);
-        assert!(e.text.contains("\"order_id\""));
+        assert!(e.text.contains("\"customer_id\""));
         assert!(!e.text.contains("\"items\""));
         assert!(e.insert_id().is_none());
         assert!(e.changes().iter().all(|c| c.before.is_none()));
+    }
+
+    /// The server stores "" as a key, so Studio never sends one.
+    #[test]
+    fn an_insert_never_sends_a_blank_key() {
+        let schema = collection_schema("orders").expect("schema");
+        let mut e = RecordEditor::insert("orders", Profile::DocumentStrict, schema);
+        let asks = |e: &RecordEditor| e.problems().iter().any(|p| p.field == "order_id");
+        assert!(asks(&e) && !e.can_review());
+        e.text = e.text.replacen('{', "{\n  \"order_id\": \" \",", 1);
+        let Value::Object(draft) = e.draft().expect("draft") else {
+            panic!("an object");
+        };
+        assert!(!draft.contains_key("order_id") && asks(&e));
+        e.id = "o900".into();
+        assert!(!asks(&e));
+
+        let schema = collection_schema("users").expect("schema");
+        let e = RecordEditor::insert("users", Profile::Document, schema);
+        assert!(!e.needs_key() && !e.problems().iter().any(|p| p.field == "id"));
     }
 
     #[test]

@@ -252,7 +252,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
     let export_count = events.len();
 
     rsx! {
-        div { class: "toolbar nowrap",
+        div { class: "toolbar",
             label { class: "toolbar-select",
                 span { class: "sr-only", "Feed" }
                 select {
@@ -422,7 +422,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 empty_message: empty_label(true, running),
             }
         } else if events.is_empty() {
-            div { class: "async-empty", "{empty_label(false, running)}" }
+            div { class: "async-empty",
+                if selected.is_none() { "Select a change feed to read its events." } else { "{empty_label(false, running)}" }
+            }
         }
         if !events.is_empty() {
             div { class: "dt-wrap",

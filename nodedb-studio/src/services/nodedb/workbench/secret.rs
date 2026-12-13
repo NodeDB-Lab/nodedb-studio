@@ -123,7 +123,7 @@ pub(in crate::services::nodedb) fn bears_secret(sql: &str) -> bool {
 /// `sql` as history keeps it: a statement that bears a secret keeps its
 /// keywords and object name, and the rest becomes `<redacted>`. The server
 /// keeps a statement it cannot parse the same way.
-pub(in crate::services::nodedb) fn redacted(sql: &str) -> String {
+pub(crate) fn redacted(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut at = 0;
     for (stmt, end, _) in secret_statements(sql) {

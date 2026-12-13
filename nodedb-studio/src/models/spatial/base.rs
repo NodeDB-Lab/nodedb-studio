@@ -157,6 +157,14 @@ pub struct LayerPage {
 }
 
 impl LayerPage {
+    /// The box around the features read.
+    pub fn extent(&self) -> Option<Bbox> {
+        self.features
+            .iter()
+            .filter_map(|f| f.shape.bbox())
+            .reduce(Bbox::union)
+    }
+
     /// Whether the limit cut features the box holds.
     pub fn capped(&self) -> bool {
         self.matching > self.features.len() as u64 + self.undrawn

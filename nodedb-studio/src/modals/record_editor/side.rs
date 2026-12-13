@@ -14,6 +14,8 @@ pub fn ValidationPanel(editor: RecordEditor) -> Element {
     let edit = editor.mode == EditorMode::Edit;
     let id_line = if edit {
         "Immutable"
+    } else if editor.needs_key() {
+        "Required"
     } else {
         "Typed or assigned by the server"
     };
