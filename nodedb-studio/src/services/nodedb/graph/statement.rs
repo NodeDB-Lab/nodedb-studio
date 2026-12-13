@@ -52,7 +52,7 @@ pub(super) fn match_statement(
     if pattern.hops.iter().any(|h| (h.min, h.max) != (1, 1)) {
         return Err(StudioError::Unsupported {
             what: "drawing a variable-length hop: NodeDB 0.7.0 returns the nodes it walks, not \
-                   its edges. Write one hop per step, or run the query in Query."
+                   its edges. Write one or two single hops, or run the query in Query."
                 .to_string(),
         });
     }
@@ -63,6 +63,37 @@ pub(super) fn match_statement(
         let first = if var.is_empty() { None } else { index(var) };
         format!("n{}", first.unwrap_or(i))
     };
+    // NodeDB 0.7.0 drops matches without an error unless they all sit around
+    // one node. On the edges a->b->c->d, `MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->
+    // (d)` answers no row, and so does `(a:L)-[:R]->(b)-[:R]->(c)` for most
+    // labelled nodes. Checked live against a reference matcher: one or two
+    // relationships are right, and so is a label on a node that each touches.
+    let mut labelled: Vec<String> = (0..pattern.nodes.len())
+        .filter(|&i| pattern.nodes[i].label.is_some())
+        .map(name)
+        .collect();
+    labelled.dedup();
+    let hops = pattern.hops.len();
+    let lost = if hops > 2 {
+        Some(
+            "a pattern of more than two relationships: NodeDB 0.7.0 leaves out matches without an error. Write at most two, then expand a node",
+        )
+    } else if labelled.len() > 1
+        || labelled
+            .iter()
+            .any(|n| (0..hops).any(|h| name(h) != *n && name(h + 1) != *n))
+    {
+        Some(
+            "these node labels: NodeDB 0.7.0 leaves out matches without an error unless one node has a label and every relationship touches it. Keep at most that label",
+        )
+    } else {
+        None
+    };
+    if let Some(what) = lost {
+        return Err(StudioError::Unsupported {
+            what: what.to_string(),
+        });
+    }
 
     let mut params = vec![Value::String(ident(graph, "graph")?.to_string())];
     let mut text = String::from("MATCH ");
@@ -212,14 +243,14 @@ mod tests {
     #[test]
     fn a_pattern_is_written_again_from_its_parts() {
         let m = written(
-            "MATCH (u:User)-[:POSTED]->(p)<-[]-(t:Topic {name: \"db\"}) \
+            "MATCH (u)-[:POSTED]->(p:Post)<-[]-(t {name: \"db\"}) \
              WHERE u.country = 'MY' AND p.score >= 2.5 AND u.age > 30 RETURN u LIMIT 10",
             50,
         )
         .expect("writes");
         assert_eq!(
             m.sql,
-            "MATCH (n0:User)-[e0:POSTED]->(n1)<-[e1]-(n2:Topic) IN $1 \
+            "MATCH (n0)-[e0:POSTED]->(n1:Post)<-[e1]-(n2) IN $1 \
              WHERE n2.name = $2 AND n0.country = $3 AND n1.score >= $4 AND n0.age > $5 \
              RETURN n0, n1, n2, e0, id(e0) AS i0, e1, id(e1) AS i1 LIMIT 11"
         );
@@ -367,6 +398,31 @@ mod tests {
             cap("MATCH (a)-->(b) RETURN a LIMIT 900000", usize::MAX),
             MAX_MATCHES
         );
+    }
+
+    #[test]
+    fn a_pattern_the_server_loses_matches_of_is_unsupported() {
+        for p in [
+            "(a)-->(b)-->(c)-->(d)",
+            "(a:L)-->(b)-->(c)",
+            "(a)-->(b)<--(c:L)",
+            "(a:L)-->(b:L)",
+            "(a)-->(b:L)-->(c:L)",
+        ] {
+            let sent = written(&format!("MATCH {p} RETURN a"), 5);
+            assert!(
+                matches!(sent, Err(StudioError::Unsupported { .. })),
+                "{p}: {sent:?}"
+            );
+        }
+        for p in [
+            "(a:L)-->(b)",
+            "(a)<--(b:L)",
+            "(a)-->(b:L)<--(c)",
+            "(a:L)-->(b)-->(a)",
+        ] {
+            assert!(written(&format!("MATCH {p} RETURN a"), 5).is_ok(), "{p}");
+        }
     }
 
     #[test]

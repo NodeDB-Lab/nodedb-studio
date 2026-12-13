@@ -133,9 +133,6 @@ async fn live_graph_cypher_draws_exactly_the_matches() {
     ] {
         assert_eq!(edges(&run(text, 50).await), want, "{text}");
     }
-    let cycle = run("MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c)-[:KNOWS]->(d)-[:KNOWS]->(a) WHERE a.age = 30 RETURN a", 50).await;
-    assert_eq!(nodes(&cycle), ["alice", "bob", "carol", "dave"]);
-    assert_eq!(cycle.edges.len(), 5);
 }
 
 #[tokio::test]
@@ -251,6 +248,66 @@ async fn live_graph_a_missing_graph_is_an_error_not_an_empty_result() {
     }
     let listed = svc.graph_bindings().await.expect("lists");
     assert!(listed.iter().all(|b| b.name != name));
+}
+
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_graph_labels_turns_opposite_edges_and_loops() {
+    let svc = live().await;
+    let name = "studio_probe_g_shapes";
+    let c = svc.client(None).expect("a client");
+    let mut statements = vec![
+        format!("DROP COLLECTION IF EXISTS {name}"),
+        format!("CREATE COLLECTION {name}"),
+        // A label sits on the node, not on the graph, so the id is this
+        // test's own.
+        "GRAPH LABEL 'shapes_a' AS 'Person'".to_string(),
+    ];
+    for (from, label, to) in [
+        ("shapes_a", "FOLLOWS", "b"),
+        ("b", "BLOCKS", "shapes_a"),
+        ("c", "FOLLOWS", "b"),
+        ("c", "FOLLOWS", "c"),
+    ] {
+        statements.push(format!(
+            "GRAPH INSERT EDGE IN '{name}' FROM '{from}' TO '{to}' TYPE '{label}'"
+        ));
+    }
+    for sql in statements {
+        c.query(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    for (pattern, want) in [
+        ("(a:Person)-->(b)", &["shapes_a|FOLLOWS|b"][..]),
+        // Out, then back in: two edges that meet at `b`.
+        (
+            "(a)-[:FOLLOWS]->(b)<-[:FOLLOWS]-(c)",
+            &["c|FOLLOWS|b", "shapes_a|FOLLOWS|b"],
+        ),
+        (
+            "(a)-->(b:Person)-->(c)",
+            &["b|BLOCKS|shapes_a", "shapes_a|FOLLOWS|b"],
+        ),
+        (
+            "(a)-[:FOLLOWS]->(b)-[:BLOCKS]->(a)",
+            &["b|BLOCKS|shapes_a", "shapes_a|FOLLOWS|b"],
+        ),
+        (
+            "(a)-->(b)",
+            &[
+                "b|BLOCKS|shapes_a",
+                "c|FOLLOWS|b",
+                "c|FOLLOWS|c",
+                "shapes_a|FOLLOWS|b",
+            ],
+        ),
+    ] {
+        let query = format!("MATCH {pattern} RETURN a");
+        let found = svc.run_cypher(name, &query, 50).await;
+        let found = found.unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        assert_eq!(edges(&found), want, "{pattern}");
+    }
+    let near = svc.expand_node(name, "c", 25).await.expect("reads");
+    assert_eq!(edges(&near), ["c|FOLLOWS|b", "c|FOLLOWS|c"]);
 }
 
 /// `v` on three records: a text, a whole number an `f64` rounds, and a
