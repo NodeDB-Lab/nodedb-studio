@@ -11,9 +11,10 @@ NodeDB has eight peer engines: Document (schemaless), Document (strict), Key-Val
 
 ## Status
 
-Studio implements every screen of the Calm Workbench design. Each screen reads and writes through typed models and mock data. No network or database I/O exists yet.
+Studio works against a NodeDB 0.7.0 server. A screen or tab that the server cannot serve stays hidden.
 
-- **Backend seam:** Every call goes through the per-domain backend traits. The mock implementation answers every call. The real-client stub returns `StudioError::NotConnected`.
+- **Backend seam:** Every call goes through the per-domain backend traits. The NodeDB client answers by default. `NODEDB_STUDIO_BACKEND=mock` answers from sample data instead, with no server.
+- **Connections:** Saved connections live in `connections.json`. Passwords and tokens live only in the OS keychain.
 - **Changes:** Schema, access, policy, config, backup, cluster, sync, lifecycle, and backfill changes show a review before they apply.
 - **Revision check:** Every write sends the revision its read or review saw. The backend refuses a stale revision.
 - **Panels:** Drag a divider to resize a panel. Show or hide panels from the View menu. A hidden panel keeps its filters, selection, and size.
@@ -76,6 +77,7 @@ This is a Cargo workspace. The app is the `nodedb-studio` member crate. It requi
 
 ```bash
 cargo run -p nodedb-studio      # opens the desktop window (1440x900)
+NODEDB_STUDIO_BACKEND=mock cargo run -p nodedb-studio   # the same, on sample data
 cargo build --release           # binary at target/release/nodedb-studio
 cargo nextest run               # runs the tests; install with: cargo install cargo-nextest --locked
 cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -98,7 +100,7 @@ nodedb-client = { path = "../nodedb/nodedb-client" }
 nodedb-types  = { path = "../nodedb/nodedb-types" }
 ```
 
-Adjust the paths if your NodeDB checkout lives elsewhere. Make sure the version pinned in `Cargo.toml` matches your local NodeDB workspace version. Studio imports both crates for typed values and errors, such as `nodedb_types::Value` and `nodedb_client::NodeDbError`. It enables no `native` feature, so no network transport builds.
+Adjust the paths if your NodeDB checkout lives elsewhere. Make sure the version pinned in `Cargo.toml` matches your local NodeDB workspace version. Studio imports both crates for typed values and errors, such as `nodedb_types::Value` and `nodedb_client::NodeDbError`.
 
 ## Project structure
 
@@ -122,7 +124,7 @@ nodedb-studio/                       repository root
         │   ├── backend.rs           Backend: composes the domain traits
         │   ├── *_data.rs            one trait per domain (17 files)
         │   ├── mock/                MockConnectionService: implements every trait
-        │   └── nodedb/              NodeDbConnectionService: stub that returns NotConnected
+        │   └── nodedb/              NodeDbConnectionService: the NodeDB client behind every trait
         ├── data/mock/               all mock fixtures: one folder per domain, plus connections.rs and transfer.rs
         ├── state/                   signals: workspace, persist, panel_registry,
         │                            preferences, ui, and one module per screen
@@ -173,14 +175,12 @@ pub trait ExplorerData {
 
 The seam works as follows:
 
-- `app.rs` provides one `Rc<dyn Backend>`: `use_context_provider(|| Rc::new(MockConnectionService::ready()) as Rc<dyn Backend>)`.
+- `app.rs` provides one `Rc<dyn Backend>`: the NodeDB client, or the mock when `NODEDB_STUDIO_BACKEND=mock`.
 - A screen calls `use_context::<Rc<dyn Backend>>()` and calls the method it needs.
 - `src/services/mock/` implements every domain trait on `MockConnectionService`. Its data comes from `src/data/mock/`.
-- `src/services/nodedb/` holds a stub for each trait on `NodeDbConnectionService`. Every method returns `StudioError::NotConnected`. The app does not construct this type yet.
+- `src/services/nodedb/` implements every domain trait on `NodeDbConnectionService`, over the `nodedb-client` crate. A call that NodeDB 0.7.0 cannot serve returns `StudioError::Unsupported`.
 
-To add a domain, add its trait file, extend the `Backend` bound, and implement the trait on the mock and the stub. Existing methods do not change.
-
-To connect a real client, implement the stub methods with client calls. Then construct the real type in `app.rs` in place of the mock. Map each `use_resource` result into `AsyncState`.
+To add a domain, add its trait file, extend the `Backend` bound, and implement the trait on both services. Existing methods do not change. Map each `use_resource` result into `AsyncState`.
 
 ## License
 

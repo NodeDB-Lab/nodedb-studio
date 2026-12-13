@@ -79,15 +79,16 @@ binary counts as a `dx` bundle and loads no stylesheet. Scenes live in
 
 ## Backends
 
-The mock is the default. CI, the tests, and the screenshot scenes use only the mock.
+The real backend is the default and needs a NodeDB 0.7.0 server. The screenshot
+scenes, and every test that mounts `App`, use the mock: put `BackendKind::Mock` in the root context.
 
-Run the app on the real backend, against a NodeDB 0.7.0 server:
+Run the app on the mock's sample data, with no server:
 
 ```bash
-NODEDB_STUDIO_BACKEND=native cargo run -p nodedb-studio
+NODEDB_STUDIO_BACKEND=mock cargo run -p nodedb-studio
 ```
 
-Any other non-empty value logs a warning and uses the mock.
+Any other non-empty value but `native` logs a warning and uses the real backend.
 
 The native backend keeps saved connections in `connections.json` in the per-user
 config directory, and each password or token in the OS keychain under the service
