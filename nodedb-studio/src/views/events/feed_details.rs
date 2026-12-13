@@ -27,6 +27,16 @@ use crate::views::events::common::{StatusBadge, StatusText};
 use crate::views::events::feed_events::displayed;
 use crate::views::events::feed_tasks;
 
+/// How the delete confirmation opens: the consumer count once the read
+/// has it, and no number while it loads or after it failed.
+fn removes(consumers: Option<usize>) -> String {
+    match consumers {
+        Some(1) => "This removes 1 consumer".to_string(),
+        Some(n) => format!("This removes {n} consumers"),
+        None => "This removes the feed's consumers".to_string(),
+    }
+}
+
 #[component]
 pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
@@ -106,6 +116,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
 
     let consumer_state = resource_state(&consumers);
     let consumer_list = consumer_state.loaded().cloned().unwrap_or_default();
+    let removes = removes(consumer_state.loaded().map(Vec::len));
     let attempt_state = resource_state(&attempts);
     let in_catalog = catalog.contains(&feed.collection);
     let delivery = feed.delivery.clone();
@@ -245,9 +256,7 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
                             div { class: "stack",
                                 strong { "Delete change feed {name}?" }
                                 span {
-                                    "This removes {consumer_list.len()} consumer"
-                                    if consumer_list.len() != 1 { "s" }
-                                    " and their checkpoints"
+                                    "{removes} and their checkpoints"
                                     if !consumer_list.is_empty() {
                                         " ("
                                         {consumer_list.iter().map(|c| match c.delivery.as_ref() {
@@ -431,5 +440,18 @@ pub fn FeedDetails(feed: ChangeFeed, catalog: Vec<String>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A count the read has not delivered is never shown as zero.
+    #[test]
+    fn the_delete_text_counts_consumers_only_once_known() {
+        assert_eq!(removes(Some(1)), "This removes 1 consumer");
+        assert_eq!(removes(Some(3)), "This removes 3 consumers");
+        assert_eq!(removes(None), "This removes the feed's consumers");
     }
 }
