@@ -8,8 +8,9 @@
 //! `SHOW COLLECTIONS` lists it as one. Its rows are read like any
 //! collection's. REFRESH empties that collection and inserts every row
 //! again, so a reader can see it empty or part filled meanwhile. A refresh
-//! is refused while a Query transaction is open, and needs a write right
-//! on the view's collection, which Studio checks before it sends one.
+//! is refused while a Query transaction is open. The server runs the view's
+//! query as the caller, so Studio sends a refresh only for a superuser, a
+//! tenant administrator, or the view's owner.
 
 use async_trait::async_trait;
 use nodedb_client::{NativeClient, NodeDb};
@@ -22,7 +23,7 @@ use crate::models::matviews::{
 use crate::services::error::StudioError;
 use crate::services::matview_data::MatViewData;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::explorer::access::rights_on;
+use crate::services::nodedb::admin::access;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::jobs::write::{listed_in, unanswered};
 use crate::services::nodedb::matviews::decode;
@@ -72,19 +73,41 @@ async fn view_count(c: &NativeClient, name: &str) -> Result<u64, StudioError> {
     decode::count(&c.query(&sql).await?)
 }
 
+/// Refuse a refresh unless the caller is a superuser, a tenant
+/// administrator, or the owner of view `name`.
+fn may_refresh(admin: bool, user: &str, owner: &str, name: &str) -> Result<(), StudioError> {
+    if admin || user == owner {
+        return Ok(());
+    }
+    Err(StudioError::Refused {
+        reason: format!(
+            "Only a superuser, a tenant administrator or the owner of {name} ({owner}) can refresh it from Studio. NodeDB runs the view's query as you, so row-level security on its source can leave the view holding only the rows you can see, for every reader."
+        ),
+    })
+}
+
 /// Refresh `name` on `c`, after Studio's checks.
 async fn refresh(c: &NativeClient, database: &str, name: &str) -> Result<RefreshRun, StudioError> {
-    if listed_view(c, database, name).await?.policy == RefreshPolicy::Streaming {
+    let shown = table(c, "SHOW MATERIALIZED VIEWS").await?;
+    let view = decode::views(&shown, database)?
+        .into_iter()
+        .find(|v| v.name == name)
+        .ok_or_else(|| StudioError::UnknownObject {
+            kind: "materialized view",
+            id: name.to_string(),
+        })?;
+    if view.policy == RefreshPolicy::Streaming {
         return Err(unavailable(
             "has no REFRESH for a streaming view: the server keeps it current",
         ));
     }
-    if !rights_on(c, name).await?.create.allowed() {
-        return Err(StudioError::PermissionDenied {
-            privilege: "Write",
-            collection: name.to_string(),
-        });
-    }
+    let session = table(c, "SHOW SESSION").await?;
+    may_refresh(
+        access::session(&session)?.admin,
+        &decode::user(&session)?,
+        &decode::owner(&shown, name)?,
+        name,
+    )?;
     let at = now();
     let sent = c.query(&format!("REFRESH MATERIALIZED VIEW {name}")).await;
     match sent.map_err(StudioError::from) {
@@ -163,6 +186,19 @@ mod tests {
     use crate::models::workbench::TxAccess;
     use crate::services::nodedb::service::{live, live_as};
     use crate::services::workbench_data::WorkbenchData;
+
+    /// NodeDB runs a view's query as the caller, so row-level security on
+    /// its source can fill a shared view with one user's rows.
+    #[test]
+    fn only_an_admin_or_the_owner_may_refresh() {
+        assert!(may_refresh(true, "bob", "alice", "v").is_ok());
+        assert!(may_refresh(false, "alice", "alice", "v").is_ok());
+        let refused = may_refresh(false, "bob", "alice", "v");
+        assert!(
+            matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("owner of v (alice)") && reason.contains("row-level security")),
+            "{refused:?}"
+        );
+    }
 
     #[tokio::test]
     async fn refresh_history_is_unsupported_without_a_session() {
@@ -265,7 +301,7 @@ mod tests {
     /// through, and none runs inside a Query transaction.
     #[tokio::test]
     #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
-    async fn live_matviews_refresh_needs_a_write_right_and_no_transaction() {
+    async fn live_matviews_refresh_needs_an_admin_or_the_owner_and_no_transaction() {
         let admin = live().await;
         seed(&admin).await;
         run(
@@ -278,19 +314,15 @@ mod tests {
             "CREATE USER jb7_rw WITH PASSWORD 'jrw12345' ROLE readwrite",
         )
         .await;
-        let (ro, _) = live_as("jb7_ro", "jro12345").await;
-        let refused = ro.refresh_view("default/jb7_mv").await;
-        assert!(
-            matches!(
-                refused,
-                Err(StudioError::Unsupported { .. } | StudioError::PermissionDenied { .. })
-            ),
-            "undetermined or denied, never sent: {refused:?}"
-        );
-        let (rw, _) = live_as("jb7_rw", "jrw12345").await;
-        rw.refresh_view("default/jb7_mv")
-            .await
-            .expect("a writer refreshes");
+        // A writer that does not own the view is refused too.
+        for (user, password) in [("jb7_ro", "jro12345"), ("jb7_rw", "jrw12345")] {
+            let (svc, _) = live_as(user, password).await;
+            let refused = svc.refresh_view("default/jb7_mv").await;
+            assert!(
+                matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("owner of jb7_mv")),
+                "{user}: refused before it is sent: {refused:?}"
+            );
+        }
 
         admin
             .begin_transaction(TxAccess::ReadWrite)

@@ -55,6 +55,31 @@ pub(super) fn views(table: &Table, database: &str) -> Result<Vec<MaterializedVie
     Ok(views)
 }
 
+/// The owner `SHOW MATERIALIZED VIEWS` names for view `name`.
+pub(super) fn owner(table: &Table, name: &str) -> Result<String, StudioError> {
+    decode_rows(table, &["name", "owner"], |r| {
+        Ok((r.field("name")?.to_string(), r.field("owner")?.to_string()))
+    })?
+    .into_iter()
+    .find_map(|(n, owner)| (n == name).then_some(owner))
+    .ok_or_else(|| StudioError::UnknownObject {
+        kind: "materialized view",
+        id: name.to_string(),
+    })
+}
+
+/// The user `SHOW SESSION` names.
+pub(super) fn user(table: &Table) -> Result<String, StudioError> {
+    decode_rows(table, &["username"], |r| {
+        Ok(r.field("username")?.to_string())
+    })?
+    .into_iter()
+    .next()
+    .ok_or_else(|| StudioError::MalformedRows {
+        reason: "SHOW SESSION returned no row".to_string(),
+    })
+}
+
 /// The count `SELECT count(*) AS n` returns.
 pub(super) fn count(result: &QueryResult) -> Result<u64, StudioError> {
     let at = result.columns.iter().position(|c| c == "n");

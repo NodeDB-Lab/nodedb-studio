@@ -11,7 +11,6 @@
 //! A grant to `INSERT`, `UPDATE` or `DELETE` is one `Write` permission on the
 //! server: the three move together.
 
-use nodedb_client::NativeClient;
 use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
@@ -116,8 +115,49 @@ impl NodeDbConnectionService {
         collection: &str,
     ) -> Result<CollectionAccess, StudioError> {
         let c = self.client(None)?;
-        let mut access = rights_on(&c, collection).await?;
-        match not_a_view(&c, collection).await {
+        let meta = meta(&c, collection).await?;
+        let session = table(&c, "SHOW SESSION").await?;
+        let rows = decode_rows(&session, &["username", "roles", "is_superuser"], |r| {
+            // The native result prints a boolean as `t` or `f`.
+            let flag = r.field("is_superuser")?;
+            Ok((
+                r.field("username")?.to_string(),
+                r.field("roles")?.to_string(),
+                flag == "t" || flag == "true",
+            ))
+        })?;
+        let (user, roles, superuser) =
+            rows.into_iter()
+                .next()
+                .ok_or_else(|| StudioError::MalformedRows {
+                    reason: "SHOW SESSION returned no row".to_string(),
+                })?;
+        let names = role_names(&roles);
+        let granted_write = if !superuser && reads_only(&names) {
+            // `meta` checked the name: it is a bare identifier.
+            let listed = match table(&c, &format!("SHOW PERMISSIONS ON {}", meta.collection)).await
+            {
+                // The server lists them to the owner and an admin only.
+                Err(StudioError::Auth(e))
+                    if matches!(e.details(), ErrorDetails::AuthorizationDenied { .. }) =>
+                {
+                    return Err(undetermined(&roles));
+                }
+                listed => listed?,
+            };
+            let grants = decode_rows(&listed, &["grantee", "permission", "type"], |r| {
+                Ok((
+                    r.field("grantee")?.to_string(),
+                    r.field("permission")?.to_string(),
+                    r.field("type")?.to_string(),
+                ))
+            })?;
+            write_listed(&grants, &user, &names)
+        } else {
+            false
+        };
+        let mut access = rights(&roles, superuser, granted_write, meta.profile)?;
+        match not_a_view(&c, &meta.collection).await {
             Ok(()) => {}
             Err(StudioError::Refused { reason }) => {
                 let denied = Grant::Denied(Denial::Policy(reason));
@@ -129,55 +169,6 @@ impl NodeDbConnectionService {
         }
         Ok(access)
     }
-}
-
-/// What the session's roles let it do to `collection` on `c`, before the
-/// refusal of record writes to a materialized view.
-pub(in crate::services::nodedb) async fn rights_on(
-    c: &NativeClient,
-    collection: &str,
-) -> Result<CollectionAccess, StudioError> {
-    let meta = meta(c, collection).await?;
-    let session = table(c, "SHOW SESSION").await?;
-    let rows = decode_rows(&session, &["username", "roles", "is_superuser"], |r| {
-        // The native result prints a boolean as `t` or `f`.
-        let flag = r.field("is_superuser")?;
-        Ok((
-            r.field("username")?.to_string(),
-            r.field("roles")?.to_string(),
-            flag == "t" || flag == "true",
-        ))
-    })?;
-    let (user, roles, superuser) =
-        rows.into_iter()
-            .next()
-            .ok_or_else(|| StudioError::MalformedRows {
-                reason: "SHOW SESSION returned no row".to_string(),
-            })?;
-    let names = role_names(&roles);
-    let granted_write = if !superuser && reads_only(&names) {
-        // `meta` checked the name: it is a bare identifier.
-        let listed = match table(c, &format!("SHOW PERMISSIONS ON {}", meta.collection)).await {
-            // The server lists them to the owner and an admin only.
-            Err(StudioError::Auth(e))
-                if matches!(e.details(), ErrorDetails::AuthorizationDenied { .. }) =>
-            {
-                return Err(undetermined(&roles));
-            }
-            listed => listed?,
-        };
-        let grants = decode_rows(&listed, &["grantee", "permission", "type"], |r| {
-            Ok((
-                r.field("grantee")?.to_string(),
-                r.field("permission")?.to_string(),
-                r.field("type")?.to_string(),
-            ))
-        })?;
-        write_listed(&grants, &user, &names)
-    } else {
-        false
-    };
-    rights(&roles, superuser, granted_write, meta.profile)
 }
 
 #[cfg(test)]
