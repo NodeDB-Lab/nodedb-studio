@@ -231,6 +231,18 @@ const PROCEDURAL: [&str; 11] = [
 /// quote count too. Every delimiter is ASCII, so the byte scan never splits
 /// a character.
 pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
+    split(sql, true)
+}
+
+/// The pieces of `sql` between every `;` outside a quote, a dollar quote
+/// and a comment, as `statements` finds them with no body rule. Each
+/// statement `statements` finds outside a body is one of these pieces.
+pub(in crate::services::nodedb) fn pieces(sql: &str) -> Vec<&str> {
+    split(sql, false)
+}
+
+/// `statements`, or with `bodies` off, `pieces`.
+fn split(sql: &str, bodies: bool) -> Vec<&str> {
     let bytes = sql.as_bytes();
     let mut out = Vec::new();
     let (mut start, mut at) = (0, 0);
@@ -260,7 +272,7 @@ pub(in crate::services::nodedb) fn statements(sql: &str) -> Vec<&str> {
                 word_len
             }
         } else if c == b';' {
-            if !body || after_end {
+            if !bodies || !body || after_end {
                 out.push(&sql[start..at]);
                 start = at + 1;
                 (body, after_end) = (false, false);

@@ -3,13 +3,13 @@
 //! USER`, `ALTER USER` or `CREATE CREDENTIAL`. These are the statements
 //! NodeDB 0.7.0 redacts in its own audit text
 //! (`nodedb-sql/src/ddl_ast/parse/audit_text.rs`). No other statement is
-//! redacted or refused, whatever words it holds. A text with several
-//! statements is read one statement at a time.
+//! redacted or refused, whatever words it holds. A text is read one piece
+//! at a time, between every `;`, so a statement after a body counts too.
 
 use nodedb_types::error::{ErrorCode, NodeDbError};
 
 use crate::services::error::StudioError;
-use crate::services::nodedb::workbench::sql::{comment_len, statements};
+use crate::services::nodedb::workbench::sql::{comment_len, pieces};
 
 /// What a redacted statement keeps in place of its secret part.
 const REDACTED: &str = " <redacted>";
@@ -106,9 +106,11 @@ fn secret_part(stmt: &str) -> Option<(usize, bool)> {
     Some((end, explain))
 }
 
-/// Each statement of `sql` that bears a secret, with its secret part.
+/// Each statement of `sql` that bears a secret, with its secret part. The
+/// pieces between every `;` hold each such statement the server reads, and
+/// one that follows a body too: redact more, never less.
 fn secret_statements(sql: &str) -> impl Iterator<Item = (&str, usize, bool)> {
-    statements(sql)
+    pieces(sql)
         .into_iter()
         .filter_map(|s| secret_part(s).map(|(end, explain)| (s, end, explain)))
 }
@@ -125,7 +127,7 @@ pub(in crate::services::nodedb) fn redacted(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut at = 0;
     for (stmt, end, _) in secret_statements(sql) {
-        // `statements` returns slices of `sql`.
+        // `pieces` returns slices of `sql`.
         let from = stmt.as_ptr() as usize - sql.as_ptr() as usize;
         out.push_str(&sql[at..from + end]);
         if end < stmt.len() {
@@ -204,6 +206,16 @@ pub(in crate::services::nodedb) fn withheld(sql: &str, error: NodeDbError) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body that runs to the next `;` makes the server read one statement,
+    /// with the CREATE USER inside it. History and saved queries must still
+    /// drop its secret.
+    #[test]
+    fn a_secret_after_a_body_is_found() {
+        let hidden = "CREATE FUNCTION f() RETURNS INT AS $$ BEGIN RETURN 1; END $$ LANGUAGE plpgsql; CREATE USER app WITH PASSWORD 's3cret'";
+        assert!(bears_secret(hidden));
+        assert!(!redacted(hidden).contains("s3cret"), "{}", redacted(hidden));
+    }
 
     /// The server trims a no-break space, so the statement reaches the user
     /// parser. Between the first words the server reads plain SQL.
