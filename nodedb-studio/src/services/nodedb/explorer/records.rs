@@ -119,22 +119,6 @@ impl Drop for WriteGuard<'_> {
     }
 }
 
-/// `write` for at most `limit`. The pool has no request time limit, and a
-/// write that never returns would hold its guard, and refuse every BEGIN,
-/// until Studio restarts. Past `limit` the write is dropped with its guard,
-/// and its outcome is unknown: it can have landed.
-// ponytail: the dropped call returns its connection to the pool. The pool
-// pings it before reuse and skips answers to older requests. A call cut
-// mid-frame is not covered: close that connection if it shows up.
-pub(in crate::services::nodedb) async fn limited<T>(
-    limit: Duration,
-    write: impl Future<Output = Result<T, StudioError>>,
-) -> Result<T, StudioError> {
-    tokio::time::timeout(limit, write)
-        .await
-        .unwrap_or_else(|_| Err(no_answer(format!("no answer within {limit:?}"))))
-}
-
 /// `sql` on `c`, its rows as strings.
 async fn table(c: &NativeClient, sql: &str) -> Result<Table, StudioError> {
     Ok(to_table(&c.query(sql).await?))
@@ -256,6 +240,29 @@ impl NodeDbConnectionService {
             return Err(StudioError::TransactionOpen);
         }
         Ok(self.writing())
+    }
+
+    /// `write` for at most `limit`. The pool has no request time limit, and
+    /// a write that never returns would hold its guard, and refuse every
+    /// BEGIN, until Studio restarts. Past `limit` the write is dropped with
+    /// its guard, and its outcome is unknown: it can have landed. Its
+    /// database's client goes too: the pool's ping before it reuses a
+    /// connection has no time limit, so the next read would wait behind the
+    /// stuck call. No switch ran meanwhile, so the session's database is the
+    /// one the write started on.
+    pub(in crate::services::nodedb) async fn limited<T>(
+        &self,
+        limit: Duration,
+        write: impl Future<Output = Result<T, StudioError>>,
+    ) -> Result<T, StudioError> {
+        let answer = tokio::time::timeout(limit, write).await;
+        answer.unwrap_or_else(|_| {
+            if let Some(session) = self.session.borrow_mut().as_mut() {
+                let database = session.database.clone();
+                session.drop_client(&database);
+            }
+            Err(no_answer(format!("no answer within {limit:?}")))
+        })
     }
 
     /// Counts a write in flight until the guard drops. While one runs, a
@@ -417,26 +424,49 @@ impl NodeDbConnectionService {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use crate::models::records::{Bbox, Denial, Filter, Grant};
     use crate::services::explorer_data::ExplorerData;
     use crate::services::nodedb::service::live;
 
-    /// A write with no answer ends at its limit as outcome unknown, and its
-    /// guard goes with it.
+    /// A write with no answer ends at its limit as outcome unknown. Its
+    /// guard goes with it, and so does its database's client: the next
+    /// read opens a fresh one instead of waiting behind the stuck call.
     #[tokio::test]
     async fn a_write_with_no_answer_ends_and_lets_go_of_its_guard() {
+        use nodedb_client::native::pool::PoolConfig;
+        use nodedb_types::protocol::AuthMethod;
+
+        use crate::services::nodedb::service::Session;
+        let config = PoolConfig::new(
+            "127.0.0.1:1",
+            AuthMethod::Trust {
+                username: "alice".into(),
+            },
+        );
         let svc = NodeDbConnectionService::default();
-        let answer = limited(Duration::from_millis(5), async {
-            let _write = svc.outside_tx()?;
-            std::future::pending::<Result<(), StudioError>>().await
-        })
-        .await;
+        *svc.session.borrow_mut() = Some(Session::new(
+            config,
+            "default".into(),
+            "0.7.0".into(),
+            "alice",
+        ));
+        let stuck = svc.client(None).expect("a client");
+        let answer = svc
+            .limited(Duration::from_millis(5), async {
+                let _write = svc.outside_tx()?;
+                std::future::pending::<Result<(), StudioError>>().await
+            })
+            .await;
         assert!(
             matches!(&answer, Err(e @ StudioError::Connection(_)) if e.to_string().contains("can have run")),
             "{answer:?}"
         );
         assert_eq!(svc.writes.get(), 0);
+        let next = svc.client(None).expect("a client");
+        assert!(!Rc::ptr_eq(&stuck, &next), "a fresh client");
     }
 
     fn obj(fields: &[(&str, Value)]) -> Value {

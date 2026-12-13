@@ -112,6 +112,11 @@ impl Session {
         }
     }
 
+    /// Forget `database`'s client: the next call opens a fresh one.
+    pub fn drop_client(&mut self, database: &str) {
+        self.clients.remove(database);
+    }
+
     /// `database`, or the session's database when blank.
     pub fn database_or_default(&self, database: &str) -> String {
         database_of(database).unwrap_or_else(|| self.database.clone())

@@ -23,7 +23,6 @@ use crate::services::nodedb::admin::grants;
 use crate::services::nodedb::admin::plan::plan;
 use crate::services::nodedb::admin::policy;
 use crate::services::nodedb::admin::user::Statement;
-use crate::services::nodedb::explorer::records::limited;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
 use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
@@ -429,7 +428,7 @@ impl AdminData for NodeDbConnectionService {
         // The checks and the statements read the session's client in turn:
         // a connect or a database switch waits until they are done.
         let _write = self.writing();
-        limited(STATEMENT_LIMIT, async {
+        self.limited(STATEMENT_LIMIT, async {
             // The checks and the statements run on the client the change
             // started with, whatever happens to the session meanwhile.
             let client = self.client(None)?;

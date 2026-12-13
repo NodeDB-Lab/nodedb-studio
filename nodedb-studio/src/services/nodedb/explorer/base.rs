@@ -15,7 +15,6 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::explorer::arrays::no_array_source;
-use crate::services::nodedb::explorer::records::limited;
 use crate::services::nodedb::sql::quoted;
 use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
 
@@ -384,7 +383,8 @@ impl ExplorerData for NodeDbConnectionService {
         id: Option<&str>,
         value: Value,
     ) -> Result<Record, StudioError> {
-        limited(STATEMENT_LIMIT, self.write_record(collection, id, value)).await
+        self.limited(STATEMENT_LIMIT, self.write_record(collection, id, value))
+            .await
     }
     async fn update_record(
         &self,
@@ -393,7 +393,7 @@ impl ExplorerData for NodeDbConnectionService {
         expected_revision: u64,
         value: Value,
     ) -> Result<Record, StudioError> {
-        limited(
+        self.limited(
             STATEMENT_LIMIT,
             self.replace_record(collection, id, expected_revision, value),
         )
@@ -405,7 +405,7 @@ impl ExplorerData for NodeDbConnectionService {
         id: &str,
         expected_revision: u64,
     ) -> Result<(), StudioError> {
-        limited(
+        self.limited(
             STATEMENT_LIMIT,
             self.remove_record(collection, id, expected_revision),
         )
@@ -415,7 +415,8 @@ impl ExplorerData for NodeDbConnectionService {
         self.read_edges(graph, query).await
     }
     async fn delete_edge(&self, graph: &str, id: &str) -> Result<(), StudioError> {
-        limited(STATEMENT_LIMIT, self.remove_edge(graph, id)).await
+        self.limited(STATEMENT_LIMIT, self.remove_edge(graph, id))
+            .await
     }
     async fn array_schema(&self, array: &str) -> Result<ArraySchema, StudioError> {
         Err(no_array_source(array))
