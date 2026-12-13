@@ -143,7 +143,12 @@ impl IndexForm {
         match schema.collection(&self.collection) {
             None => out.push("Pick a collection.".to_string()),
             Some(owner) => {
-                if owner.fields_for(self.choice).is_empty() {
+                if owner.fields.is_empty() {
+                    out.push(format!(
+                        "{} declares no field, and an index covers a declared one. Declare it with CREATE TYPEGUARD in the Query workbench.",
+                        owner.name()
+                    ));
+                } else if owner.fields_for(self.choice).is_empty() {
                     out.push(format!(
                         "{} has no field a {} index fits.",
                         owner.name(),
@@ -240,6 +245,19 @@ impl ReferenceForm {
 mod tests {
     use super::*;
     use crate::data::mock::design_schema;
+
+    #[test]
+    fn a_collection_with_no_declared_field_says_why_none_fits() {
+        let mut schema = design_schema();
+        schema.collections[0].fields.clear();
+        let name = schema.collections[0].name().to_string();
+        let form = IndexForm::new(&schema, Some(&name));
+        let issues = form.issues(&schema).join(" ");
+        assert!(
+            issues.contains(&format!("{name} declares no field")),
+            "{issues}"
+        );
+    }
 
     #[test]
     fn a_new_index_picks_a_field_its_type_fits() {
