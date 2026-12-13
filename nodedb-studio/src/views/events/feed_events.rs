@@ -39,16 +39,15 @@ pub enum Step {
     Again,
 }
 
-/// The step after a read of `read` events by a tail from `start`, and its
-/// commit (`None`: an empty read commits nothing). A full batch of a tail
-/// from now leaves more behind. A tail from the oldest change keeps the
-/// poll's pace, so the user can watch its backlog arrive oldest first. A
-/// failed commit waits, because the next read returns the same events.
-pub fn next_step(read: usize, start: TailStart, commit: Option<&Result<(), StudioError>>) -> Step {
+/// The step after a read of `read` events and its commit (`None`: an empty
+/// read commits nothing). A full batch leaves more behind: read at once,
+/// before the server evicts what the tail has not read. A failed commit
+/// waits, because the next read returns the same events.
+pub fn next_step(read: usize, commit: Option<&Result<(), StudioError>>) -> Step {
     match commit {
         Some(Err(StudioError::Refused { .. })) => Step::Stop,
         Some(Err(_)) => Step::Wait,
-        Some(Ok(())) | None if read == BATCH && start == TailStart::Now => Step::Again,
+        Some(Ok(())) | None if read == BATCH => Step::Again,
         Some(Ok(())) | None => Step::Wait,
     }
 }
@@ -86,7 +85,7 @@ pub fn since_label(start: TailStart, opened_at: &str) -> String {
             "Showing changes since {opened_at} UTC, when this tail opened. The server still holds earlier changes (up to 24 h or 1,000,000 events), and Studio does not show them."
         ),
         TailStart::Oldest => format!(
-            "Showing changes from the oldest one the server still held when this tail opened at {opened_at} UTC."
+            "This tail reads from the oldest change the server still held when it opened at {opened_at} UTC."
         ),
     }
 }
@@ -152,7 +151,6 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             let session = session();
             async move {
                 let Some(session) = session else { return };
-                let start = ui.peek().tail.start;
                 // A Stop or a new Start can land during any wait: then this
                 // loop writes nothing more.
                 let ours = {
@@ -187,7 +185,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                             if !ours() {
                                 return;
                             }
-                            step = next_step(read, start, commit.as_ref());
+                            step = next_step(read, commit.as_ref());
                             if let Some(Err(e)) = commit {
                                 let mut w = ui.write();
                                 if step == Step::Stop {
@@ -546,30 +544,12 @@ mod tests {
             })
         };
         let failed = || -> Result<(), StudioError> { Err(StudioError::NotConnected) };
-        assert_eq!(next_step(BATCH, TailStart::Now, Some(&Ok(()))), Step::Again);
-        assert_eq!(
-            next_step(BATCH - 1, TailStart::Now, Some(&Ok(()))),
-            Step::Wait
-        );
-        assert_eq!(next_step(0, TailStart::Now, None), Step::Wait);
-        assert_eq!(
-            next_step(BATCH, TailStart::Now, Some(&failed())),
-            Step::Wait
-        );
-        assert_eq!(
-            next_step(BATCH, TailStart::Now, Some(&refused())),
-            Step::Stop
-        );
-        assert_eq!(
-            next_step(1, TailStart::Oldest, Some(&refused())),
-            Step::Stop
-        );
-        // From the oldest change, the backlog arrives at the poll's pace,
-        // oldest first, where the user can watch it.
-        assert_eq!(
-            next_step(BATCH, TailStart::Oldest, Some(&Ok(()))),
-            Step::Wait
-        );
+        assert_eq!(next_step(BATCH, Some(&Ok(()))), Step::Again);
+        assert_eq!(next_step(BATCH - 1, Some(&Ok(()))), Step::Wait);
+        assert_eq!(next_step(0, None), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&failed())), Step::Wait);
+        assert_eq!(next_step(BATCH, Some(&refused())), Step::Stop);
+        assert_eq!(next_step(1, Some(&refused())), Step::Stop);
     }
 
     #[test]
