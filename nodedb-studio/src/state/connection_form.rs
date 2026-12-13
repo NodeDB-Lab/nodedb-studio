@@ -48,6 +48,9 @@ pub enum Purpose {
 
 #[derive(Clone, PartialEq)]
 pub struct ConnectionForm {
+    /// Tells this form from the next one opened. A save that outlives its
+    /// dialog compares it before it writes the form or closes a modal.
+    pub id: u64,
     /// The saved name an edit overwrites. `None` for a new connection.
     pub editing: Option<String>,
     pub name: String,
@@ -92,7 +95,9 @@ impl std::fmt::Debug for ConnectionForm {
 impl ConnectionForm {
     /// An empty New connection form.
     pub fn blank() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             editing: None,
             name: String::new(),
             kind: ConnectionKind::Origin,
@@ -430,6 +435,18 @@ mod tests {
         assert_eq!(d.target.summary(), "db.staging.example:7432");
         let printed = format!("{d:?} {f:?}");
         assert!(!printed.contains("pw"), "secret leaked: {printed}");
+    }
+
+    /// A save that outlives its dialog compares this id with the open form's.
+    #[test]
+    fn each_form_has_its_own_id_and_an_edit_keeps_it() {
+        let a = ConnectionForm::blank();
+        assert_ne!(a.id, ConnectionForm::blank().id);
+        let typed = ConnectionForm {
+            name: "x".into(),
+            ..a.clone()
+        };
+        assert_eq!(typed.id, a.id);
     }
 
     #[test]

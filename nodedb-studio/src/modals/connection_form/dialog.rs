@@ -20,7 +20,7 @@ use crate::modals::connection_form::fields::{
     AuthFields, LiteFields, NameAndTarget, OriginFields, TlsFields,
 };
 use crate::modals::connection_form::test_result::TestOutcome;
-use crate::models::connections::ConnectionKind;
+use crate::models::connections::{ConnectionDraft, ConnectionKind};
 use crate::services::backend::Backend;
 use crate::state::connection::ConnectError;
 use crate::state::connection_form::{ConnectionForm, Purpose, TestState};
@@ -103,10 +103,10 @@ pub fn ConnectionDialog() -> Element {
         let connector = connector.clone();
         move |connect: bool| {
             form.write().attempted = true;
-            let (draft, creds, replacing) = {
+            let (draft, creds, replacing, id) = {
                 let f = form.peek();
                 match f.draft(Purpose::Save, &taken) {
-                    Ok(draft) => (draft, f.credentials(), f.editing.clone()),
+                    Ok(draft) => (draft, f.credentials(), f.editing.clone(), f.id),
                     Err(_) => return,
                 }
             };
@@ -114,7 +114,7 @@ pub fn ConnectionDialog() -> Element {
             let backend = backend.clone();
             let connector = connector.clone();
             spawn_forever(async move {
-                save_task(env, backend, connector, draft, creds, replacing, connect).await;
+                save_task(env, backend, connector, (id, draft, creds, replacing), connect).await;
             });
         }
     };
@@ -190,13 +190,15 @@ struct SaveEnv {
 /// Save, refresh the registry, and optionally connect. Writes root state
 /// only. An error shows in the error bar and leaves the dialog open, so the
 /// field that caused it can change.
+///
+/// The save can outlive its dialog: the user cancels and opens another.
+/// `id` is the form this save came from. Once the open form has another
+/// id, the task refreshes the registry and touches nothing else.
 async fn save_task(
     env: SaveEnv,
     backend: Rc<dyn Backend>,
     connector: Connector,
-    draft: crate::models::connections::ConnectionDraft,
-    creds: Credentials,
-    replacing: Option<String>,
+    (id, draft, creds, replacing): (u64, ConnectionDraft, Credentials, Option<String>),
     connect: bool,
 ) {
     let SaveEnv {
@@ -206,13 +208,19 @@ async fn save_task(
         mut selection,
         mut error,
     } = env;
+    let mine = move || form.peek().id == id;
     let saved = backend
         .save_connection(draft, creds.clone(), replacing)
         .await;
+    // The list on screen follows the registry, whatever the save said: an
+    // error can still follow a change that stands.
+    if let Ok(list) = backend.list_connections().await {
+        registry.set(list);
+    }
     match saved {
         Ok(saved) => {
-            if let Ok(list) = backend.list_connections().await {
-                registry.set(list);
+            if !mine() {
+                return;
             }
             selection.set(ManagerSelection(Some(saved.name.clone())));
             if !connect {
@@ -229,12 +237,15 @@ async fn save_task(
             if connector
                 .run(&saved.name, &connect_credentials(creds, &saved))
                 .await
+                && mine()
             {
                 modal.set(None);
             }
         }
         Err(e) => {
-            form.write().busy = false;
+            if mine() {
+                form.write().busy = false;
+            }
             error.set(ConnectError(Some(e)));
         }
     }
