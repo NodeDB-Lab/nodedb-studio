@@ -66,7 +66,9 @@ pub(in crate::services::nodedb) struct IndexRow {
     fields: Vec<String>,
 }
 
-fn decode_indexes(table: &Table) -> Result<Vec<IndexRow>, StudioError> {
+pub(in crate::services::nodedb) fn decode_indexes(
+    table: &Table,
+) -> Result<Vec<IndexRow>, StudioError> {
     decode_rows(
         table,
         &["index_name", "type", "collection", "fields"],
