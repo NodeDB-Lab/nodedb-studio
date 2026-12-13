@@ -2,13 +2,16 @@
 //!
 //! The server reports a session's roles in `SHOW SESSION`. It does not report
 //! what a custom role allows, or a `GRANT .. ON TENANT`: `SHOW PERMISSIONS`
-//! answers a non-superuser with no grants of its own (checked live on 0.6.2).
-//! It does list, to anyone, the owner of a collection and the grants made on
-//! it (`SHOW PERMISSIONS ON`). So the answer comes from the superuser flag,
-//! the built-in role names, and for a `readonly` session the write right
-//! listed on the collection. Any other role set is an error, never a guess.
+//! answers a non-superuser with no grants of its own (checked live on 0.7.0).
+//! `SHOW PERMISSIONS ON` lists the owner of a collection and the grants made
+//! on it, to the owner and an admin only. So the answer comes from the
+//! superuser flag, the built-in role names, and for a `readonly` session the
+//! write right listed on the collection. Any other role set, and a `readonly`
+//! session the listing refuses, is an error, never a guess.
 //! A grant to `INSERT`, `UPDATE` or `DELETE` is one `Write` permission on the
 //! server: the three move together.
+
+use nodedb_types::error::ErrorDetails;
 
 use crate::models::collection::Profile;
 use crate::models::records::{CollectionAccess, Denial, Grant};
@@ -17,7 +20,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 
 /// Built-in roles that read and write every collection of their tenant
-/// (`role_grants_permission`, 0.6.2 server source). `cluster_admin` and
+/// (`role_grants_permission`, 0.7.0 server source). `cluster_admin` and
 /// `monitor` grant no data access. A database-scoped role such as
 /// `database_editor:<id>` holds only in its own database, which `SHOW
 /// SESSION` does not name. Any other name, `admin` included, is a custom role
@@ -30,7 +33,7 @@ fn undetermined(roles: &str) -> StudioError {
     StudioError::Unsupported {
         what: format!(
             "reading the session's rights: roles `{roles}` include a role whose \
-             permissions NodeDB 0.6.2 does not report to a non-superuser"
+             permissions NodeDB 0.7.0 does not report to a non-superuser"
         ),
     }
 }
@@ -130,9 +133,18 @@ impl NodeDbConnectionService {
         let names = role_names(&roles);
         let granted_write = if !superuser && reads_only(&names) {
             // `meta` checked the name: it is a bare identifier.
-            let listed = self
+            let listed = match self
                 .table(&format!("SHOW PERMISSIONS ON {}", meta.collection))
-                .await?;
+                .await
+            {
+                // The server lists them to the owner and an admin only.
+                Err(StudioError::Auth(e))
+                    if matches!(e.details(), ErrorDetails::AuthorizationDenied { .. }) =>
+                {
+                    return Err(undetermined(&roles));
+                }
+                listed => listed?,
+            };
             let grants = decode_rows(&listed, &["grantee", "permission", "type"], |r| {
                 Ok((
                     r.field("grantee")?.to_string(),
@@ -260,11 +272,13 @@ pub(in crate::services::nodedb) mod live {
         // Idempotent: an object that exists already makes the statement error.
         for sql in [
             "CREATE COLLECTION IF NOT EXISTS studio_probe_x_acc_doc",
+            "CREATE COLLECTION IF NOT EXISTS studio_probe_x_acc_own",
             "CREATE USER studio_probe_x_ro_u WITH PASSWORD 'xropass1' ROLE readonly",
             "CREATE USER studio_probe_x_rw_u WITH PASSWORD 'xrwpass1' ROLE readwrite",
             "CREATE USER studio_probe_x_none_u WITH PASSWORD 'xnonepass1'",
             "REVOKE readwrite FROM studio_probe_x_none_u",
             "REVOKE WRITE ON studio_probe_x_acc_doc FROM studio_probe_x_ro_u",
+            "ALTER COLLECTION studio_probe_x_acc_own OWNER TO studio_probe_x_ro_u",
         ] {
             let _ = c.query(sql).await;
         }
@@ -282,10 +296,9 @@ pub(in crate::services::nodedb) mod live {
         assert_eq!(su.role, "superuser");
         assert!(su.create.allowed() && su.update.allowed() && su.delete.allowed());
 
-        // readonly with no listed write: a tenant grant could still allow it
+        // readonly on another's collection: the server refuses the listing,
+        // with or without a grant, so the answer is unknown.
         let ro = session_as("studio_probe_x_ro_u", "xropass1");
-        let none_listed = ro.collection_access("studio_probe_x_acc_doc").await;
-        assert!(none_listed.is_err(), "{none_listed:?}");
         let c = admin.client(None).expect("a client");
         c.query("GRANT WRITE ON studio_probe_x_acc_doc TO studio_probe_x_ro_u")
             .await
@@ -294,9 +307,17 @@ pub(in crate::services::nodedb) mod live {
         c.query("REVOKE WRITE ON studio_probe_x_acc_doc FROM studio_probe_x_ro_u")
             .await
             .expect("revokes");
-        let granted = granted.expect("readonly access with a grant");
-        assert!(granted.read.allowed() && granted.create.allowed() && granted.delete.allowed());
-        assert_eq!(granted.role, "readonly");
+        assert!(
+            matches!(granted, Err(StudioError::Unsupported { .. })),
+            "{granted:?}"
+        );
+        // readonly on its own collection: ownership is listed.
+        let owned = ro
+            .collection_access("studio_probe_x_acc_own")
+            .await
+            .expect("readonly access as owner");
+        assert!(owned.read.allowed() && owned.create.allowed() && owned.delete.allowed());
+        assert_eq!(owned.role, "readonly");
 
         let rw = session_as("studio_probe_x_rw_u", "xrwpass1")
             .collection_access("studio_probe_x_acc_doc")
