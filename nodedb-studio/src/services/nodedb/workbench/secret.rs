@@ -14,13 +14,37 @@ use crate::services::nodedb::workbench::sql::{comment_len, statements};
 /// What a redacted statement keeps in place of its secret part.
 const REDACTED: &str = " <redacted>";
 
-/// How a statement must open to reach 0.7.0's user or credential parser.
-/// The server trims the text, upper-cases it and matches these
-/// (`nodedb/src/control/server/native/dispatch/sql.rs:95`,
+/// How a statement must open to reach 0.7.0's user or credential parser,
+/// and the form the parser takes. The server trims the text, upper-cases
+/// it and matches these (`nodedb/src/control/server/native/dispatch/sql.rs:95`,
 /// `nodedb-sql/src/ddl_ast/parse/dispatch.rs:22-26`, `user_auth.rs:16-20`,
 /// `credential.rs:33`). Any other form reaches the SQL planner, whose
 /// error repeats the statement's words.
-const ROUTED: [&str; 3] = ["CREATE USER ", "ALTER USER ", "CREATE CREDENTIAL "];
+const ROUTED: [(&str, &str); 3] = [
+    (
+        "CREATE USER ",
+        "CREATE USER <name> WITH PASSWORD '<password>' [ROLE <role>] [TENANT <id>]",
+    ),
+    (
+        "ALTER USER ",
+        "ALTER USER <name> SET PASSWORD '<password>' (or SET ROLE <role>, or SET DEFAULT DATABASE <db>)",
+    ),
+    (
+        "CREATE CREDENTIAL ",
+        "CREATE CREDENTIAL <name> (TYPE '<type>', <KEY> '<value>', ...)",
+    ),
+];
+
+/// The form of the first statement of `sql` that bears a secret.
+fn routed(sql: &str) -> Option<&'static str> {
+    secret_statements(sql).find_map(|(stmt, _, _)| {
+        let upper = stmt.trim_start().to_uppercase();
+        ROUTED
+            .iter()
+            .find(|(prefix, _)| upper.starts_with(prefix))
+            .map(|(_, form)| *form)
+    })
+}
 
 /// The first `n` words and quoted names of `stmt`, upper-cased, each with
 /// the byte offset where it ends. Whitespace and comments between them are
@@ -129,8 +153,7 @@ pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), Studio
         if explain {
             return Err(no_plan());
         }
-        let upper = stmt.trim_start().to_uppercase();
-        if !ROUTED.iter().any(|p| upper.starts_with(p)) {
+        if routed(stmt).is_none() {
             return Err(StudioError::Refused {
                 reason: "Put CREATE USER, ALTER USER or CREATE CREDENTIAL first, with no \
                          comment before it, and one space after each of its first words, \
@@ -151,21 +174,25 @@ pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), Studio
 }
 
 /// The server's `error` for `sql`. For a statement that bears a secret, a
-/// parse error is replaced by a `Rejected` that names only the redacted
-/// statement. 0.7.0 repeats a token of a statement it cannot parse
-/// (`found 'hunter2'`). The user parser's errors arrive as `BAD_REQUEST`
-/// (SQLSTATE 42601), the planner's as `PLAN_ERROR`. Its other errors for
-/// these statements quote no secret: `already exists`, a denied
-/// permission, an unknown role.
+/// `BAD_REQUEST` or `PLAN_ERROR` is replaced by a `Rejected` that names
+/// only the redacted statement and its form. 0.7.0 repeats a token of a
+/// statement it cannot parse (`found 'hunter2'`). The user parser's parse
+/// errors arrive as `BAD_REQUEST` (SQLSTATE 42601), the planner's as
+/// `PLAN_ERROR`. `BAD_REQUEST` also refuses some parsed statements. Its
+/// other errors for these statements quote no secret: `already exists`, a
+/// denied permission, an unknown role.
 pub(in crate::services::nodedb) fn withheld(sql: &str, error: NodeDbError) -> StudioError {
     let echoes = [ErrorCode::BAD_REQUEST, ErrorCode::PLAN_ERROR];
     if !echoes.contains(&error.code()) || !bears_secret(sql) {
         return StudioError::from(error);
     }
+    let form = routed(sql).map_or(String::new(), |f| {
+        format!(" The statement takes this form: {f}")
+    });
     StudioError::Rejected {
         reason: format!(
-            "NodeDB could not parse `{}`. Studio withholds its message, because a parse \
-             error repeats part of the statement, and that part can hold a secret.",
+            "NodeDB refused `{}` as a bad request. Studio withholds its message, because \
+             it can repeat the secret.{form}",
             redacted(sql)
         ),
     }
@@ -333,6 +360,14 @@ mod tests {
             assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
             assert!(shown.contains("<redacted>"), "{shown}");
         }
+        // A parsed statement can be refused as a bad request too: the words
+        // say no more than that, and give the form the statement takes.
+        let sql = "ALTER USER svc SET PASSWORD 'hunter6secret'";
+        let refusal = "cannot assign a password to a service account";
+        let shown = withheld(sql, error(ErrorCode::BAD_REQUEST, refusal)).to_string();
+        assert!(shown.contains("as a bad request"), "{shown}");
+        assert!(!shown.contains("parse"), "{shown}");
+        assert!(shown.contains("SET PASSWORD '<password>'"), "{shown}");
         // Every other error keeps its text, and a statement that bears no
         // secret keeps any error.
         let kept = [
