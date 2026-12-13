@@ -278,7 +278,7 @@ pub fn blocked(tab: &QueryTab, active_db: &str) -> Option<String> {
         ));
     }
     // A second run is refused, and its refusal replaces the first answer.
-    if tab.run == RunState::Running || tab.plan == PlanState::Running {
+    if tab.running() {
         return Some("The statement of this tab is still running".to_string());
     }
     None
@@ -294,6 +294,10 @@ fn prepare(
     let (id, request, refusal) = {
         let w = ws.peek();
         let tab = w.active()?;
+        // No notice: it would stay on screen after the answer lands.
+        if tab.running() {
+            return None;
+        }
         let refusal =
             blocked(tab, active_db).or_else(|| tab.check_params().err().map(|e| e.to_string()));
         (tab.id, tab.request(page), refusal)
@@ -350,6 +354,20 @@ mod tests {
         assert_eq!(blocked(&tab, "db"), None);
         tab.run = RunState::Running;
         assert!(blocked(&tab, "db").is_some_and(|why| why.contains("still running")));
+
+        // Ctrl+Enter reaches the same guard, and leaves no notice behind.
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut ws = Signal::new(QueryWorkspace::default());
+            ws.write().new_tab("db");
+            if let Some(open) = ws.write().active_mut() {
+                *open = tab;
+            }
+            assert!(ws.peek().active().is_some_and(QueryTab::running));
+            assert!(prepare(&mut ws, "db", 0).is_none());
+            assert_eq!(ws.peek().notice, None);
+        });
     }
 
     /// A library write and a plan that answer after the session ended say

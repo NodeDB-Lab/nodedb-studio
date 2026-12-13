@@ -136,6 +136,11 @@ fn synced(sql: &str, old: &[ParamBinding]) -> Vec<ParamBinding> {
 }
 
 impl QueryTab {
+    /// A run or a plan of this tab has no answer yet.
+    pub fn running(&self) -> bool {
+        self.run == RunState::Running || self.plan == PlanState::Running
+    }
+
     /// Bind the tab to `database`. A finished result came from the other
     /// one and goes.
     pub fn rebind(&mut self, database: String) {
