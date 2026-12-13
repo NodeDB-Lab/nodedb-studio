@@ -22,11 +22,12 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use nodedb_client::{NativeClient, NodeDbError};
+use nodedb_client::NodeDbError;
 
 use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::feeds::cursor::Cursor;
 use crate::services::nodedb::feeds::write::names;
 use crate::services::nodedb::feeds::{decode, runs};

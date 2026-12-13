@@ -101,6 +101,9 @@ and the server limits login attempts per IP per minute.
 
 Shared SQL helpers (identifiers, quoted names, string literals) live in
 `services/nodedb/sql.rs`.
+Statements go through `NativeClient` in `services/nodedb/client.rs`, never
+through `nodedb_client::NativeClient`: that one sends a statement again when the
+answer is lost, so a write can run twice.
 A Studio-side refusal uses `StudioError::Refused`, and a feature the server
 lacks uses `StudioError::Unsupported`, never a hand-built client error.
 

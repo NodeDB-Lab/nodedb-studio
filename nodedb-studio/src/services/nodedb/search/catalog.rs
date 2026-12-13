@@ -14,14 +14,13 @@
 //! - `SHOW INDEXES` keeps listing an index created on a collection that
 //!   does not exist, so collections come from `SHOW COLLECTIONS` only.
 
-use nodedb_client::NativeClient;
-
 use crate::models::collection::Profile;
 use crate::models::schema::FieldType;
 use crate::models::search::index::{Definition, IndexKind, IndexOverview, Observed, SearchIndex};
 use crate::models::search::{SearchCollection, SearchSetup, SearchText};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::{meta, table};
 use crate::services::nodedb::explorer::sql::Meta;
 use crate::services::nodedb::explorer::{IndexRow, decode_indexes, profile_of_describe, schema_of};

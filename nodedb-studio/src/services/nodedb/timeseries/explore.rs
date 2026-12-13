@@ -3,8 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use nodedb_client::NativeClient;
-use nodedb_client::traits::NodeDb;
 use nodedb_types::NdbDateTime;
 
 use crate::models::collection::Profile;
@@ -15,6 +13,7 @@ use crate::models::timeseries::{
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::quoted;
 use crate::services::nodedb::timeseries::chart::{Bucketed, ChartQuery, Schema};

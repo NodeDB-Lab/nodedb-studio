@@ -11,12 +11,13 @@
 
 use std::collections::HashMap;
 
-use nodedb_client::{NativeClient, NodeDb, QueryResult};
+use nodedb_client::QueryResult;
 use nodedb_types::Value;
 
 use crate::models::graph::records::{Edge, EdgePage, EdgeQuery, NodeRef};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::write_error;
 use crate::services::nodedb::sql::ident;
 

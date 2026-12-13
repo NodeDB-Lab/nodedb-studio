@@ -21,12 +21,13 @@
 
 use std::collections::HashMap;
 
-use nodedb_client::{NativeClient, NodeDb, QueryResult};
+use nodedb_client::QueryResult;
 use nodedb_types::Value;
 
 use crate::models::vector::{Neighbor, NeighborRequest, NeighborResult, QuerySource, VectorRecord};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::meta;
 use crate::services::nodedb::explorer::sql::{Binder, Meta, Statement, id_text, refused};
 
