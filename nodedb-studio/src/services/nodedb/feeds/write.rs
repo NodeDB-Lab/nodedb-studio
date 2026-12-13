@@ -243,8 +243,9 @@ impl NodeDbConnectionService {
     ) -> Result<(), StudioError> {
         self.outside_tx()?;
         let name = self.listed(id, "change feed")?;
-        self.table(&format!("DROP CHANGE STREAM {name}")).await?;
-        self.forget_tails(name);
+        let client = self.client(None)?;
+        client.query(&format!("DROP CHANGE STREAM {name}")).await?;
+        self.forget_tails(&client, name);
         if self.stream_names().await?.iter().any(|n| n == name) {
             return Err(not_applied(&format!("DROP CHANGE STREAM {name}")));
         }

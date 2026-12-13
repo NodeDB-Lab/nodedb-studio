@@ -3,11 +3,14 @@
 
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::models::feeds::{DeliveryKind, TailStart};
 use crate::models::format::clock_second;
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
+use crate::state::events::EventsUi;
 use crate::state::events::feeds::{EditorMode, FeedsUi, Notice};
 
 /// Seconds since the epoch, UTC.
@@ -48,8 +51,14 @@ pub async fn start_tail(
 ) {
     // The previous session, if any, ends first: one tail at a time.
     stop_tail(ui, backend.clone()).await;
+    let stamp = Stamp::now();
     let opened_at = clock_second(now_secs(), 0);
     match backend.open_feed_session(&feed, start).await {
+        // The studio closed while the tail opened, and its cleanup found no
+        // tail: nothing would close this one.
+        Ok(session) if !stamp.live() => {
+            let _ = backend.close_feed_session(&session).await;
+        }
         Ok(session) => {
             let mut w = ui.write();
             if !session.others.is_empty() {
@@ -184,5 +193,102 @@ pub async fn delete(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
             w.confirm_delete = false;
             w.notice = Some(Notice::err(e.to_string()));
         }
+    }
+}
+
+/// Close this studio's tail when the studio closes: on a database pick, a
+/// connect, a disconnect or a quit. The backend drops the tail's group on
+/// the session and database that opened it. Call once, in `Studio`.
+// ponytail: at a quit the close never runs, and the group stays on the
+// server until a later open cleans it. A synchronous close at exit lifts
+// that.
+pub fn use_tail_cleanup() {
+    let ui = use_context::<EventsUi>().feeds;
+    let backend = use_context::<Rc<dyn Backend>>();
+    use_drop(move || {
+        let session = ui.try_peek().ok().and_then(|u| u.tail.session.clone());
+        if let Some(session) = session {
+            spawn_forever(async move {
+                let _ = backend.close_feed_session(&session).await;
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dioxus::dioxus_core::NoOpMutations;
+
+    use super::*;
+    use crate::models::feeds::FeedSession;
+    use crate::services::MockConnectionService;
+    use crate::services::feed_data::FeedData;
+
+    #[derive(Props, Clone)]
+    struct Root {
+        backend: Rc<dyn Backend>,
+        session: FeedSession,
+    }
+
+    impl PartialEq for Root {
+        fn eq(&self, other: &Self) -> bool {
+            self.session == other.session
+        }
+    }
+
+    /// The app root with one studio in it, which `Signal<bool>` unmounts.
+    #[allow(non_snake_case)]
+    fn App(props: Root) -> Element {
+        use_context_provider(|| props.backend.clone());
+        let events = EventsUi::provide();
+        let open = use_context_provider(|| Signal::new(true));
+        let session = props.session.clone();
+        use_hook(move || events.feeds.clone().write().tail.session = Some(session));
+        rsx! {
+            if open() {
+                Studio {}
+            }
+        }
+    }
+
+    #[component]
+    fn Studio() -> Element {
+        use_tail_cleanup();
+        rsx! {}
+    }
+
+    #[tokio::test]
+    async fn a_closed_studio_closes_its_tail() {
+        let mock = Rc::new(MockConnectionService::ready());
+        let session = mock
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("opens");
+        let first = mock.read_feed_events(&session, 1).await.expect("reads");
+        mock.commit_feed_offsets(&session).await.expect("commits");
+        assert_ne!(
+            mock.read_feed_events(&session, 1).await.ok(),
+            Some(first.clone())
+        );
+
+        let backend: Rc<dyn Backend> = mock.clone();
+        let mut dom = VirtualDom::new_with_props(
+            App,
+            Root {
+                backend,
+                session: session.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let mut open = dom.in_scope(ScopeId::APP, consume_context::<Signal<bool>>);
+        dom.in_runtime(|| open.set(false));
+        dom.render_immediate(&mut NoOpMutations);
+        let _ = tokio::time::timeout(Duration::from_millis(200), dom.wait_for_work()).await;
+
+        // The mock's close resets the cursor: the first event reads again.
+        let again = mock.read_feed_events(&session, 1).await.expect("reads");
+        assert_eq!(again, first, "the studio's close reached the backend");
     }
 }

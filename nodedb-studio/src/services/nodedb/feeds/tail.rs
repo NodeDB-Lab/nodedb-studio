@@ -1,11 +1,11 @@
 //! Studio's tail on a change feed: one consumer group per user, Studio run
 //! and feed.
 //!
-//! A NodeDB 0.6.2 consumer group is durable catalog state. It survives a
-//! closed connection, a Studio crash and any idle time, and only `DROP
-//! CONSUMER GROUP` (or dropping its stream) ends it. The group's name is
-//! fixed per exact user name and Studio run (`group_name`). Opening a tail
-//! drops and creates this run's group, and closing drops it.
+//! A NodeDB 0.7.0 consumer group is durable catalog state of one database.
+//! It survives a closed connection, a Studio crash and any idle time, and
+//! only `DROP CONSUMER GROUP` (or dropping its stream) ends it. The group's
+//! name is fixed per exact user name and Studio run (`group_name`). Opening
+//! a tail drops and creates this run's group, and closing drops it.
 //!
 //! Two Studio windows (two runs) of one user never share a group. A group
 //! of the same user's other run can belong to a live window, and the server
@@ -14,9 +14,10 @@
 //! `MAX_OTHER_RUNS` of them sit on the feed. A crashed run's group stays
 //! until the user drops it.
 //!
-//! The service remembers each open tail in its session (`Session::tails`):
-//! a connect replaces the session and forgets them, so a tail of an earlier
-//! connection is refused, never read on the new server.
+//! The service keeps each open tail with the client it opened on
+//! (`NodeDbConnectionService::tails`). Its reads, commits and close run on
+//! that client, so a close after a database pick or a reconnect drops the
+//! group where it lives, never a same-named group of the new database.
 
 use std::rc::Rc;
 
@@ -33,9 +34,9 @@ use crate::services::nodedb::sql::ident;
 /// One open tail: Studio's consumer group on a feed, and how far it read.
 pub(in crate::services::nodedb) struct Tail {
     pub feed: String,
-    /// The database the feed lives in. A database switch does not move it.
-    pub database: String,
     pub group: String,
+    /// The client of the session and database the tail opened on.
+    pub client: Rc<NativeClient>,
     pub cursor: Cursor,
 }
 
@@ -167,7 +168,7 @@ async fn start_now(client: &NativeClient, feed: &str, group: &str) -> Result<Cur
 
 fn gone() -> StudioError {
     StudioError::Refused {
-        reason: "This tail is no longer open: it was stopped, or Studio connected again since it opened. Start the tail again.".to_string(),
+        reason: "This tail is no longer open: it was stopped. Start the tail again.".to_string(),
     }
 }
 
@@ -188,35 +189,19 @@ impl NodeDbConnectionService {
         scoped(id, &current, what)
     }
 
-    /// The session id, feed, group and client of open tail `session`.
+    /// The feed, group and client of open tail `session`.
     fn tail_of(
         &self,
         session: &FeedSession,
-    ) -> Result<(u64, String, String, Rc<NativeClient>), StudioError> {
-        let (sid, feed, group, database) = {
-            let s = self.session.borrow();
-            let s = s.as_ref().ok_or(StudioError::NotConnected)?;
-            let t = s
-                .tails
-                .get(&session.id)
-                .filter(|t| {
-                    format!("{}.{}", t.database, t.feed) == session.feed && t.group == session.group
-                })
-                .ok_or_else(gone)?;
-            (s.id, t.feed.clone(), t.group.clone(), t.database.clone())
-        };
-        Ok((sid, feed, group, self.client(Some(&database))?))
+    ) -> Result<(String, String, Rc<NativeClient>), StudioError> {
+        let tails = self.tails.borrow();
+        let t = tails.get(&session.id).ok_or_else(gone)?;
+        Ok((t.feed.clone(), t.group.clone(), t.client.clone()))
     }
 
-    /// Run `f` on open tail `id` of session `sid`, if both still exist.
-    fn with_tail(&self, sid: u64, id: u64, f: impl FnOnce(&mut Tail)) {
-        if let Some(t) = self
-            .session
-            .borrow_mut()
-            .as_mut()
-            .filter(|s| s.id == sid)
-            .and_then(|s| s.tails.get_mut(&id))
-        {
+    /// Run `f` on open tail `id`, if it is still open.
+    fn with_tail(&self, id: u64, f: impl FnOnce(&mut Tail)) {
+        if let Some(t) = self.tails.borrow_mut().get_mut(&id) {
             f(t);
         }
     }
@@ -230,86 +215,76 @@ impl NodeDbConnectionService {
         id: &str,
         start: TailStart,
     ) -> Result<FeedSession, StudioError> {
-        let (sid, user, database) = {
-            let s = self.session.borrow();
-            let s = s.as_ref().ok_or(StudioError::NotConnected)?;
-            (s.id, s.user.clone(), s.database.clone())
-        };
-        let feed = scoped(id, &database, "change feed")?.to_string();
-        let group = group_name(&user, run_id());
-        if self.topic_names().await?.contains(&feed) {
-            return Err(StudioError::Refused {
-                reason: format!(
-                    "A topic is also named `{feed}`, and NodeDB sends consumer-group statements on that name to the topic. Studio does not tail this feed."
-                ),
-            });
-        }
-        let client = self.client(Some(&database))?;
-        let others = others_of(&groups_on(&client, &feed).await?, &user, run_id());
-        if others.len() >= MAX_OTHER_RUNS {
-            return Err(StudioError::Refused {
-                reason: format!(
-                    "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio does not drop them, because a live window can be reading one. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
-                    others.len(),
-                    others.join(", ")
-                ),
-            });
-        }
-        drop_group(&client, &group, &feed).await?;
-        client
-            .query(&format!("CREATE CONSUMER GROUP {group} ON {feed}"))
-            .await?;
-        if !groups_on(&client, &feed).await?.contains(&group) {
-            return Err(not_applied(&format!("CREATE CONSUMER GROUP {group}")));
-        }
-        let cursor = match start {
-            TailStart::Oldest => Cursor::default(),
-            TailStart::Now => match start_now(&client, &feed, &group).await {
-                Ok(cursor) => cursor,
-                Err(e) => {
-                    // Half a start is no start: nothing reads this group.
-                    let _ = drop_group(&client, &group, &feed).await;
-                    return Err(e);
-                }
-            },
-        };
-        let id = next_id();
-        let registered = {
-            let mut s = self.session.borrow_mut();
-            match s.as_mut().filter(|s| s.id == sid) {
-                Some(s) => {
-                    // One tail per feed and database in this run: an
-                    // earlier one shared this group, which the drop above
-                    // just replaced.
-                    s.tails
-                        .retain(|_, t| !(t.feed == feed && t.database == database));
-                    s.tails.insert(
-                        id,
-                        Tail {
-                            feed: feed.clone(),
-                            database: database.clone(),
-                            group: group.clone(),
-                            cursor,
-                        },
-                    );
-                    true
-                }
-                None => false,
+        // A connect or a database switch waits until the open is done.
+        let _write = self.writing();
+        self.limited(async {
+            let (user, database) = {
+                let s = self.session.borrow();
+                let s = s.as_ref().ok_or(StudioError::NotConnected)?;
+                (s.user.clone(), s.database.clone())
+            };
+            let feed = scoped(id, &database, "change feed")?.to_string();
+            let group = group_name(&user, run_id());
+            if self.topic_names().await?.contains(&feed) {
+                return Err(StudioError::Refused {
+                    reason: format!(
+                        "A topic is also named `{feed}`, and NodeDB sends consumer-group statements on that name to the topic. Studio does not tail this feed."
+                    ),
+                });
             }
-        };
-        if !registered {
-            // A connect replaced the session meanwhile: nothing will read
-            // this group, so it goes. Best effort: the next open removes it.
-            let _ = drop_group(&client, &group, &feed).await;
-            return Err(gone());
-        }
-        Ok(FeedSession {
-            id,
-            // The list id, so the view can match the session to its row.
-            feed: format!("{database}.{feed}"),
-            group,
-            others,
+            // Every step, and the tail later, runs on this client.
+            let client = self.client(Some(&database))?;
+            let others = others_of(&groups_on(&client, &feed).await?, &user, run_id());
+            if others.len() >= MAX_OTHER_RUNS {
+                return Err(StudioError::Refused {
+                    reason: format!(
+                        "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio does not drop them, because a live window can be reading one. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
+                        others.len(),
+                        others.join(", ")
+                    ),
+                });
+            }
+            drop_group(&client, &group, &feed).await?;
+            client
+                .query(&format!("CREATE CONSUMER GROUP {group} ON {feed}"))
+                .await?;
+            if !groups_on(&client, &feed).await?.contains(&group) {
+                return Err(not_applied(&format!("CREATE CONSUMER GROUP {group}")));
+            }
+            let cursor = match start {
+                TailStart::Oldest => Cursor::default(),
+                TailStart::Now => match start_now(&client, &feed, &group).await {
+                    Ok(cursor) => cursor,
+                    Err(e) => {
+                        // Half a start is no start: nothing reads this group.
+                        let _ = drop_group(&client, &group, &feed).await;
+                        return Err(e);
+                    }
+                },
+            };
+            let id = next_id();
+            let mut tails = self.tails.borrow_mut();
+            // One tail per feed on this client in this run: an earlier one
+            // shared this group, which the drop above just replaced.
+            tails.retain(|_, t| !(t.feed == feed && Rc::ptr_eq(&t.client, &client)));
+            tails.insert(
+                id,
+                Tail {
+                    feed: feed.clone(),
+                    group: group.clone(),
+                    client,
+                    cursor,
+                },
+            );
+            Ok(FeedSession {
+                id,
+                // The list id, so the view can match the session to its row.
+                feed: format!("{database}.{feed}"),
+                group,
+                others,
+            })
         })
+        .await
     }
 
     /// Up to `limit` events after the group's cursor, oldest first. The
@@ -319,12 +294,12 @@ impl NodeDbConnectionService {
         session: &FeedSession,
         limit: usize,
     ) -> Result<Vec<FeedEvent>, StudioError> {
-        let (sid, feed, group, client) = self.tail_of(session)?;
+        let (feed, group, client) = self.tail_of(session)?;
         let sql = format!("SELECT * FROM STREAM {feed} CONSUMER GROUP {group} LIMIT {limit}");
         let read = decode::events(&to_table(&client.query(&sql).await?))?;
         // Recorded only once the read is in hand: a dropped call records
         // nothing, so nothing it fetched can be committed.
-        self.with_tail(sid, session.id, |t| {
+        self.with_tail(session.id, |t| {
             t.cursor.returned(read.iter().map(|e| (e.partition, e.pos)));
         });
         Ok(read.into_iter().map(|e| e.event).collect())
@@ -337,54 +312,63 @@ impl NodeDbConnectionService {
         &self,
         session: &FeedSession,
     ) -> Result<(), StudioError> {
-        let (sid, feed, group, client) = self.tail_of(session)?;
-        let due = {
-            let s = self.session.borrow();
-            s.as_ref()
-                .and_then(|s| s.tails.get(&session.id))
+        // Per call, never for the tail's life: a switch waits only for this.
+        let _write = self.writing();
+        self.limited(async {
+            let (feed, group, client) = self.tail_of(session)?;
+            let due = self
+                .tails
+                .borrow()
+                .get(&session.id)
                 .map(|t| t.cursor.due())
-                .unwrap_or_default()
-        };
-        for (partition, pos) in due {
-            let sql = format!(
-                "COMMIT OFFSET PARTITION {partition} AT {pos} ON {feed} CONSUMER GROUP {group}"
-            );
-            client.query(&sql).await?;
-            // An unconfirmed commit stays due. Sending the same position
-            // again is safe: the server accepts an equal offset.
-            self.with_tail(sid, session.id, |t| t.cursor.committed(partition, pos));
-        }
-        Ok(())
+                .unwrap_or_default();
+            for (partition, pos) in due {
+                let sql = format!(
+                    "COMMIT OFFSET PARTITION {partition} AT {pos} ON {feed} CONSUMER GROUP {group}"
+                );
+                client.query(&sql).await?;
+                // An unconfirmed commit stays due. Sending the same position
+                // again is safe: the server accepts an equal offset.
+                self.with_tail(session.id, |t| t.cursor.committed(partition, pos));
+            }
+            Ok(())
+        })
+        .await
     }
 
-    /// Forget the tail, then drop its group. The tail ends in Studio even
-    /// when the drop fails, and the next open on the feed removes the group.
+    /// Forget the tail, then drop its group on the client it opened on,
+    /// whatever session or database is current now. The tail ends in Studio
+    /// even when the drop fails, and this run's next open on the feed
+    /// removes the group.
     pub(in crate::services::nodedb) async fn close_tail(
         &self,
         session: &FeedSession,
     ) -> Result<(), StudioError> {
-        let tail = self
-            .session
-            .borrow_mut()
-            .as_mut()
-            .and_then(|s| s.tails.remove(&session.id))
-            .ok_or_else(gone)?;
-        let client = self.client(Some(&tail.database))?;
-        drop_group(&client, &tail.group, &tail.feed).await?;
-        if groups_on(&client, &tail.feed).await?.contains(&tail.group) {
-            return Err(not_applied(&format!("DROP CONSUMER GROUP {}", tail.group)));
-        }
-        Ok(())
+        let _write = self.writing();
+        self.limited(async {
+            let tail = self
+                .tails
+                .borrow_mut()
+                .remove(&session.id)
+                .ok_or_else(gone)?;
+            drop_group(&tail.client, &tail.group, &tail.feed).await?;
+            if groups_on(&tail.client, &tail.feed)
+                .await?
+                .contains(&tail.group)
+            {
+                return Err(not_applied(&format!("DROP CONSUMER GROUP {}", tail.group)));
+            }
+            Ok(())
+        })
+        .await
     }
 
-    /// Forget every tail on `feed` in the session's database: dropping the
-    /// stream dropped their groups.
-    pub(in crate::services::nodedb) fn forget_tails(&self, feed: &str) {
-        if let Some(s) = self.session.borrow_mut().as_mut() {
-            let database = s.database.clone();
-            s.tails
-                .retain(|_, t| !(t.feed == feed && t.database == database));
-        }
+    /// Forget every tail on `feed` that `client` opened: dropping the stream
+    /// dropped their groups.
+    pub(in crate::services::nodedb) fn forget_tails(&self, client: &Rc<NativeClient>, feed: &str) {
+        self.tails
+            .borrow_mut()
+            .retain(|_, t| !(t.feed == feed && Rc::ptr_eq(&t.client, client)));
     }
 }
 
@@ -452,11 +436,16 @@ mod tests {
         };
         assert!(matches!(
             svc.read_tail(&s, 1).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
+        ));
+        assert!(matches!(
+            svc.commit_tail(&s).await,
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.close_tail(&s).await,
             Err(StudioError::Refused { .. })
         ));
+        assert_eq!(svc.writes.get(), 0, "no call keeps the write guard");
     }
 }

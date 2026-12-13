@@ -82,6 +82,8 @@ pub fn Studio() -> Element {
         // The panels a page creates at run time, for the View menu.
         use_context_provider(|| DynamicPanels(Signal::new(Vec::new())));
     });
+    // The tail's consumer group is server state of this scope.
+    crate::views::events::feed_tasks::use_tail_cleanup();
 
     rsx! {
         Router::<Route> {}

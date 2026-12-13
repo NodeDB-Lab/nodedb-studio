@@ -49,6 +49,9 @@ pub struct NodeDbConnectionService {
     /// How long a write or a plan waits for its answer. Unset is
     /// `STATEMENT_LIMIT`. Tests shorten it.
     pub(super) answer_limit: Cell<Option<Duration>>,
+    /// Studio's open tails on change feeds, by `FeedSession::id`. Each
+    /// keeps its own client, so it outlives a database pick or a connect.
+    pub(super) tails: RefCell<HashMap<u64, Tail>>,
 }
 
 /// Whose records a library holds: saved connection, tenant, user.
@@ -99,9 +102,6 @@ pub(super) struct Session {
     pub reset: HashSet<String>,
     /// The open transaction, on its database's statement connection.
     pub tx: Option<Tx>,
-    /// Studio's open tails on change feeds, by `FeedSession::id`. A
-    /// connect replaces the session and so forgets them.
-    pub tails: HashMap<u64, Tail>,
 }
 
 impl Session {
@@ -119,7 +119,6 @@ impl Session {
             conns: HashMap::new(),
             reset: HashSet::new(),
             tx: None,
-            tails: HashMap::new(),
         }
     }
 
@@ -611,11 +610,11 @@ mod tests {
         ));
         assert!(matches!(
             svc.read_feed_events(&session, 10).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.commit_feed_offsets(&session).await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::Refused { .. })
         ));
         assert!(matches!(
             svc.close_feed_session(&session).await,
