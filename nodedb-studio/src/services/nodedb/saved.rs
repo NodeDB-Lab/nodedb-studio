@@ -478,22 +478,35 @@ impl NodeDbConnectionService {
         entry: &SavedConnection,
         creds: &Credentials,
     ) -> Result<Option<String>, StudioError> {
-        if let Some(typed) = creds.password.clone().filter(|s| !s.is_empty()) {
-            return Ok(Some(typed));
-        }
-        let Some(key) = secret_key(
+        let key = secret_key(
             entry.auth,
             &creds.username,
             &entry.target,
             entry.tls.required,
-        ) else {
+        );
+        self.secret_at(key, entry.keychain, creds.password.as_deref())
+            .await
+    }
+
+    /// `secret_for`, by the account `key` names. A secret is read only under
+    /// the key it was filed for: host, port, user, auth and TLS.
+    pub(super) async fn secret_at(
+        &self,
+        key: Option<String>,
+        keychain: bool,
+        typed: Option<&str>,
+    ) -> Result<Option<String>, StudioError> {
+        if let Some(typed) = typed.filter(|s| !s.is_empty()) {
+            return Ok(Some(typed.to_string()));
+        }
+        let Some(key) = key else {
             return Ok(None);
         };
         let remembered = self.secrets.borrow().get(&key).cloned();
         if remembered.is_some() {
             return Ok(remembered);
         }
-        let Some(persist) = self.persist.as_ref().filter(|_| entry.keychain) else {
+        let Some(persist) = self.persist.as_ref().filter(|_| keychain) else {
             return Ok(None);
         };
         let vault = persist.vault.clone();
@@ -834,6 +847,41 @@ mod tests {
             .await
             .expect("saves");
         assert_eq!(svc.secret_for(&plain, &creds).await.expect("reads"), None);
+    }
+
+    /// Test connection looks the secret up like Connect does, by the draft's
+    /// own key, so "Unchanged" in the password field still signs in.
+    #[tokio::test]
+    async fn a_draft_reads_the_secret_filed_for_exactly_its_key() {
+        let (svc, _fake, _dir) = service("draft-key");
+        svc.save(draft("a", "db.example", "alice", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        let at = |d: &ConnectionDraft| secret_key(d.auth, &d.username, &d.target, d.tls.required);
+        let same = draft("a", "db.example", "alice", true);
+        assert_eq!(
+            svc.secret_at(at(&same), true, None)
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("pw")
+        );
+        let other = [
+            draft("a", "evil.example", "alice", true),
+            draft("a", "db.example", "bob", true),
+        ];
+        let mut port = draft("a", "db.example", "alice", true);
+        port.target = ConnectionTarget::Origin {
+            host: "db.example".into(),
+            port: 1,
+        };
+        let mut tls = draft("a", "db.example", "alice", true);
+        tls.tls.required = true;
+        let mut token = draft("a", "db.example", "alice", true);
+        token.auth = AuthMethod::Token;
+        for d in [&other[0], &other[1], &port, &tls, &token] {
+            assert_eq!(svc.secret_at(at(d), true, None).await.expect("reads"), None);
+        }
     }
 
     #[tokio::test]

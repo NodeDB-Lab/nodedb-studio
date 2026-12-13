@@ -17,6 +17,7 @@ use crate::services::connection_service::ConnectionService;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::saved::secret_key;
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection};
@@ -313,11 +314,22 @@ impl ConnectionService for NodeDbConnectionService {
         draft: &ConnectionDraft,
         creds: &Credentials,
     ) -> Result<ConnectionTest, StudioError> {
+        // An edit with "Unchanged" in the password field tests with the
+        // stored secret, as Connect does: the one filed for this very key.
+        let key = secret_key(
+            draft.auth,
+            &draft.username,
+            &draft.target,
+            draft.tls.required,
+        );
+        let secret = self
+            .secret_at(key, draft.keychain, creds.password.as_deref())
+            .await?;
         let config = pool_config(
             &draft.target,
             draft.auth,
             &draft.username,
-            creds.password.as_deref(),
+            secret.as_deref(),
             &draft.tls,
             &draft.database,
         )?;
