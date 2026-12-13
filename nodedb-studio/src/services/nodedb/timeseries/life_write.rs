@@ -183,7 +183,9 @@ impl NodeDbConnectionService {
                 if let Err(e) = c.query(sql).await {
                     return Err(partial(&done, change, e));
                 }
-                let now = lifecycle(&c, &database, collection).await?;
+                let now = lifecycle(&c, &database, collection)
+                    .await
+                    .map_err(|e| unread(&done, Some(sql), e))?;
                 if !landed(&now, change) {
                     return Err(refused(format!(
                         "{}The server accepted `{sql}` but does not report the change. Read the lifecycle again to see what it holds.",
@@ -192,7 +194,9 @@ impl NodeDbConnectionService {
                 }
                 done.push(title(change));
             }
-            let after = lifecycle(&c, &database, collection).await?;
+            let after = lifecycle(&c, &database, collection)
+                .await
+                .map_err(|e| unread(&done, None, e))?;
             Ok(Receipt {
                 operation: None,
                 applied: done.len(),
@@ -240,6 +244,18 @@ fn applied_prefix(done: &[String]) -> String {
     } else {
         format!("Applied: {}. ", done.join(", "))
     }
+}
+
+/// The error of a read-back that failed after `done` were applied and the
+/// server accepted `sent`. The changes stay applied.
+fn unread(done: &[String], sent: Option<&str>, e: StudioError) -> StudioError {
+    let accepted = sent.map_or_else(String::new, |sql| {
+        format!("The server accepted `{sql}`, but ")
+    });
+    refused(format!(
+        "{}{accepted}Studio could not read the lifecycle back: {e}. Read it again to see what the server holds.",
+        applied_prefix(done)
+    ))
 }
 
 /// The error of a change that failed after `done` were applied. NodeDB 0.7.0
@@ -350,6 +366,20 @@ mod tests {
             statement("sales", &LifecycleChange::LatePolicy(l.late.expect("late"))),
             Err(StudioError::Unsupported { .. })
         ));
+    }
+
+    /// A read-back that fails after the server accepted a change still
+    /// names what was applied and what was sent.
+    #[test]
+    fn a_failed_read_back_keeps_what_was_applied() {
+        let e = || StudioError::NotConnected;
+        let text = unread(&["drop rollup a".to_string()], Some("DROP X"), e()).to_string();
+        assert!(
+            text.contains("Applied: drop rollup a") && text.contains("accepted `DROP X`"),
+            "{text}"
+        );
+        let text = unread(&["drop rollup a".to_string()], None, e()).to_string();
+        assert!(text.contains("Applied: drop rollup a"), "{text}");
     }
 
     #[test]
