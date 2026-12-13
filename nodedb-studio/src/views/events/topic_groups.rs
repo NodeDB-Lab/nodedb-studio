@@ -62,7 +62,7 @@ pub fn GroupPanel(
                 }
             }
             if g.offsets.is_none() {
-                div { class: "insp-note",
+                div { class: "ev-note",
                     "Committed offsets and lag: Not reported. The server reports only how many partitions a group committed."
                 }
             }

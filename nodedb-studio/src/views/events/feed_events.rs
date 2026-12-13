@@ -406,7 +406,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             }
         }
         if own_tail && !history && !tail.opened_at.is_empty() {
-            div { class: "insp-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
+            div { class: "ev-note tail-since", "{since_label(tail.start, &tail.opened_at)}" }
         }
         if let Some(e) = tail.error.clone() {
             div { class: "callout warn notice-line", role: "alert",

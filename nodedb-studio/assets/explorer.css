@@ -153,7 +153,7 @@ select.select.native.compact { min-width: 0; height: var(--control-h); padding-r
 .fields-head .inspector-section { margin: 0; }
 .fields-revision { color: var(--text-secondary); font-size: var(--fs-sm); }
 .field-list { display: flex; flex-direction: column; }
-.field-row {
+.field-list .field-row {
   display: grid;
   grid-template-columns: minmax(96px, 1.1fr) minmax(70px, 0.9fr) minmax(0, 1.3fr);
   gap: 8px;
@@ -243,7 +243,6 @@ select.select.native.compact { min-width: 0; height: var(--control-h); padding-r
 .transfer-form .form-line { grid-template-columns: 120px minmax(0, 1fr); align-items: center; }
 .transfer-form .form-line.top { align-items: start; }
 .radio-row, .scope-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.check-row { display: inline-flex; align-items: center; gap: 8px; }
 .active-filter { color: var(--text-success); font-size: var(--fs-sm); }
 .field-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .field-chips .chip { height: 28px; }
@@ -357,7 +356,6 @@ select.select.native.compact { min-width: 0; height: var(--control-h); padding-r
 .button-pair { display: flex; flex-wrap: wrap; gap: 8px; }
 .button-pair > * { flex: 1 1 130px; justify-content: center; min-width: 0; }
 .stack-actions .btn, .inspector-actions .btn { white-space: normal; text-align: center; height: auto; min-height: var(--control-h); }
-.inspector-actions { flex-wrap: wrap; }
 
 /* Density: the record table fits the default panel width. */
 .records-table th, .records-table td { padding: 0 8px; font-size: 13px; }
@@ -373,8 +371,7 @@ select.select.native.compact { min-width: 0; height: var(--control-h); padding-r
 .catalog-badges { flex: none; }
 .records-footer .rows-per-page { margin-left: 4px; }
 .stack-actions .btn, .inspector-actions .btn { white-space: nowrap; }
-.inspector-actions > .btn { flex: 1 1 auto; }
-.field-row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) minmax(0, 1.2fr); }
+.field-list .field-row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) minmax(0, 1.2fr); }
 .field-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-actions.inline { margin-top: 12px; padding-top: 0; flex-direction: column; }

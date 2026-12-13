@@ -10,7 +10,7 @@
  *             .history-list
  */
 
-.toolbar-label { color: var(--text-secondary); font-size: var(--fs-sm); white-space: nowrap; }
+.toolbar-label { color: var(--text-secondary); font-size: var(--fs-md); white-space: nowrap; }
 .grow { flex: 1; min-width: 0; }
 
 /* ---------- Query: editor frame ---------- */
@@ -53,7 +53,6 @@
 .query-tab-close { color: var(--text-tertiary); }
 .query-tab-add { align-self: center; margin-left: 4px; }
 .discard-popover { width: 272px; display: flex; flex-direction: column; gap: 10px; padding: 12px; font-weight: 400; color: var(--text-primary); }
-.popover-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .query-toolbar { padding: 10px 12px; }
 .query-toolbar .toolbar-select { padding-left: 10px; }

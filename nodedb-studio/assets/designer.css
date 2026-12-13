@@ -76,7 +76,7 @@
 }
 .canvas-zoom .icon-btn, .canvas-zoom .btn { height: 34px; border-radius: 0; }
 .canvas-zoom .btn { border: 0; border-left: 1px solid var(--border-soft); padding: 0 14px; }
-.zoom-level { min-width: 54px; text-align: center; border-inline: 1px solid var(--border-soft); line-height: 34px; font-variant-numeric: tabular-nums; }
+.canvas-zoom .zoom-level { min-width: 54px; text-align: center; border-inline: 1px solid var(--border-soft); line-height: 34px; font-variant-numeric: tabular-nums; }
 .drag-capture.card-drag { cursor: grabbing; }
 
 /* ---------- Collection card ---------- */
@@ -190,8 +190,6 @@
 .inspector.insp-form { padding: 14px 16px 16px; }
 .inspector.insp-form > * { margin-left: 0; margin-right: 0; }
 .inspector.insp-form > .insp-head { padding: 0; }
-.muted { color: var(--text-tertiary); }
-.mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
 
 /* DDL */
 .ddl {
@@ -281,7 +279,6 @@ select.select.native.compact { width: 100%; min-width: 0; }
 
 .create-section { display: flex; flex-direction: column; gap: 10px; }
 .create-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.info-tip { color: var(--text-tertiary); display: inline-grid; }
 .group-list { display: flex; flex-direction: column; border: 1px solid var(--border-mid); border-radius: var(--radius); overflow: hidden; }
 .group { border-bottom: 1px solid var(--border-soft); }
 .group:last-child { border-bottom: 0; }
@@ -295,13 +292,11 @@ select.select.native.compact { width: 100%; min-width: 0; }
 .group-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 12px 14px; }
 .constraint { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
 .constraint:last-of-type { border-bottom: 0; }
-.check-list { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .capability { border-bottom: 1px solid var(--border-soft); }
 .capability:last-child { border-bottom: 0; }
 .capability-row { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; cursor: pointer; }
 .capability-row .switch { margin-left: auto; }
 .capability-detail { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 12px 12px 38px; }
-.toolbar-label { color: var(--text-secondary); font-size: var(--fs-sm); }
 
 /* ---------- Review ---------- */
 

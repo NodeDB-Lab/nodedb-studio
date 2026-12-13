@@ -171,7 +171,6 @@
 .ts-stale { margin: 8px 12px 0; align-items: center; }
 .ts-stale .btn, .ts-panel-error .btn { flex: none; }
 .ts-panel-error { margin: 12px; align-items: center; }
-.notice-text { flex: 1; min-width: 0; }
 
 /* ---------- Explore ---------- */
 
@@ -241,7 +240,6 @@
 .ts-editor .ts-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ts-preview { border: 1px solid var(--border-soft); border-radius: var(--radius); height: 190px; display: flex; flex-direction: column; min-height: 0; background: var(--surface-panel); }
 .ts-preview .ts-chart { padding: 4px 8px 4px; }
-.field-row.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 /* ---------- Lifecycle ---------- */
 
@@ -304,7 +302,7 @@
 .ts-kv dt { color: var(--text-secondary); }
 .ts-kv dd { margin: 0; overflow-wrap: anywhere; }
 .ts-review-table { max-height: 240px; overflow: auto; border: 1px solid var(--border-soft); border-radius: var(--radius); }
-.check-list { display: flex; flex-direction: column; gap: 6px; }
+#nr-outputs, #nr-dims { flex-direction: column; gap: 6px; }
 
 /* ---------- Backfill ---------- */
 

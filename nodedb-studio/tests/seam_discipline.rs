@@ -10,6 +10,7 @@
 //! available at this layer, and it is enough to catch the pattern we care
 //! about (`data::mock` / `mock::` reference-by-name).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -487,5 +488,58 @@ fn no_method_of_the_real_backend_is_a_stub() {
         found.is_empty(),
         "write the method, or hide what calls it:\n{}",
         found.join("\n")
+    );
+}
+
+/// The window loads every sheet at once, so a class that two sheets style
+/// with no scope changes the look of both areas, and the last sheet wins.
+/// Scope it under the area, or keep one rule in a shared sheet.
+#[test]
+fn no_two_sheets_style_one_bare_class() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in fs::read_dir(&assets).expect("assets").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".css") {
+            continue;
+        }
+        let text = fs::read_to_string(entry.path()).expect("a sheet");
+        let text: String = text
+            .split("/*")
+            .enumerate()
+            .filter_map(|(i, part)| match i {
+                0 => Some(part),
+                _ => part.split_once("*/").map(|(_, rest)| rest),
+            })
+            .collect();
+        for head in text
+            .split('}')
+            .filter_map(|rule| rule.split('{').nth_back(1))
+        {
+            for selector in head.split(',').map(str::trim) {
+                let bare = selector.strip_prefix('.').is_some_and(|class| {
+                    class
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+                });
+                if bare {
+                    owners
+                        .entry(selector.to_string())
+                        .or_default()
+                        .insert(name.clone());
+                }
+            }
+        }
+    }
+    assert!(owners.len() > 100, "the sheets did not parse");
+    let shared: Vec<String> = owners
+        .iter()
+        .filter(|(_, sheets)| sheets.len() > 1)
+        .map(|(class, sheets)| format!("{class}: {sheets:?}"))
+        .collect();
+    assert!(
+        shared.is_empty(),
+        "two sheets style:\n{}",
+        shared.join("\n")
     );
 }

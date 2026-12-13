@@ -72,7 +72,6 @@
   background: var(--surface-overlay);
   flex: none;
 }
-.footer-spacer { flex: 1; }
 
 /* ---------- Connection dialog ---------- */
 
