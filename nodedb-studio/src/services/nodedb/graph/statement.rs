@@ -15,7 +15,7 @@ use crate::services::nodedb::sql::{ident, word};
 /// Matches one run reads at most, whatever the query and the form ask for.
 pub(super) const MAX_MATCHES: usize = 1000;
 
-/// Whole numbers an `f64` holds exactly.
+/// The parser reads a number as an `f64`. From here up it can be rounded.
 const EXACT: f64 = 9_007_199_254_740_992.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +89,7 @@ pub(super) fn match_statement(
                 "{}.{} = {}",
                 name(i),
                 word(field, "field")?,
-                operand(value, &mut params)
+                operand(value, &mut params)?
             ));
         }
     }
@@ -102,7 +102,7 @@ pub(super) fn match_statement(
             name(i),
             word(&c.field, "field")?,
             c.op.symbol(),
-            operand(&c.value, &mut params)
+            operand(&c.value, &mut params)?
         ));
     }
 
@@ -141,15 +141,24 @@ pub(super) fn match_statement(
 /// `value` as the right side of a comparison. Text and numbers are bound.
 /// Studio writes `true` and `false` itself: 0.7.0 splices a bound boolean in
 /// as `TRUE`, which `MATCH` reads as text and never matches (checked live).
-fn operand(value: &Literal, params: &mut Vec<Value>) -> String {
+fn operand(value: &Literal, params: &mut Vec<Value>) -> Result<String, StudioError> {
     let bound = match value {
-        Literal::Bool(b) => return b.to_string(),
+        Literal::Bool(b) => return Ok(b.to_string()),
         Literal::Str(s) => Value::String(s.clone()),
-        Literal::Num(n) if n.fract() == 0.0 && n.abs() < EXACT => Value::Integer(*n as i64),
+        Literal::Num(n) if n.abs() >= EXACT => {
+            return Err(StudioError::Refused {
+                reason:
+                    "Studio rounds a whole number past 9007199254740991, so it would not match. \
+                         Put the number in quotes and compare it with `=`: NodeDB reads its digits \
+                         exactly."
+                        .to_string(),
+            });
+        }
+        Literal::Num(n) if n.fract() == 0.0 => Value::Integer(*n as i64),
         Literal::Num(n) => Value::Float(*n),
     };
     params.push(bound);
-    format!("${}", params.len())
+    Ok(format!("${}", params.len()))
 }
 
 #[cfg(test)]
@@ -227,6 +236,29 @@ mod tests {
         let m = written("MATCH (a)-->(b) WHERE a.active = true RETURN a", 5).expect("writes");
         assert!(m.sql.contains("WHERE n0.active = true RETURN"), "{}", m.sql);
         assert_eq!(m.params.len(), 1);
+    }
+
+    /// `condition` on a node `a`, as Studio sends it.
+    fn filtered(condition: &str) -> Result<MatchStatement, StudioError> {
+        written(&format!("MATCH (a)-->(b) WHERE {condition} RETURN a"), 5)
+    }
+
+    #[test]
+    fn a_whole_number_studio_would_round_is_refused() {
+        for n in [
+            "9007199254740992",
+            "1234567890123456789",
+            "-1234567890123456789",
+        ] {
+            let sent = filtered(&format!("a.uid = {n}"));
+            assert!(
+                matches!(sent, Err(StudioError::Refused { .. })),
+                "{n}: {sent:?}"
+            );
+        }
+        let exact = filtered("a.uid = 9007199254740991").expect("writes");
+        assert_eq!(exact.params[1], Value::Integer(9_007_199_254_740_991));
+        assert!(filtered("a.uid = '1234567890123456789'").is_ok());
     }
 
     #[test]
