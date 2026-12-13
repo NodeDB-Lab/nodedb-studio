@@ -392,6 +392,11 @@ impl NodeDbConnectionService {
                 .map(|t| t.cursor.due())
                 .unwrap_or_default();
             for (partition, pos) in due {
+                // A close meanwhile ended the tail. A later COMMIT could land
+                // on the next tail's group of the same name.
+                if !self.tails.borrow().contains_key(&session.id) {
+                    return Err(gone());
+                }
                 let sql = format!(
                     "COMMIT OFFSET PARTITION {partition} AT {pos} ON {feed} CONSUMER GROUP {group}"
                 );
