@@ -12,8 +12,10 @@
 //! change, Studio reads the job list back and reports a change the list
 //! does not show.
 
+use std::rc::Rc;
+
 use async_trait::async_trait;
-use nodedb_client::QueryResult;
+use nodedb_client::NativeClient;
 
 use crate::models::cron::normalized;
 use crate::models::jobs::{JobForm, JobList, JobRun, LogLine, ScheduledJob};
@@ -21,6 +23,7 @@ use crate::services::error::StudioError;
 use crate::services::job_data::JobData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::admin::access;
+use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::jobs::decode;
 use crate::services::nodedb::jobs::write::{self, listed_in, unanswered};
 use crate::services::nodedb::sql::ident;
@@ -39,82 +42,78 @@ fn now() -> i64 {
 }
 
 impl NodeDbConnectionService {
-    /// Send a write. The transaction check runs right before the send, with
-    /// no `.await` between: the reads before a write await the server, and a
-    /// BEGIN that finished meanwhile must still stop it, because the write
-    /// would run outside the transaction and survive its ROLLBACK.
-    pub(in crate::services::nodedb) async fn send_write(
+    /// The session's database now, and its client. One operation runs on
+    /// this client from start to end.
+    pub(in crate::services::nodedb) fn here(
         &self,
-        sql: &str,
-    ) -> Result<QueryResult, StudioError> {
-        self.outside_tx()?;
-        Ok(self.client(None)?.query(sql).await?)
+    ) -> Result<(Rc<NativeClient>, String), StudioError> {
+        let database = self
+            .session
+            .borrow()
+            .as_ref()
+            .ok_or(StudioError::NotConnected)?
+            .database
+            .clone();
+        Ok((self.client(Some(&database))?, database))
     }
+}
 
-    /// The session's database now.
-    pub(in crate::services::nodedb) fn current_database(&self) -> Result<String, StudioError> {
-        let session = self.session.borrow();
-        let s = session.as_ref().ok_or(StudioError::NotConnected)?;
-        Ok(s.database.clone())
-    }
+async fn listed_jobs(c: &NativeClient, database: &str) -> Result<Vec<ScheduledJob>, StudioError> {
+    decode::jobs(&table(c, "SHOW SCHEDULES").await?, database)
+}
 
-    async fn listed_jobs(&self) -> Result<Vec<ScheduledJob>, StudioError> {
-        let database = self.current_database()?;
-        decode::jobs(&self.table("SHOW SCHEDULES").await?, &database)
+/// Whether the session may change a job: a superuser or tenant
+/// administrator. A job's SQL runs as a superuser.
+async fn may_change_jobs(c: &NativeClient) -> Result<(), StudioError> {
+    let caller = access::session(&table(c, "SHOW SESSION").await?)?;
+    if caller.admin {
+        Ok(())
+    } else {
+        Err(StudioError::Refused {
+            reason: "Only a superuser or a tenant administrator can create or change a scheduled job: its SQL runs with superuser rights.".to_string(),
+        })
     }
+}
 
-    /// Whether the session may change a job: no open transaction yet (the
-    /// send checks again), and a superuser or tenant administrator. A job's
-    /// SQL runs as a superuser.
-    async fn may_change_jobs(&self) -> Result<(), StudioError> {
-        self.outside_tx()?;
-        let caller = access::session(&self.table("SHOW SESSION").await?)?;
-        if caller.admin {
-            Ok(())
-        } else {
-            Err(StudioError::Refused {
-                reason: "Only a superuser or a tenant administrator can create or change a scheduled job: its SQL runs with superuser rights.".to_string(),
-            })
-        }
+/// Send `sql` on `c`, then read the jobs of `database` back. `applied`
+/// says whether the listed job `name` shows the change. `lost_settles`:
+/// whether a list that shows the change settles a lost answer (see
+/// `write::settle`).
+async fn write_job(
+    c: &NativeClient,
+    database: &str,
+    sql: &str,
+    name: &str,
+    what: &str,
+    lost_settles: bool,
+    applied: impl Fn(&ScheduledJob) -> bool,
+) -> Result<ScheduledJob, StudioError> {
+    let sent = c.query(sql).await.map(drop).map_err(StudioError::from);
+    if let Err(e) = &sent
+        && !unanswered(e)
+    {
+        return Err(e.clone());
     }
-
-    /// Send `sql`, then read the jobs back. `applied` says whether the
-    /// listed job `name` shows the change. `lost_settles`: whether a list
-    /// that shows the change settles a lost answer (see `write::settle`).
-    async fn write_job(
-        &self,
-        sql: &str,
-        name: &str,
-        what: &str,
-        lost_settles: bool,
-        applied: impl Fn(&ScheduledJob) -> bool,
-    ) -> Result<ScheduledJob, StudioError> {
-        let sent = self.send_write(sql).await.map(drop);
-        if let Err(e) = &sent
-            && !unanswered(e)
-        {
-            return Err(e.clone());
-        }
-        let shown = self
-            .listed_jobs()
-            .await
-            .map(|jobs| jobs.into_iter().find(|j| j.name == name && applied(j)));
-        write::settle(sent, shown, what, lost_settles)
-    }
+    let shown = listed_jobs(c, database)
+        .await
+        .map(|jobs| jobs.into_iter().find(|j| j.name == name && applied(j)));
+    write::settle(sent, shown, what, lost_settles)
 }
 
 #[async_trait(?Send)]
 impl JobData for NodeDbConnectionService {
     async fn scheduled_jobs(&self) -> Result<JobList, StudioError> {
+        let (c, database) = self.here()?;
         Ok(JobList {
             observed_at: now(),
-            jobs: self.listed_jobs().await?,
+            jobs: listed_jobs(&c, &database).await?,
         })
     }
 
     async fn job_runs(&self, job: &str) -> Result<Vec<JobRun>, StudioError> {
-        let name = ident(listed_in(job, &self.current_database()?)?, "job")?;
-        let table = self.table(&format!("SHOW SCHEDULE HISTORY {name}")).await?;
+        let (c, database) = self.here()?;
+        let name = ident(listed_in(job, &database)?, "job")?;
+        let table = table(&c, &format!("SHOW SCHEDULE HISTORY {name}")).await?;
         decode::runs(&table, job)
     }
 
@@ -122,17 +121,35 @@ impl JobData for NodeDbConnectionService {
         Err(unavailable("keeps no log of a job run"))
     }
 
+    /// Every change holds the write guard from start to end: no BEGIN, no
+    /// connect and no database switch runs meanwhile. It is refused while a
+    /// Query transaction is open, and ends at the answer limit.
     async fn create_job(&self, form: &JobForm) -> Result<ScheduledJob, StudioError> {
-        self.may_change_jobs().await?;
-        let (sql, cron) = write::create(form)?;
-        let name = form.name.trim();
-        // A free name before the send: after a lost answer a job of this
-        // name in the list is no proof Studio made it.
-        if self.listed_jobs().await?.iter().any(|j| j.name == name) {
-            return Err(write::name_taken(name));
-        }
-        self.write_job(&sql, name, &format!("job {name}"), false, |j| {
-            j.cron == cron && j.overlap == form.overlap && j.enabled
+        let _write = self.outside_tx()?;
+        let (c, database) = self.here()?;
+        self.limited(async {
+            may_change_jobs(&c).await?;
+            let (sql, cron) = write::create(form)?;
+            let name = form.name.trim();
+            // A free name before the send: after a lost answer a job of this
+            // name in the list is no proof Studio made it.
+            if listed_jobs(&c, &database)
+                .await?
+                .iter()
+                .any(|j| j.name == name)
+            {
+                return Err(write::name_taken(name));
+            }
+            write_job(
+                &c,
+                &database,
+                &sql,
+                name,
+                &format!("job {name}"),
+                false,
+                |j| j.cron == cron && j.overlap == form.overlap && j.enabled,
+            )
+            .await
         })
         .await
     }
@@ -143,60 +160,65 @@ impl JobData for NodeDbConnectionService {
         revision: u64,
         form: &JobForm,
     ) -> Result<ScheduledJob, StudioError> {
-        let name = ident(listed_in(id, &self.current_database()?)?, "job")?;
-        self.may_change_jobs().await?;
-        let current = self
-            .listed_jobs()
-            .await?
-            .into_iter()
-            .find(|j| j.id == id)
-            .ok_or_else(|| StudioError::UnknownObject {
-                kind: "scheduled job",
-                id: id.to_string(),
-            })?;
-        if current.revision != revision {
-            return Err(write::stale(name));
-        }
-        let fixed: Vec<&str> = form
-            .changes_from(&current)
-            .into_iter()
-            .map(|(label, _, _)| label)
-            .filter(|label| *label != "Schedule")
-            .collect();
-        if !fixed.is_empty() {
-            return Err(unavailable(&format!(
-                "changes only a job's schedule and whether it runs, not: {}",
-                fixed.join(", ")
-            )));
-        }
-        let caps = JobsCaps::nodedb_0_6();
-        if let Some(issue) = form.issues(&[], Some(name), &caps).into_iter().next() {
-            return Err(StudioError::Refused {
-                reason: issue.message,
-            });
-        }
-        let cron = normalized(&form.cron);
-        if cron == current.cron {
-            return Ok(current);
-        }
-        let sql = write::set_cron(name, &cron)?;
-        self.write_job(&sql, name, &format!("the schedule of {name}"), true, |j| {
-            j.cron == cron
+        let _write = self.outside_tx()?;
+        let (c, database) = self.here()?;
+        let name = ident(listed_in(id, &database)?, "job")?;
+        self.limited(async {
+            may_change_jobs(&c).await?;
+            let current = listed_jobs(&c, &database)
+                .await?
+                .into_iter()
+                .find(|j| j.id == id)
+                .ok_or_else(|| StudioError::UnknownObject {
+                    kind: "scheduled job",
+                    id: id.to_string(),
+                })?;
+            if current.revision != revision {
+                return Err(write::stale(name));
+            }
+            let fixed: Vec<&str> = form
+                .changes_from(&current)
+                .into_iter()
+                .map(|(label, _, _)| label)
+                .filter(|label| *label != "Schedule")
+                .collect();
+            if !fixed.is_empty() {
+                return Err(unavailable(&format!(
+                    "changes only a job's schedule and whether it runs, not: {}",
+                    fixed.join(", ")
+                )));
+            }
+            let caps = JobsCaps::nodedb_0_6();
+            if let Some(issue) = form.issues(&[], Some(name), &caps).into_iter().next() {
+                return Err(StudioError::Refused {
+                    reason: issue.message,
+                });
+            }
+            let cron = normalized(&form.cron);
+            if cron == current.cron {
+                return Ok(current);
+            }
+            let sql = write::set_cron(name, &cron)?;
+            let what = format!("the schedule of {name}");
+            write_job(&c, &database, &sql, name, &what, true, |j| j.cron == cron).await
         })
         .await
     }
 
     async fn set_job_enabled(&self, id: &str, enabled: bool) -> Result<ScheduledJob, StudioError> {
-        let name = ident(listed_in(id, &self.current_database()?)?, "job")?;
-        self.may_change_jobs().await?;
+        let _write = self.outside_tx()?;
+        let (c, database) = self.here()?;
+        let name = ident(listed_in(id, &database)?, "job")?;
         let what = if enabled { "enabling" } else { "disabling" };
-        self.write_job(
-            &write::set_enabled(name, enabled)?,
-            name,
-            &format!("{what} {name}"),
-            true,
-            |j| j.enabled == enabled,
-        )
+        self.limited(async {
+            may_change_jobs(&c).await?;
+            let sql = write::set_enabled(name, enabled)?;
+            let what = format!("{what} {name}");
+            write_job(&c, &database, &sql, name, &what, true, |j| {
+                j.enabled == enabled
+            })
+            .await
+        })
         .await
     }
 
@@ -479,39 +501,33 @@ mod tests {
         assert!(!listed(&admin, name).await.expect("listed").enabled);
     }
 
-    /// The checks before a write await the server, and a BEGIN can finish
-    /// meanwhile. The send itself must still refuse to run outside it.
+    /// A job change and a view refresh hold the write guard until they
+    /// end, so no BEGIN, connect or database switch runs meanwhile. With no
+    /// answer they end at their limit and let go of it.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-    async fn live_jobs_a_transaction_opened_after_the_checks_still_stops_the_send() {
-        let svc = live().await;
-        let name = "studio_probe_j_guard";
-        seed_disabled(&svc, name).await;
-        svc.begin_transaction(TxAccess::ReadWrite)
-            .await
-            .expect("begins");
-        // As if `may_change_jobs` had passed before the BEGIN finished.
-        let sent = svc
-            .write_job(
-                &format!("ALTER SCHEDULE {name} ENABLE"),
-                name,
-                "enabling",
-                true,
-                |j| j.enabled,
-            )
-            .await;
-        svc.rollback_transaction().await.expect("rolls back");
-        let enabled = listed(&svc, name).await.expect("listed").enabled;
-        if enabled {
-            run(&svc, &format!("ALTER SCHEDULE {name} DISABLE"))
-                .await
-                .expect("disables");
+    async fn a_job_change_and_a_refresh_hold_the_write_guard() {
+        use std::task::Poll;
+
+        use crate::services::matview_data::MatViewData;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let enable = svc.set_job_enabled("default/nightly", true);
+        let refresh = svc.refresh_view("default/totals");
+        for change in [
+            Box::pin(async { enable.await.map(drop) })
+                as std::pin::Pin<Box<dyn Future<Output = Result<(), StudioError>>>>,
+            Box::pin(async { refresh.await.map(drop) }),
+        ] {
+            let mut change = change;
+            let first = std::future::poll_fn(|cx| Poll::Ready(change.as_mut().poll(cx))).await;
+            assert!(first.is_pending());
+            assert_eq!(svc.writes.get(), 1);
+            let answer = change.await;
+            assert!(
+                matches!(&answer, Err(e) if e.to_string().contains("can have run")),
+                "{answer:?}"
+            );
+            assert_eq!(svc.writes.get(), 0);
         }
-        assert!(
-            matches!(sent, Err(StudioError::TransactionOpen)),
-            "{sent:?}"
-        );
-        assert!(!enabled, "nothing ran outside the transaction");
     }
 
     /// Schedules and views are per database. A list read on one database
