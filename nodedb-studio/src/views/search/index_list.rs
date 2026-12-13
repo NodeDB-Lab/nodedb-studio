@@ -67,6 +67,12 @@ pub fn IndexListBody(
                         s.selected = None;
                         s.history_index = None;
                         s.all_runs = false;
+                        // An open sheet names the old collection's index. A
+                        // running write keeps its sheet, so its outcome shows.
+                        if !s.plan_busy {
+                            s.plan = None;
+                            s.plan_error = None;
+                        }
                     });
                 },
                 for c in collections.iter() {
