@@ -213,9 +213,12 @@ pub struct DesignIndex {
     pub name: String,
     pub collection: String,
     pub kind: IndexKind,
-    pub unique: bool,
+    /// Whether a secondary index is unique. `None`: the server does not
+    /// report it.
+    pub unique: Option<bool>,
     pub fields: Vec<String>,
-    /// Set for a vector index.
+    /// Set for a vector index. `None` on an applied one: the catalog does
+    /// not list its metric and dimension.
     pub vector: Option<VectorParams>,
     pub state: ObjectState,
 }
@@ -223,8 +226,8 @@ pub struct DesignIndex {
 impl DesignIndex {
     pub fn choice(&self) -> Option<IndexChoice> {
         match (self.kind, self.unique) {
-            (IndexKind::Secondary, false) => Some(IndexChoice::Secondary),
-            (IndexKind::Secondary, true) => Some(IndexChoice::Unique),
+            (IndexKind::Secondary, Some(true)) => Some(IndexChoice::Unique),
+            (IndexKind::Secondary, Some(false) | None) => Some(IndexChoice::Secondary),
             (IndexKind::FullText, _) => Some(IndexChoice::FullText),
             (IndexKind::Vector, _) => Some(IndexChoice::Vector),
             (IndexKind::Primary | IndexKind::Spatial, _) => None,
@@ -240,8 +243,8 @@ impl DesignIndex {
             }
             (IndexKind::Vector, _, None) => "Vector".to_string(),
             (IndexKind::FullText, _, _) => format!("Full-text · {field}"),
-            (IndexKind::Secondary, true, _) => "unique".to_string(),
-            (IndexKind::Secondary, false, _) => format!("Secondary · {field}"),
+            (IndexKind::Secondary, Some(true), _) => "unique".to_string(),
+            (IndexKind::Secondary, Some(false) | None, _) => format!("Secondary · {field}"),
             (IndexKind::Primary, _, _) => "Primary".to_string(),
             (IndexKind::Spatial, _, _) => format!("Spatial · {field}"),
         }
@@ -415,7 +418,7 @@ mod tests {
             name: "v".into(),
             collection: "a".into(),
             kind: IndexKind::Vector,
-            unique: false,
+            unique: Some(false),
             fields: vec!["embedding".into()],
             vector: Some(VectorParams {
                 dimensions: 768,

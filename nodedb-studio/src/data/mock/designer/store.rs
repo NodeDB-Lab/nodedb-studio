@@ -38,7 +38,7 @@ impl DesignerStore {
             name: "idx_articles_body".to_string(),
             collection: "articles".to_string(),
             kind: IndexKind::FullText,
-            unique: false,
+            unique: Some(false),
             fields: vec!["body".to_string()],
             vector: None,
             state: ObjectState::Draft,
@@ -126,7 +126,8 @@ impl DesignerStore {
             };
             let keyed = target.field(&r.to_field).is_some_and(|f| f.primary)
                 || target.indexes.iter().any(|i| {
-                    i.unique && i.fields.first().map(String::as_str) == Some(r.to_field.as_str())
+                    i.unique == Some(true)
+                        && i.fields.first().map(String::as_str) == Some(r.to_field.as_str())
                 });
             if !keyed {
                 warnings.push(format!(
@@ -234,7 +235,7 @@ mod tests {
             name: name.into(),
             collection: collection.into(),
             kind,
-            unique: false,
+            unique: Some(false),
             fields: vec![field.into()],
             vector: None,
             state: ObjectState::Draft,
@@ -489,7 +490,7 @@ mod tests {
             name: "idx_two".into(),
             collection: "users".into(),
             kind: IndexKind::Secondary,
-            unique: false,
+            unique: Some(false),
             fields: vec!["country".into()],
             vector: None,
             state: ObjectState::Applied,

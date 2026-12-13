@@ -1,5 +1,8 @@
 //! DDL for staged changes, in the dialect NodeDB's parser accepts.
 //!
+//! `statements` builds each statement whole. The review shows them and a
+//! backend sends them, so what the user read is what runs.
+//!
 //! A logical reference has no DDL: NodeDB does not enforce a foreign key, so
 //! generating one would promise a check the server never makes.
 
@@ -9,34 +12,84 @@ use crate::models::designer::new::{Constraint, NewCollection};
 use crate::models::designer::{DesignCollection, DesignField, DesignIndex};
 use crate::models::schema::IndexKind;
 
+/// What one statement makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Makes {
+    Collection,
+    /// The declared fields of a flexible document.
+    Typeguard,
+    Check {
+        name: String,
+        expression: String,
+    },
+    Index(DesignIndex),
+}
+
+/// One statement, without its closing `;`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub makes: Makes,
+    pub sql: String,
+}
+
+impl Statement {
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let last = self.sql.lines().count().saturating_sub(1);
+        self.sql
+            .lines()
+            .enumerate()
+            .map(move |(i, l)| format!("{l}{}", if i == last { ";" } else { "" }))
+    }
+}
+
+/// The statements `change` runs, in order. A reference runs none. `Err` is
+/// why the generator cannot express it.
+pub fn statements(change: &ChangeKind) -> Result<Vec<Statement>, String> {
+    match change {
+        ChangeKind::CreateCollection(new) => create_collection(new),
+        ChangeKind::CreateIndex(index) => Ok(vec![index_of(index)?]),
+        ChangeKind::AddReference(_) => Ok(Vec::new()),
+    }
+}
+
 /// The blocks and unsupported changes for `pending`, in staging order.
 pub fn blocks(pending: &[PendingChange]) -> (Vec<DdlBlock>, Vec<Unsupported>) {
     let mut blocks = Vec::new();
     let mut unsupported = Vec::new();
     for change in pending {
-        let (lines, metadata) = match &change.kind {
-            ChangeKind::CreateCollection(new) => (create_collection(new), false),
-            ChangeKind::CreateIndex(index) => match index_statement(index) {
-                Some(lines) => (lines, false),
-                None => {
-                    unsupported.push(Unsupported {
-                        change_id: change.id.clone(),
-                        reason: format!("`{}` has a kind the Designer cannot create.", index.name),
-                    });
-                    continue;
+        let made = match statements(&change.kind) {
+            Ok(made) => made,
+            Err(reason) => {
+                unsupported.push(Unsupported {
+                    change_id: change.id.clone(),
+                    reason,
+                });
+                continue;
+            }
+        };
+        let mut lines = script(&made);
+        let metadata = match &change.kind {
+            ChangeKind::CreateCollection(new) => {
+                if new.attached(Attached::Graph) {
+                    lines.push(String::new());
+                    lines.push(
+                        "-- Graph: no statement. Add edges with GRAPH INSERT EDGE.".to_string(),
+                    );
                 }
-            },
-            ChangeKind::AddReference(r) => (
-                vec![
+                false
+            }
+            ChangeKind::CreateIndex(_) => false,
+            ChangeKind::AddReference(r) => {
+                lines = vec![
                     format!(
                         "-- {}.{} -> {}.{}",
                         r.from_collection, r.from_field, r.to_collection, r.to_field
                     ),
                     "-- Logical reference. Stored as workspace metadata.".to_string(),
                     "-- NodeDB does not enforce it, so no statement runs.".to_string(),
-                ],
-                true,
-            ),
+                ];
+                true
+            }
         };
         blocks.push(DdlBlock {
             change_id: change.id.clone(),
@@ -47,71 +100,120 @@ pub fn blocks(pending: &[PendingChange]) -> (Vec<DdlBlock>, Vec<Unsupported>) {
     (blocks, unsupported)
 }
 
-/// One index statement. `None` for a kind the Designer does not create.
-pub fn index_statement(i: &DesignIndex) -> Option<Vec<String>> {
-    let field = i.fields.join(", ");
-    Some(match (i.kind, i.unique) {
-        (IndexKind::Secondary, false) => {
-            vec![format!(
-                "CREATE INDEX {} ON {}({field});",
-                i.name, i.collection
-            )]
+/// `made` line by line, a blank line between statements.
+fn script(made: &[Statement]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in made {
+        if !out.is_empty() {
+            out.push(String::new());
         }
-        (IndexKind::Secondary, true) => vec![format!(
-            "CREATE UNIQUE INDEX {} ON {}({field});",
-            i.name, i.collection
-        )],
-        (IndexKind::FullText, _) => vec![
-            "CREATE FULLTEXT INDEX".to_string(),
-            format!("  {} ON {}({field});", i.name, i.collection),
-        ],
-        (IndexKind::Vector, _) => {
-            let v = i.vector?;
-            vec![format!(
-                "CREATE VECTOR INDEX {} ON {} METRIC {} DIM {};",
-                i.name,
-                i.collection,
+        out.extend(s.lines());
+    }
+    out
+}
+
+fn index_of(i: &DesignIndex) -> Result<Statement, String> {
+    let on = format!("{} ON {}", i.name, i.collection);
+    let field = i.fields.join(", ");
+    let sql = match i.kind {
+        IndexKind::Secondary if i.unique == Some(true) => {
+            format!("CREATE UNIQUE INDEX {on}({field})")
+        }
+        IndexKind::Secondary => format!("CREATE INDEX {on}({field})"),
+        // One line: NodeDB reads this statement by its first words, spaces
+        // between them.
+        IndexKind::FullText => format!("CREATE FULLTEXT INDEX {on}({field})"),
+        IndexKind::Vector => {
+            let v = i
+                .vector
+                .ok_or_else(|| format!("`{}` has no dimension and metric.", i.name))?;
+            // Without the field the index covers no column a search names.
+            format!(
+                "CREATE VECTOR INDEX {on} ({field}) METRIC {} DIM {}",
                 v.metric.ddl(),
                 v.dimensions
-            )]
+            )
         }
-        (IndexKind::Primary | IndexKind::Spatial, _) => return None,
+        IndexKind::Primary | IndexKind::Spatial => {
+            return Err(format!(
+                "`{}` has a kind the Designer cannot create.",
+                i.name
+            ));
+        }
+    };
+    Ok(Statement {
+        makes: Makes::Index(i.clone()),
+        sql,
     })
 }
 
-/// The statements that create a collection from the form, with the indexes
-/// its constraints and capabilities need.
-pub fn create_collection(new: &NewCollection) -> Vec<String> {
-    let checks: Vec<&str> = new
-        .constraints
-        .iter()
-        .filter_map(|c| match c {
-            Constraint::Check { expression, .. } => Some(expression.as_str()),
-            Constraint::Unique { .. } | Constraint::ForeignKey { .. } => None,
-        })
-        .collect();
-    let fields: Vec<DesignField> = new.to_design().fields;
-    let mut out = definition(&new.name, new.profile(), &fields, &checks);
-    let design = new.to_design();
-    for index in &design.indexes {
-        if let Some(lines) = index_statement(index) {
-            out.push(String::new());
-            out.extend(lines);
-        }
+/// The statement that makes `i`, for a preview. What the catalog does not
+/// list is said in a comment, never guessed.
+pub fn index_lines(i: &DesignIndex) -> Vec<String> {
+    let mut out = Vec::new();
+    if i.kind == IndexKind::Secondary && i.unique.is_none() {
+        out.push(format!(
+            "-- NodeDB does not report whether {} is unique.",
+            i.name
+        ));
     }
-    if new.attached(Attached::Graph) {
-        out.push(String::new());
-        out.push("-- Graph: no statement. Add edges with GRAPH INSERT EDGE.".to_string());
+    match index_of(i) {
+        Ok(s) => out.extend(s.lines()),
+        Err(_) if i.kind == IndexKind::Vector && !i.state.is_draft() => out.push(format!(
+            "-- {}: the catalog does not list the metric and dimension of a vector index.",
+            i.name
+        )),
+        Err(_) => {}
     }
     out
+}
+
+/// The name of the `n`th check of `collection`, from 1.
+fn check_name(collection: &str, n: usize) -> String {
+    format!("chk_{collection}_{n}")
+}
+
+/// The statements that create a collection from the form, with its checks
+/// and the indexes its constraints and capabilities need.
+fn create_collection(new: &NewCollection) -> Result<Vec<Statement>, String> {
+    let design = new.to_design();
+    let mut out = definition(&new.name, new.profile(), &design.fields, true)?;
+    // NodeDB refuses a CHECK inside CREATE COLLECTION.
+    let checks = new.constraints.iter().filter_map(|c| match c {
+        Constraint::Check { expression, .. } => Some(expression.trim()),
+        Constraint::Unique { .. } | Constraint::ForeignKey { .. } => None,
+    });
+    out.extend(checks.enumerate().map(|(i, expression)| {
+        let name = check_name(&new.name, i + 1);
+        Statement {
+            sql: format!(
+                "ALTER COLLECTION {} ADD CONSTRAINT {name} CHECK ({expression})",
+                new.name
+            ),
+            makes: Makes::Check {
+                name,
+                expression: expression.to_string(),
+            },
+        }
+    }));
+    for index in &design.indexes {
+        out.push(index_of(index)?);
+    }
+    Ok(out)
 }
 
 /// The statements that recreate an applied collection, for the Properties
 /// DDL tab. Generated from the catalog read, not stored by the server.
 pub fn describe(c: &DesignCollection) -> Vec<String> {
-    let mut out = definition(c.name(), c.profile(), &c.fields, &[]);
+    // A flexible collection can declare columns and have no typeguard.
+    let guarded = c.heading.is_some();
+    let mut out = match definition(c.name(), c.profile(), &c.fields, guarded) {
+        Ok(made) => script(&made),
+        Err(why) => return vec![format!("-- {why}")],
+    };
     for index in &c.indexes {
-        if let Some(lines) = index_statement(index) {
+        let lines = index_lines(index);
+        if !lines.is_empty() {
             out.push(String::new());
             out.extend(lines);
         }
@@ -119,11 +221,11 @@ pub fn describe(c: &DesignCollection) -> Vec<String> {
     out
 }
 
-fn column(f: &DesignField, strict: bool) -> String {
+fn column(f: &DesignField) -> String {
     let mut s = format!("{} {}", f.name(), f.ty().ddl());
     if f.primary {
         s.push_str(" PRIMARY KEY");
-    } else if f.schema.required && strict {
+    } else if f.schema.required {
         s.push_str(" NOT NULL");
     }
     if f.schema.time_key {
@@ -132,65 +234,64 @@ fn column(f: &DesignField, strict: bool) -> String {
     s
 }
 
+/// The create, and for a `guarded` flexible document the typeguard that
+/// enforces its declared fields.
 fn definition(
     name: &str,
     profile: Profile,
     fields: &[DesignField],
-    checks: &[&str],
-) -> Vec<String> {
+    guarded: bool,
+) -> Result<Vec<Statement>, String> {
+    let list = |rows: Vec<String>| rows.join(",\n  ");
+    let create = |sql: String| Statement {
+        makes: Makes::Collection,
+        sql,
+    };
     let engine = match profile {
-        Profile::Document => None,
-        Profile::DocumentStrict => Some("document_strict"),
-        Profile::KeyValue => Some("kv"),
-        Profile::Columnar => Some("columnar"),
-        Profile::Timeseries => Some("timeseries"),
-        Profile::Spatial => Some("spatial"),
-        Profile::Array => return vec![format!("-- {name}: arrays use CREATE ARRAY.")],
+        Profile::Document => {
+            if !guarded && !fields.is_empty() {
+                let columns = list(fields.iter().map(column).collect());
+                return Ok(vec![create(format!(
+                    "CREATE COLLECTION {name} (\n  {columns}\n)"
+                ))]);
+            }
+            let mut out = vec![create(format!("CREATE COLLECTION {name}"))];
+            if !fields.is_empty() {
+                let guards = fields.iter().map(|f| {
+                    let ty = f.ty().ddl().replace("TEXT", "STRING");
+                    let required = if f.schema.required || f.primary {
+                        " REQUIRED"
+                    } else {
+                        ""
+                    };
+                    format!("{} {ty}{required}", f.name())
+                });
+                out.push(Statement {
+                    makes: Makes::Typeguard,
+                    sql: format!(
+                        "CREATE TYPEGUARD ON {name} (\n  {}\n)",
+                        list(guards.collect())
+                    ),
+                });
+            }
+            return Ok(out);
+        }
+        Profile::DocumentStrict => "document_strict",
+        Profile::KeyValue => "kv",
+        Profile::Columnar => "columnar",
+        Profile::Timeseries => "timeseries",
+        Profile::Spatial => "spatial",
+        Profile::Array => return Err(format!("{name}: arrays use CREATE ARRAY.")),
         Profile::Vector => {
-            return vec![format!(
-                "-- {name}: a vector collection needs vector_field and dim. Write its DDL by hand."
-            )];
+            return Err(format!(
+                "{name}: a vector collection needs vector_field and dim. Write its DDL by hand."
+            ));
         }
     };
-    let Some(engine) = engine else {
-        // A flexible document stores any field. A typeguard enforces the
-        // declared ones.
-        let mut out = vec![format!("CREATE COLLECTION {name};")];
-        if !fields.is_empty() {
-            out.push(format!("CREATE TYPEGUARD ON {name} ("));
-            let last = fields.len() - 1;
-            for (i, f) in fields.iter().enumerate() {
-                let ty = f.ty().ddl().replace("TEXT", "STRING");
-                let required = if f.schema.required || f.primary {
-                    " REQUIRED"
-                } else {
-                    ""
-                };
-                let comma = if i == last && checks.is_empty() {
-                    ""
-                } else {
-                    ","
-                };
-                out.push(format!("  {} {ty}{required}{comma}", f.name()));
-            }
-            let last_check = checks.len().saturating_sub(1);
-            for (i, c) in checks.iter().enumerate() {
-                let comma = if i == last_check { "" } else { "," };
-                out.push(format!("  CHECK ({c}){comma}"));
-            }
-            out.push(");".to_string());
-        }
-        return out;
-    };
-    let mut lines: Vec<String> = fields.iter().map(|f| column(f, true)).collect();
-    lines.extend(checks.iter().map(|c| format!("CHECK ({c})")));
-    let mut out = vec![format!("CREATE COLLECTION {name} (")];
-    let last = lines.len().saturating_sub(1);
-    for (i, l) in lines.iter().enumerate() {
-        out.push(format!("  {l}{}", if i == last { "" } else { "," }));
-    }
-    out.push(format!(") WITH (engine='{engine}');"));
-    out
+    Ok(vec![create(format!(
+        "CREATE COLLECTION {name} (\n  {}\n) WITH (engine='{engine}')",
+        list(fields.iter().map(column).collect())
+    ))])
 }
 
 #[cfg(test)]
@@ -199,6 +300,11 @@ mod tests {
     use crate::models::designer::new::{ConstraintKind, SchemaMode, Storage};
     use crate::models::designer::{ObjectState, VectorMetric, VectorParams};
     use crate::models::schema::FieldType;
+
+    /// What the review shows for `new`.
+    fn shown(new: &NewCollection) -> String {
+        script(&create_collection(new).expect("supported")).join("\n")
+    }
 
     fn shipments() -> NewCollection {
         let mut f = NewCollection::blank("analytics");
@@ -213,7 +319,7 @@ mod tests {
     #[test]
     fn a_strict_collection_declares_typed_columns() {
         assert_eq!(
-            create_collection(&shipments()).join("\n"),
+            shown(&shipments()),
             "CREATE COLLECTION shipments (\n  id UUID PRIMARY KEY,\n  order_id UUID NOT NULL,\n  status TEXT NOT NULL,\n  shipped_at TIMESTAMP\n) WITH (engine='document_strict');"
         );
     }
@@ -222,8 +328,8 @@ mod tests {
     fn a_flexible_document_gets_a_typeguard() {
         let mut f = shipments();
         f.schema = SchemaMode::Flexible;
-        let ddl = create_collection(&f).join("\n");
-        assert!(ddl.starts_with("CREATE COLLECTION shipments;\nCREATE TYPEGUARD ON shipments ("));
+        let ddl = shown(&f);
+        assert!(ddl.starts_with("CREATE COLLECTION shipments;\n\nCREATE TYPEGUARD ON shipments ("));
         assert!(ddl.contains("  status STRING REQUIRED,"));
         assert!(ddl.contains("  shipped_at TIMESTAMP\n);"));
     }
@@ -232,17 +338,9 @@ mod tests {
     fn engines_follow_the_storage() {
         let mut f = shipments();
         f.storage = Storage::Columnar;
-        assert!(
-            create_collection(&f)
-                .join("\n")
-                .ends_with("WITH (engine='columnar');")
-        );
+        assert!(shown(&f).ends_with("WITH (engine='columnar');"));
         f.storage = Storage::KeyValue;
-        assert!(
-            create_collection(&f)
-                .join("\n")
-                .ends_with("WITH (engine='kv');")
-        );
+        assert!(shown(&f).ends_with("WITH (engine='kv');"));
     }
 
     #[test]
@@ -253,24 +351,58 @@ mod tests {
             *fields = vec!["order_id".into()];
         }
         assert!(
-            create_collection(&f)
-                .join("\n")
+            shown(&f)
                 .contains("CREATE UNIQUE INDEX idx_shipments_order_id ON shipments(order_id);")
         );
     }
 
+    /// NodeDB refuses a CHECK inside CREATE COLLECTION, so each one is a
+    /// statement of its own, before the indexes.
     #[test]
-    fn a_check_constraint_joins_the_column_list() {
+    fn a_check_constraint_follows_the_create() {
         let mut f = shipments();
         f.add_constraint(ConstraintKind::Check);
-        if let Some(Constraint::Check { expression, .. }) = f.constraints.first_mut() {
-            *expression = "status <> ''".into();
+        f.add_constraint(ConstraintKind::Unique);
+        f.add_constraint(ConstraintKind::Check);
+        for c in &mut f.constraints {
+            if let Constraint::Check { expression, .. } = c {
+                *expression = " status <> '' ".into();
+            }
         }
-        assert!(
-            create_collection(&f)
-                .join("\n")
-                .contains("  shipped_at TIMESTAMP,\n  CHECK (status <> '')\n)")
+        let made = create_collection(&f).expect("supported");
+        assert!(!made[0].sql.contains("CHECK"));
+        assert_eq!(
+            made[2].sql,
+            "ALTER COLLECTION shipments ADD CONSTRAINT chk_shipments_2 CHECK (status <> '')"
         );
+        assert!(matches!(
+            made.iter().map(|s| &s.makes).collect::<Vec<_>>()[..],
+            [
+                Makes::Collection,
+                Makes::Check { .. },
+                Makes::Check { .. },
+                Makes::Index(_)
+            ]
+        ));
+    }
+
+    /// The review shows the statements a backend sends, each closed once.
+    #[test]
+    fn the_review_shows_each_statement_as_it_is_sent() {
+        let mut f = shipments();
+        f.schema = SchemaMode::Flexible;
+        f.add_constraint(ConstraintKind::Unique);
+        let change = PendingChange {
+            id: "chg-1".into(),
+            kind: ChangeKind::CreateCollection(f),
+        };
+        let sent: Vec<String> = statements(&change.kind)
+            .expect("supported")
+            .into_iter()
+            .map(|s| format!("{};", s.sql))
+            .collect();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(blocks(&[change]).0[0].lines.join("\n"), sent.join("\n\n"));
     }
 
     fn index(kind: IndexKind) -> DesignIndex {
@@ -278,7 +410,7 @@ mod tests {
             name: "idx_articles_body".into(),
             collection: "articles".into(),
             kind,
-            unique: false,
+            unique: Some(false),
             fields: vec!["body".into()],
             vector: Some(VectorParams {
                 dimensions: 384,
@@ -289,20 +421,57 @@ mod tests {
     }
 
     #[test]
-    fn index_ddl_matches_the_documented_statements() {
+    fn an_index_is_one_line_that_names_its_field() {
         assert_eq!(
-            index_statement(&index(IndexKind::FullText))
-                .map(|l| l.join("\n"))
-                .as_deref(),
-            Some("CREATE FULLTEXT INDEX\n  idx_articles_body ON articles(body);")
+            index_lines(&index(IndexKind::FullText)),
+            ["CREATE FULLTEXT INDEX idx_articles_body ON articles(body);"]
         );
         assert_eq!(
-            index_statement(&index(IndexKind::Vector))
-                .map(|l| l.join("\n"))
-                .as_deref(),
-            Some("CREATE VECTOR INDEX idx_articles_body ON articles METRIC cosine DIM 384;")
+            index_lines(&index(IndexKind::Vector)),
+            ["CREATE VECTOR INDEX idx_articles_body ON articles (body) METRIC cosine DIM 384;"]
         );
-        assert!(index_statement(&index(IndexKind::Spatial)).is_none());
+        assert!(index_of(&index(IndexKind::Spatial)).is_err());
+    }
+
+    /// What the catalog does not list is a comment, never a guess.
+    #[test]
+    fn an_applied_index_says_what_the_catalog_does_not_list() {
+        let mut secondary = index(IndexKind::Secondary);
+        secondary.unique = None;
+        assert_eq!(
+            index_lines(&secondary),
+            [
+                "-- NodeDB does not report whether idx_articles_body is unique.",
+                "CREATE INDEX idx_articles_body ON articles(body);"
+            ]
+        );
+        let vector = DesignIndex {
+            vector: None,
+            state: ObjectState::Applied,
+            ..index(IndexKind::Vector)
+        };
+        let lines = index_lines(&vector);
+        assert!(lines.len() == 1 && lines[0].starts_with("-- "), "{lines:?}");
+        // A draft without a dimension shows nothing: no field fits it yet.
+        let draft = DesignIndex {
+            state: ObjectState::Draft,
+            ..vector
+        };
+        assert!(index_lines(&draft).is_empty());
+    }
+
+    /// A flexible collection can declare columns with no typeguard.
+    #[test]
+    fn a_flexible_collection_without_a_typeguard_shows_none() {
+        let mut c = shipments().to_design();
+        c.collection.profile = Profile::Document;
+        assert!(
+            describe(&c)
+                .join("\n")
+                .starts_with("CREATE COLLECTION shipments (\n  id UUID PRIMARY KEY,")
+        );
+        c.heading = Some(crate::models::designer::FieldsHeading::Declared);
+        assert!(describe(&c).join("\n").contains("CREATE TYPEGUARD"));
     }
 
     #[test]

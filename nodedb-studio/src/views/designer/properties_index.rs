@@ -154,7 +154,7 @@ fn IndexFields(
 }
 
 fn preview(form: &IndexForm, schema: &DesignSchema) -> Vec<String> {
-    ddl::index_statement(&form.to_index(schema)).unwrap_or_default()
+    ddl::index_lines(&form.to_index(schema))
 }
 
 /// The New index form.
@@ -361,7 +361,7 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
     };
     let form = IndexForm::of(&index, change_id.as_deref().unwrap_or_default());
     let editable = change_id.is_some();
-    let lines = preview(&form, &schema);
+    let lines = ddl::index_lines(&index);
     let kind = index
         .choice()
         .map(|c| format!("{} index", c.label()))

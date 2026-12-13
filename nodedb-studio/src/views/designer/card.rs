@@ -28,8 +28,8 @@ pub fn index_icon(i: &DesignIndex) -> Icon {
     match (i.kind, i.unique) {
         (IndexKind::Vector, _) => Icon::Grid3x3,
         (IndexKind::FullText, _) => Icon::Search,
-        (IndexKind::Secondary, true) => Icon::Key,
-        (IndexKind::Secondary, false) | (IndexKind::Primary, _) => Icon::Hash,
+        (IndexKind::Secondary, Some(true)) => Icon::Key,
+        (IndexKind::Secondary, Some(false) | None) | (IndexKind::Primary, _) => Icon::Hash,
         (IndexKind::Spatial, _) => Icon::MapPin,
     }
 }

@@ -113,7 +113,7 @@ impl IndexForm {
             name: self.name.clone(),
             collection: self.collection.clone(),
             kind: self.choice.kind(),
-            unique: self.choice.unique(),
+            unique: Some(self.choice.unique()),
             fields: vec![self.field.clone()],
             vector: dims
                 .filter(|_| self.choice == IndexChoice::Vector)

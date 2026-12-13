@@ -62,7 +62,7 @@ mod tests {
             name: name.into(),
             collection: "articles".into(),
             kind: IndexKind::FullText,
-            unique: false,
+            unique: Some(false),
             fields: vec!["title".into()],
             vector: None,
             state: ObjectState::Draft,
