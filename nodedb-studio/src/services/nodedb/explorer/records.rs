@@ -152,7 +152,17 @@ impl NodeDbConnectionService {
     }
 
     async fn stored(&self, meta: &Meta, id: &str) -> Result<Record, StudioError> {
-        let result = self.read(&select_one(meta, id)?).await?;
+        let mut result = self.read(&select_one(meta, id)?).await?;
+        // 0.7.0 answers a keyed read of a document whose id it generated
+        // without the key column. The one row it matched by key is that
+        // record.
+        if let Some(key) = meta.schema.id_field.as_deref()
+            && !result.columns.iter().any(|c| c == key)
+            && let [row] = result.rows.as_mut_slice()
+        {
+            row.push(meta.id_value(id)?);
+            result.columns.push(key.to_string());
+        }
         // A keyed read returns the one row. A keyless read returns every row
         // at the id's time: the one `records_of` names `id` is the record.
         let keyed = meta.schema.id_field.is_some();
@@ -546,6 +556,9 @@ mod tests {
             .await
             .expect("server id");
         assert!(!auto.id.is_empty());
+        // 0.7.0 reads it back by key without its id column.
+        let again = svc.record(name, &auto.id).await.expect("read by its id");
+        assert_eq!(again, auto);
         let next = obj(&[("id", s("d1")), ("name", s("dee2"))]);
         let saved = svc
             .update_record(name, "d1", made.revision, next)
