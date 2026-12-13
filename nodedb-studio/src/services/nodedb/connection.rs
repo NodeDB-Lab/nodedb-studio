@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use nodedb_client::native::pool::PoolConfig;
 
 use crate::models::connections::{
-    ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTest, Observation, TlsStatus,
+    AuthMethod, ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTest, Observation,
+    TlsStatus,
 };
 use crate::models::notification::Notification;
 use crate::models::shell::{NavBadges, RecentItem, SessionInfo};
@@ -16,18 +17,13 @@ use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::client::NativeClient;
-use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
+use crate::services::nodedb::saved::secret_key;
+use crate::services::nodedb::service::{Session, client_for, now_epoch, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
 /// The database a session opens when the saved connection names none.
 const DEFAULT_DATABASE: &str = "default";
-
-fn now_epoch() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// What one round trip to a server saw.
 struct Probe {
@@ -138,6 +134,7 @@ fn identity(username: &str, tenant_id: &str, roles: &str, is_superuser: &str) ->
 #[async_trait(?Send)]
 impl ConnectionService for NodeDbConnectionService {
     async fn list_connections(&self) -> Result<Vec<SavedConnection>, StudioError> {
+        self.ensure_loaded()?;
         Ok(self.saved.borrow().clone())
     }
 
@@ -167,6 +164,7 @@ impl ConnectionService for NodeDbConnectionService {
             return Err(StudioError::TransactionOpen);
         }
         self.idle()?;
+        self.ensure_loaded()?;
         let entry = self
             .saved
             .borrow()
@@ -174,10 +172,12 @@ impl ConnectionService for NodeDbConnectionService {
             .find(|c| c.name == name)
             .cloned()
             .ok_or(StudioError::NotConnected)?;
-        let secret = creds
-            .password
-            .clone()
-            .or_else(|| self.secrets.borrow().get(name).cloned());
+        let secret = self.secret_for(&entry, creds).await?;
+        // The keychain can wait on the user: the checks above run again.
+        if self.tx_open() {
+            return Err(StudioError::TransactionOpen);
+        }
+        self.idle()?;
         let config = pool_config(
             &entry.target,
             entry.auth,
@@ -191,6 +191,30 @@ impl ConnectionService for NodeDbConnectionService {
             Err(e) => {
                 if matches!(e, StudioError::Connection(_)) {
                     self.update(name, |c| c.status = ConnStatus::Offline);
+                }
+                // Keep the server's words: a refusal can be an unknown
+                // database, a missing permission or a TLS policy. Add what
+                // Studio sent, so a second click does not look like a new try.
+                if matches!(e, StudioError::Auth(_)) && entry.auth != AuthMethod::SystemCredentials
+                {
+                    let typed = creds.password.as_deref().is_some_and(|s| !s.is_empty());
+                    let word = if entry.auth == AuthMethod::Token {
+                        "token"
+                    } else {
+                        "password"
+                    };
+                    let sent = match (&secret, typed) {
+                        (_, true) => String::new(),
+                        (Some(_), false) => format!(" Studio used the stored {word}."),
+                        (None, false) => format!(
+                            " Studio holds no {word} for {} on {}: edit the connection to enter it.",
+                            creds.username.trim(),
+                            entry.target.summary()
+                        ),
+                    };
+                    return Err(StudioError::Refused {
+                        reason: format!("{}.{sent}", e.to_string().trim_end_matches('.')),
+                    });
                 }
                 return Err(e);
             }
@@ -232,6 +256,9 @@ impl ConnectionService for NodeDbConnectionService {
         // tenant, so a reconnect finds them.
         session.connection = name.to_string();
         session.tenant_id = tenant_id;
+        // The disk wait comes first: no await may sit between the session
+        // swap and the return, or the old screen drives the new server.
+        self.persist_list(name).await;
         // A BEGIN, a save or a statement can have started while the server
         // answered.
         if self.tx_open() {
@@ -293,11 +320,22 @@ impl ConnectionService for NodeDbConnectionService {
         draft: &ConnectionDraft,
         creds: &Credentials,
     ) -> Result<ConnectionTest, StudioError> {
+        // An edit with "Unchanged" in the password field tests with the
+        // stored secret, as Connect does: the one filed for this very key.
+        let key = secret_key(
+            draft.auth,
+            &draft.username,
+            &draft.target,
+            draft.tls.required,
+        );
+        let secret = self
+            .secret_at(key, draft.keychain, creds.password.as_deref())
+            .await?;
         let config = pool_config(
             &draft.target,
             draft.auth,
             &draft.username,
-            creds.password.as_deref(),
+            secret.as_deref(),
             &draft.tls,
             &draft.database,
         )?;
@@ -316,52 +354,7 @@ impl ConnectionService for NodeDbConnectionService {
         creds: Credentials,
         replacing: Option<String>,
     ) -> Result<SavedConnection, StudioError> {
-        let mut saved = self.saved.borrow_mut();
-        if saved
-            .iter()
-            .any(|c| c.name == draft.name && replacing.as_deref() != Some(c.name.as_str()))
-        {
-            return Err(StudioError::NameTaken(draft.name));
-        }
-        let mut secrets = self.secrets.borrow_mut();
-        let entry = match replacing {
-            Some(old) => {
-                let entry = saved
-                    .iter_mut()
-                    .find(|c| c.name == old)
-                    .ok_or_else(|| StudioError::UnknownConnection(old.clone()))?;
-                entry.apply_draft(&draft);
-                // A rename keeps the secret the entry had.
-                if let Some(secret) = secrets.remove(&old) {
-                    secrets.insert(draft.name.clone(), secret);
-                }
-                entry.clone()
-            }
-            None => {
-                let now = now_epoch();
-                let entry = SavedConnection {
-                    name: draft.name.clone(),
-                    description: String::new(),
-                    target: draft.target.clone(),
-                    database: draft.database.clone(),
-                    auth: draft.auth,
-                    username: draft.username.clone(),
-                    keychain: draft.keychain,
-                    tls: draft.tls.clone(),
-                    status: ConnStatus::NotConnected,
-                    last_used: now,
-                    created: now,
-                    observation: None,
-                    profile: None,
-                };
-                saved.push(entry.clone());
-                entry
-            }
-        };
-        if let Some(secret) = creds.password.filter(|s| !s.is_empty()) {
-            secrets.insert(entry.name.clone(), secret);
-        }
-        Ok(entry)
+        self.save(draft, creds, replacing).await
     }
 
     async fn duplicate_connection(&self, _name: &str) -> Result<SavedConnection, StudioError> {
@@ -440,7 +433,11 @@ impl NodeDbConnectionService {
 impl NodeDbConnectionService {
     /// Change the saved entry `name` and return what `f` returns. `None`
     /// when no entry has the name.
-    fn update<T>(&self, name: &str, f: impl FnOnce(&mut SavedConnection) -> T) -> Option<T> {
+    pub(super) fn update<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut SavedConnection) -> T,
+    ) -> Option<T> {
         self.saved
             .borrow_mut()
             .iter_mut()

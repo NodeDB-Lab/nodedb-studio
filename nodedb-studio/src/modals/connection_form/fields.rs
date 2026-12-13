@@ -139,7 +139,7 @@ pub fn OriginFields(errors: Vec<FieldError>) -> Element {
                 }
             }
         }
-        FormRow { label: "Database", error: None,
+        FormRow { label: "Database", error: message(&errors, Field::Database),
             input {
                 class: "input",
                 value: "{f.database}",
@@ -150,6 +150,9 @@ pub fn OriginFields(errors: Vec<FieldError>) -> Element {
         }
     }
 }
+
+/// Under the password field of an edit.
+const KEPT_HINT: &str = "Unchanged keeps the stored password. Studio asks for it again after a change of host, port, user, sign-in or TLS, or when the box is unchecked.";
 
 #[component]
 pub fn AuthFields(errors: Vec<FieldError>) -> Element {
@@ -207,6 +210,9 @@ pub fn AuthFields(errors: Vec<FieldError>) -> Element {
                         KeychainCheck {}
                     }
                 }
+                if editing {
+                    p { class: "form-note", "{KEPT_HINT}" }
+                }
             },
             AuthMethod::Token => rsx! {
                 FormRow { label: "Token", error: message(&errors, Field::Secret),
@@ -222,6 +228,9 @@ pub fn AuthFields(errors: Vec<FieldError>) -> Element {
                         }
                         KeychainCheck {}
                     }
+                }
+                if editing {
+                    p { class: "form-note", "{KEPT_HINT}" }
                 }
             },
             AuthMethod::SystemCredentials => rsx! {
@@ -249,7 +258,7 @@ fn KeychainCheck() -> Element {
 }
 
 #[component]
-pub fn TlsFields() -> Element {
+pub fn TlsFields(errors: Vec<FieldError>) -> Element {
     let mut form = use_context::<Signal<ConnectionForm>>();
     let f = form.read().clone();
     let name_placeholder = f.host.trim().to_string();
@@ -267,7 +276,7 @@ pub fn TlsFields() -> Element {
             }
         }
         if f.tls_required {
-            FormRow { label: "Server name", error: None,
+            FormRow { label: "Server name", error: message(&errors, Field::ServerName),
                 input {
                     class: "input",
                     value: "{f.server_name}",

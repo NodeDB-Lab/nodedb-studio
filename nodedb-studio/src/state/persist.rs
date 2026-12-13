@@ -1,6 +1,8 @@
 //! On-disk storage for personal Studio state: preferences and workspace
 //! layout. Never database state, never credentials.
 //!
+//! `connections.json` is the one file read strictly: see `Store::read_in`.
+//!
 //! Files live in the per-user config directory:
 //! - Linux: `$XDG_CONFIG_HOME/nodedb-studio`, else `~/.config/nodedb-studio`
 //! - macOS: `~/Library/Application Support/nodedb-studio`
@@ -63,6 +65,9 @@ pub const WORKSPACE: Store = Store {
 pub const PREFERENCES: Store = Store {
     name: "preferences.json",
 };
+pub const CONNECTIONS: Store = Store {
+    name: "connections.json",
+};
 
 pub(crate) fn config_dir() -> Result<PathBuf, PersistError> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
@@ -82,6 +87,23 @@ pub(crate) fn config_dir() -> Result<PathBuf, PersistError> {
 impl Store {
     fn path(self) -> Result<PathBuf, PersistError> {
         Ok(config_dir()?.join(self.name))
+    }
+
+    /// The value in `dir`. `None` when the file is absent. An unreadable or
+    /// invalid file is an error: the caller must not overwrite what it
+    /// could not read.
+    pub fn read_in<T: DeserializeOwned>(self, dir: &Path) -> Result<Option<T>, PersistError> {
+        read_from(&dir.join(self.name))
+    }
+
+    /// Writes the value to `dir` before returning, so the caller learns of
+    /// a failed write. `save` is the fire-and-forget form.
+    pub fn write_in<T: Serialize>(self, dir: &Path, value: &T) -> Result<(), PersistError> {
+        let json = sonic_rs::to_string_pretty(value).map_err(|source| PersistError::Serialize {
+            name: self.name,
+            source,
+        })?;
+        write_to(&dir.join(self.name), &json)
     }
 
     /// The stored value, or the default when the file is absent or invalid.
@@ -154,7 +176,12 @@ fn write_to(path: &Path, json: &str) -> Result<(), PersistError> {
         std::fs::create_dir_all(dir).map_err(write_err)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(write_err)?;
+    // Flush the bytes before the rename: a power loss must not leave an
+    // empty file under the final name.
+    let mut file = std::fs::File::create(&tmp).map_err(write_err)?;
+    std::io::Write::write_all(&mut file, json.as_bytes()).map_err(write_err)?;
+    file.sync_all().map_err(write_err)?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(write_err)
 }
 

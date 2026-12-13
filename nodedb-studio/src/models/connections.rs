@@ -107,6 +107,51 @@ pub struct ConnectionDraft {
     pub tls: TlsConfig,
 }
 
+/// Why a host field cannot be a host. `user:pw@host` and a URL carry a
+/// secret into a file that must hold none.
+pub fn host_leak(host: &str) -> Option<&'static str> {
+    host.contains(['@', '/', '?', '#', '\\']).then_some(
+        "A host is a name or an address only. Enter the user name and the password in their own fields.",
+    )
+}
+
+/// Why a path field cannot be a path: it holds the text of a key or a
+/// certificate, not the file's path.
+pub fn pem_leak(text: &str) -> Option<&'static str> {
+    (text.contains("-----BEGIN") || text.contains('\n'))
+        .then_some("Enter the path of the file, not what the file holds.")
+}
+
+/// Why a name, a database or a user name cannot be a URL with a login in it.
+pub fn url_leak(text: &str) -> Option<&'static str> {
+    text.contains("://")
+        .then_some("This is not a place for a URL. The file that holds it keeps no password.")
+}
+
+impl ConnectionDraft {
+    /// Why the draft cannot be saved: a field holds what could be a secret
+    /// typed in the wrong place. The saved file holds none.
+    pub fn leak(&self) -> Option<&'static str> {
+        let target = match &self.target {
+            ConnectionTarget::Origin { host, .. } => host_leak(host),
+            ConnectionTarget::Lite { path } => pem_leak(path),
+        };
+        let tls = [
+            &self.tls.server_name,
+            &self.tls.ca_file,
+            &self.tls.client_cert,
+            &self.tls.client_key,
+        ];
+        let plain = [&self.name, &self.database, &self.username]
+            .into_iter()
+            .find_map(|t| url_leak(t));
+        target
+            .or(plain)
+            .or_else(|| host_leak(&self.tls.server_name))
+            .or_else(|| tls.into_iter().find_map(|t| pem_leak(t)))
+    }
+}
+
 /// A server certificate seen by a TLS check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CertInfo {
