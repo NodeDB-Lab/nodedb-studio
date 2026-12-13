@@ -388,16 +388,35 @@ mod tests {
     }
 
     #[test]
+    /// Live `SHOW RAFT GROUP <id>` on a 0.7.0 node: the nine properties of
+    /// `show_raft_group`, then `members` and `vshards` from the routing
+    /// table, which has no entry for the sequencer.
     fn group_members_are_absent_for_the_sequencer() {
-        let data = table(
-            &["property", "value"],
-            &[&["group_id", "2"], &["members", "1, 3, 2"]],
-        );
+        let status: &[&[&str]] = &[
+            &["role", "Follower"],
+            &["leader_id", "1"],
+            &["term", "1"],
+            &["commit_index", "10"],
+            &["last_applied", "10"],
+            &["retained_bytes", "36"],
+            &["member_count", "3"],
+            &["vshard_count", "256"],
+        ];
+        let data: Vec<&[&str]> = [&["group_id", "2"][..]]
+            .into_iter()
+            .chain(status.iter().copied())
+            .chain([
+                &["members", "1, 3, 2"][..],
+                &["vshards", "1..1021 (256 total)"][..],
+            ])
+            .collect();
+        let data = table(&["property", "value"], &data);
         assert_eq!(group_members(&data).expect("reads"), Some(vec![1, 3, 2]));
-        let seq = table(
-            &["property", "value"],
-            &[&["group_id", "18446744069414584321"], &["role", "Leader"]],
-        );
+        let seq: Vec<&[&str]> = [&["group_id", "18446744069414584321"][..]]
+            .into_iter()
+            .chain(status.iter().copied())
+            .collect();
+        let seq = table(&["property", "value"], &seq);
         assert_eq!(group_members(&seq).expect("reads"), None);
         let bad = table(&["property", "value"], &[&["members", "1, x"]]);
         assert!(group_members(&bad).is_err());

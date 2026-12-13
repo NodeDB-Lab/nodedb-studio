@@ -290,14 +290,19 @@ mod tests {
         Some(svc)
     }
 
-    /// Reads only. Every member, the observer named, node state and circuit
-    /// apart, and the observer's own groups.
+    /// Needs a NodeDB 0.7.0 cluster of two or more nodes. Reads only. Every
+    /// member, the observer named, node state and circuit apart, and the
+    /// observer's own groups.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 cluster: see `live`"]
     async fn live_cluster_members_and_groups_are_one_nodes_view() {
         let svc = live().await;
         let members = svc.cluster_members().await.expect("members");
         println!("{members:#?}");
+        assert!(
+            members.members.len() > 1,
+            "NODEDB_PROBE_ADDR names a lone node: this test needs a cluster"
+        );
         let me = &members.observer.node_id;
         assert!(members.members.iter().any(|m| &m.id == me));
         for m in &members.members {
@@ -344,11 +349,12 @@ mod tests {
         }
     }
 
-    /// Reads only: placement over every vShard, and the observer's memory
-    /// budgets. A second node, when `NODEDB_PROBE_ADDR_2` names one, sees
-    /// the same members from its own place.
+    /// Needs a NodeDB 0.7.0 cluster. Reads only: placement over every
+    /// vShard, and the observer's memory budgets. A second node, when
+    /// `NODEDB_PROBE_ADDR_2` names one, sees the same members from its own
+    /// place.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.0 cluster: see `live`"]
     async fn live_cluster_placement_and_telemetry_are_point_in_time() {
         let svc = live().await;
         let p = svc.placement().await.expect("placement");
