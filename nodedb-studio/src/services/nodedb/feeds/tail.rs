@@ -198,17 +198,22 @@ impl NodeDbConnectionService {
         Ok((t.feed.clone(), t.group.clone(), t.client.clone()))
     }
 
-    /// Run `call` of tail `id` within the statement limit. Past it the tail
-    /// ends, and its stuck client goes with it. No client of the session is
-    /// touched: the tail's client can be of an old session or database.
+    /// Run `call` of tail `id` on its `client` within the statement limit.
+    /// Past it the tail ends. Its client leaves the session too: the
+    /// dropped call hands its stuck connection back to the client's pool,
+    /// and the next caller would wait on it. No other client is dropped.
     async fn bounded<T>(
         &self,
         id: u64,
+        client: &Rc<NativeClient>,
         call: impl Future<Output = Result<T, StudioError>>,
     ) -> Result<T, StudioError> {
         let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
         tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
             self.tails.borrow_mut().remove(&id);
+            if let Some(session) = self.session.borrow_mut().as_mut() {
+                session.drop_this_client(client);
+            }
             Err(StudioError::Refused {
                 reason: format!(
                     "The server did not answer within {limit:?}, and Studio ended this tail. Start the tail again."
@@ -326,7 +331,7 @@ impl NodeDbConnectionService {
         let (feed, group, client) = self.tail_of(session)?;
         let sql = format!("SELECT * FROM STREAM {feed} CONSUMER GROUP {group} LIMIT {limit}");
         let read = self
-            .bounded(session.id, async {
+            .bounded(session.id, &client, async {
                 decode::events(&to_table(&client.query(&sql).await?))
             })
             .await?;
@@ -347,8 +352,8 @@ impl NodeDbConnectionService {
     ) -> Result<(), StudioError> {
         // No write guard: the tail's own client takes the commit, so a
         // switch cannot redirect it.
-        self.bounded(session.id, async {
-            let (feed, group, client) = self.tail_of(session)?;
+        let (feed, group, client) = self.tail_of(session)?;
+        self.bounded(session.id, &client, async {
             let due = self
                 .tails
                 .borrow()
@@ -377,12 +382,12 @@ impl NodeDbConnectionService {
         &self,
         session: &FeedSession,
     ) -> Result<(), StudioError> {
-        self.bounded(session.id, async {
-            let tail = self
-                .tails
-                .borrow_mut()
-                .remove(&session.id)
-                .ok_or_else(gone)?;
+        let tail = self
+            .tails
+            .borrow_mut()
+            .remove(&session.id)
+            .ok_or_else(gone)?;
+        self.bounded(session.id, &tail.client, async {
             drop_group(&tail.client, &tail.group, &tail.feed).await?;
             if groups_on(&tail.client, &tail.feed)
                 .await?
@@ -481,14 +486,15 @@ mod tests {
         assert_eq!(svc.writes.get(), 0, "no call keeps the write guard");
     }
 
-    /// A tail's calls run on its own client: they never hold the switch
-    /// guard. One that gets no answer ends the tail and leaves the
-    /// session's clients alone.
+    /// A tail's calls never hold the switch guard. One that gets no answer
+    /// ends the tail, and its stuck client leaves the session with it. No
+    /// other client does.
     #[tokio::test]
     async fn a_tail_call_leaves_a_switch_free_and_ends_at_its_limit() {
         use crate::services::nodedb::feeds::cursor::Pos;
         let (_server, svc) = crate::services::nodedb::service::silent();
         let client = svc.client(Some("default")).expect("a client");
+        let other = svc.client(Some("other")).expect("a client");
         let s = FeedSession {
             id: 7,
             feed: "default.f".into(),
@@ -521,6 +527,14 @@ mod tests {
             "{commit:?}"
         );
         assert!(svc.tails.borrow().is_empty(), "the commit ended the tail");
+        assert!(
+            !Rc::ptr_eq(&svc.client(Some("default")).expect("a client"), &client),
+            "the stuck client left the session"
+        );
+        assert!(
+            Rc::ptr_eq(&svc.client(Some("other")).expect("a client"), &other),
+            "another database's client stays"
+        );
 
         open();
         let read = svc.read_tail(&s, 1).await;
@@ -535,9 +549,5 @@ mod tests {
         let (close, writes) = tokio::join!(svc.close_tail(&s), in_flight);
         assert_eq!(writes, 0, "a close leaves a switch free");
         assert!(close.is_err());
-        assert!(
-            Rc::ptr_eq(&svc.client(Some("default")).expect("a client"), &client),
-            "no tail call drops a client of the session"
-        );
     }
 }

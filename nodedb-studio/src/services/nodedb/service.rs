@@ -127,6 +127,11 @@ impl Session {
         self.clients.remove(database);
     }
 
+    /// Forget `client`, whichever database holds it. Another client stays.
+    pub fn drop_this_client(&mut self, client: &Rc<NativeClient>) {
+        self.clients.retain(|_, c| !Rc::ptr_eq(c, client));
+    }
+
     /// `database`, or the session's database when blank.
     pub fn database_or_default(&self, database: &str) -> String {
         database_of(database).unwrap_or_else(|| self.database.clone())
