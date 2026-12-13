@@ -45,12 +45,6 @@ pub fn NeedsIndex(collection: SearchCollection) -> Element {
     let mut field = use_signal(|| first);
     let name = collection.name.clone();
     let busy = r.read().indexing.is_some();
-    let error = r
-        .read()
-        .index_error
-        .as_ref()
-        .filter(|(c, _)| *c == name)
-        .map(|(_, e)| e.clone());
     let list = format!("srch-text-cols-{name}");
     rsx! {
         div { class: "empty-state",
@@ -86,12 +80,6 @@ pub fn NeedsIndex(collection: SearchCollection) -> Element {
                         }
                     },
                     if busy { "Creating…" } else { "Create full-text index" }
-                }
-            }
-            if let Some(e) = error {
-                div { class: "callout err srch-note", role: "alert",
-                    Ico { icon: Icon::CircleAlert, size: 16 }
-                    span { "{e}" }
                 }
             }
         }

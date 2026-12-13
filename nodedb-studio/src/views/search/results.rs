@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
 use crate::models::search::form::{Issue, SearchForm};
 use crate::models::search::{SearchCollection, SearchMode, SearchSetup};
@@ -75,6 +76,7 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 s.shown = Some(result);
                 s.error = None;
                 s.cancelled = false;
+                s.index_error = None;
             }
             Err(e) => s.error = Some(e.to_string()),
         }
@@ -128,6 +130,14 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 let (collection, form) = (collection.clone(), form.clone());
                 move |_| run_search(r, &collection, &form)
             },
+        }
+        // Drawn here, not in NeedsIndex: an index the server registered
+        // ends the needs-index state, and the reason must stay.
+        if let Some((_, e)) = state.index_error.as_ref().filter(|(c, _)| *c == collection_name) {
+            div { class: "callout err srch-note", role: "alert",
+                Ico { icon: Icon::CircleAlert, size: 16 }
+                span { "Creating the full-text index failed: {e}" }
+            }
         }
         if collection.text.is_none() && collection.vector.is_none() {
             NeedsIndex { key: "{collection_name}", collection: collection.clone() }
