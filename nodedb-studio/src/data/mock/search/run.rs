@@ -186,10 +186,13 @@ fn hit(
     Hit {
         rank,
         id: doc.id,
-        title: doc.title,
         excerpt: excerpt(&doc.body, terms),
-        body: doc.body,
-        language: doc.language.map(str::to_string),
+        fields: vec![
+            ("title".to_string(), Some(doc.title.clone())),
+            ("language".to_string(), doc.language.map(str::to_string)),
+            ("body".to_string(), Some(doc.body)),
+        ],
+        title: Some(doc.title),
         score,
         keyword,
         vector,
@@ -391,7 +394,8 @@ mod tests {
         }];
         let r = search(&req, 1).expect("searches");
         assert_eq!(r.hits.len(), 5);
-        assert!(r.hits.iter().all(|h| h.language.as_deref() == Some("ms")));
+        let ms = ("language".to_string(), Some("ms".to_string()));
+        assert!(r.hits.iter().all(|h| h.fields.contains(&ms)));
     }
 
     #[test]

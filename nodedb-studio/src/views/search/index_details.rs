@@ -10,12 +10,14 @@ use crate::components::async_view::resource_state;
 use crate::components::icon::{Ico, Icon};
 use crate::components::tabs::TabBar;
 use crate::models::format::{date_second, thousands};
-use crate::models::search::index::{Definition, IndexKind, SearchIndex};
+use crate::models::search::index::{Definition, IndexKind, IndexState, Observed, SearchIndex};
 use crate::models::search::{SearchMode, VectorInput};
 use crate::routes::Route;
 use crate::routes::tabs::{SearchTab, VectorTab};
 use crate::services::backend::Backend;
+use crate::state::caps::search::search_caps;
 use crate::state::designer::DesignerState;
+use crate::state::gates::use_caps;
 use crate::state::search::{IndexTab, SearchUi};
 use crate::views::search::index_history::run_dot;
 use crate::views::search::index_list::state_dot;
@@ -42,24 +44,28 @@ pub fn DetailsBody(index: Option<SearchIndex>, tab: IndexTab) -> Element {
             div { class: "srch-state", "Select an index to read its definition, coverage, and activity." }
         };
     };
-    let active = IndexTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+    let caps = search_caps(use_caps().as_ref());
+    let tabs = caps.index_tabs();
+    let tab = caps.index_tab(tab);
+    let active = tabs.iter().position(|t| *t == tab).unwrap_or(0);
     let name = ix.name.clone();
+    let state = ix.state.text(|s| s.label().to_string());
     rsx! {
         div { class: "srch-details",
             div { class: "srch-details-scroll",
                 div { class: "srch-details-head",
                     h3 { class: "srch-details-id", "{ix.name}" }
-                    span { class: "badge green srch-ready",
+                    span { class: if ix.state == Observed::Value(IndexState::Ready) { "badge green srch-ready" } else { "badge srch-ready" },
                         span { class: "{state_dot(ix.state)}" }
-                        "{ix.state.label()}"
+                        "{state}"
                     }
                 }
                 TabBar {
                     class: "sub",
-                    items: IndexTab::ALL.iter().map(|t| t.label()).collect::<Vec<_>>(),
+                    items: tabs.iter().map(|t| t.label()).collect::<Vec<_>>(),
                     active,
                     on_select: move |n: usize| {
-                        if let Some(t) = IndexTab::ALL.get(n) { edit(i, |s| s.tab = *t); }
+                        if let Some(t) = tabs.get(n) { edit(i, |s| s.tab = *t); }
                     },
                 }
                 match tab {
@@ -69,25 +75,40 @@ pub fn DetailsBody(index: Option<SearchIndex>, tab: IndexTab) -> Element {
                 }
             }
             div { class: "srch-details-actions",
-                button {
-                    class: "btn",
-                    title: "Open {ix.name} in the Designer, where its definition changes",
-                    onclick: {
-                        let name = name.clone();
-                        move |_| open_index_in_designer(designer, nav, &name)
-                    },
-                    Ico { icon: Icon::ExternalLink, size: 16 }
-                    "Open in Designer"
+                if caps.designer {
+                    button {
+                        class: "btn",
+                        title: "Open {ix.name} in the Designer, where its definition changes",
+                        onclick: {
+                            let name = name.clone();
+                            move |_| open_index_in_designer(designer, nav, &name)
+                        },
+                        Ico { icon: Icon::ExternalLink, size: 16 }
+                        "Open in Designer"
+                    }
                 }
-                button {
-                    class: "btn",
-                    title: "Review what a rebuild would do. Nothing is created until you confirm.",
-                    onclick: {
-                        let name = name.clone();
-                        move |_| edit(i, |s| { s.plan = Some(name.clone()); s.plan_error = None; })
-                    },
-                    Ico { icon: Icon::Play, size: 16 }
-                    "Preview rebuild"
+                if caps.index_reports {
+                    button {
+                        class: "btn",
+                        title: "Review what a rebuild would do. Nothing is created until you confirm.",
+                        onclick: {
+                            let name = name.clone();
+                            move |_| edit(i, |s| { s.plan = Some(name.clone()); s.plan_error = None; })
+                        },
+                        Ico { icon: Icon::Play, size: 16 }
+                        "Preview rebuild"
+                    }
+                } else {
+                    button {
+                        class: "btn",
+                        title: "Rebuild every full-text index of this collection. Nothing runs until you confirm.",
+                        onclick: {
+                            let name = name.clone();
+                            move |_| edit(i, |s| { s.plan = Some(name.clone()); s.plan_error = None; })
+                        },
+                        Ico { icon: Icon::Play, size: 16 }
+                        "Rebuild"
+                    }
                 }
             }
             div { class: "srch-details-link",
@@ -143,9 +164,9 @@ fn DefinitionTab(ix: SearchIndex) -> Element {
             match ix.definition.clone() {
                 Definition::FullText { analyzer, binding_revision } => rsx! {
                     dt { "Analyzer" }
-                    dd { "{analyzer}" }
+                    dd { {analyzer.unwrap_or_else(|| "Not reported".to_string())} }
                     dt { "Binding revision" }
-                    dd { "{binding_revision}" }
+                    dd { {binding_revision.map_or_else(|| "Not reported".to_string(), |r| r.to_string())} }
                 },
                 Definition::Vector { dimensions, metric, model } => rsx! {
                     dt { "Dimensions" }
@@ -158,7 +179,11 @@ fn DefinitionTab(ix: SearchIndex) -> Element {
             }
         }
         h4 { class: "srch-heading", "Definition" }
-        pre { class: "code-block srch-ddl", "{ix.ddl}" }
+        if let Some(ddl) = ix.ddl.clone() {
+            pre { class: "code-block srch-ddl", "{ddl}" }
+        } else {
+            p { class: "srch-note-text", "Not reported: the server does not print the statement that defines an index." }
+        }
         h4 { class: "srch-heading", "Observations" }
         dl { class: "srch-props roomy",
             dt { "Indexed documents" }
@@ -184,11 +209,12 @@ fn DefinitionTab(ix: SearchIndex) -> Element {
 
 #[component]
 fn CoverageTab(ix: SearchIndex) -> Element {
+    let state = ix.state.text(|s| s.label().to_string());
     rsx! {
         div { class: "callout info srch-note", role: "note",
             Ico { icon: Icon::Info, size: 16 }
             span {
-                "State and coverage are separate facts. {ix.state.label()} is the state the server reports. It does not show that every record is indexed."
+                "State and coverage are separate facts. {state} is the state the server reports. It does not show that every record is indexed."
             }
         }
         dl { class: "srch-props roomy",
@@ -196,7 +222,7 @@ fn CoverageTab(ix: SearchIndex) -> Element {
             dd {
                 span { class: "status",
                     span { class: "{state_dot(ix.state)}" }
-                    "{ix.state.label()}"
+                    "{state}"
                 }
             }
             dt { "Indexed documents" }

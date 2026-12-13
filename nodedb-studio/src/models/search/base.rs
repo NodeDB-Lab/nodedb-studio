@@ -57,8 +57,10 @@ pub struct SearchText {
     pub index: String,
     /// The indexed fields, in index order.
     pub fields: Vec<String>,
-    pub analyzer: String,
-    pub binding_revision: u32,
+    /// `None`: the server does not report it.
+    pub analyzer: Option<String>,
+    /// `None`: the server does not report it.
+    pub binding_revision: Option<u32>,
 }
 
 /// What Search needs to know about one collection.
@@ -67,11 +69,16 @@ pub struct SearchCollection {
     pub name: String,
     /// The field that holds a record's id.
     pub id_field: String,
+    /// `None`: the collection has no full-text index, and a keyword search
+    /// needs one.
     pub text: Option<SearchText>,
     pub vector: Option<SearchVector>,
     /// Fields a filter can name. A filter applies to every retrieval leg
     /// before the result is cut.
     pub filter_fields: Vec<String>,
+    /// The declared text fields a new full-text index can cover. Empty for
+    /// a schemaless collection: it declares none.
+    pub text_columns: Vec<String>,
 }
 
 impl SearchCollection {
@@ -273,10 +280,13 @@ pub struct Hit {
     pub rank: u32,
     /// The source record's id, never an internal index id.
     pub id: String,
-    pub title: String,
+    /// The record's title. `None`: the record has none, or the search did
+    /// not read one.
+    pub title: Option<String>,
     pub excerpt: Excerpt,
-    pub body: String,
-    pub language: Option<String>,
+    /// The fields the search read, in order, the searched text last, as
+    /// display text. `None`: the record holds no value there.
+    pub fields: Vec<(String, Option<String>)>,
     pub score: Score,
     /// Set when the keyword leg holds the record.
     pub keyword: Option<Leg>,
@@ -390,6 +400,7 @@ mod tests {
             text: None,
             vector: None,
             filter_fields: Vec::new(),
+            text_columns: Vec::new(),
         };
         assert!(SearchMode::ALL.iter().all(|m| !c.supports(*m)));
     }

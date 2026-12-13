@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
+use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
 use crate::models::search::form::{Issue, SearchForm};
 use crate::models::search::{SearchCollection, SearchMode, SearchSetup};
@@ -18,6 +19,7 @@ use crate::state::search::{ResultsUi, SearchUi};
 use crate::state::workspace::Surface;
 use crate::views::search::compare::CompareSheet;
 use crate::views::search::hit_details::DetailsBody;
+use crate::views::search::needs_index::NeedsIndex;
 use crate::views::search::page::resolve;
 use crate::views::search::query_bar::QueryBar;
 use crate::views::search::ranked::{RankedBody, ViewToggle};
@@ -71,6 +73,8 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 if !keep {
                     s.selected = result.hits.first().map(|h| h.id.clone());
                 }
+                s.index_error
+                    .retain(|(c, _)| *c != result.request.collection);
                 s.shown = Some(result);
                 s.error = None;
                 s.cancelled = false;
@@ -128,6 +132,17 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                 move |_| run_search(r, &collection, &form)
             },
         }
+        // Drawn here, not in NeedsIndex: an index the server registered
+        // ends the needs-index state, and the reason must stay.
+        if let Some((_, e)) = state.index_error.iter().find(|(c, _)| *c == collection_name) {
+            div { class: "callout err srch-note", role: "alert",
+                Ico { icon: Icon::CircleAlert, size: 16 }
+                span { "Full-text index: {e}" }
+            }
+        }
+        if collection.text.is_none() && collection.vector.is_none() {
+            NeedsIndex { key: "{collection_name}", collection: collection.clone() }
+        } else {
         div { class: "workbench srch-results",
             Panel {
                 surface: SURFACE,
@@ -167,6 +182,7 @@ pub fn ResultsTab(setup: SearchSetup) -> Element {
                     selected,
                 }
             }
+        }
         }
         if state.compare.is_some() {
             CompareSheet { collection_name: collection_name.clone() }

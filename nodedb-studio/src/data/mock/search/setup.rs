@@ -14,8 +14,8 @@ pub fn search_setup() -> SearchSetup {
             text: Some(SearchText {
                 index: indexes::TEXT_INDEX.into(),
                 fields: vec!["title".into(), "body".into()],
-                analyzer: "English".into(),
-                binding_revision: analysis::BINDING_REVISION,
+                analyzer: Some("English".into()),
+                binding_revision: Some(analysis::BINDING_REVISION),
             }),
             vector: Some(SearchVector {
                 field: "embedding".into(),
@@ -24,6 +24,7 @@ pub fn search_setup() -> SearchSetup {
                 metric: Metric::Cosine,
             }),
             filter_fields: vec!["language".into(), "model".into()],
+            text_columns: vec!["title".into(), "body".into()],
         }],
         provider: None,
     }
