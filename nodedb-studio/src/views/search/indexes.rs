@@ -18,6 +18,7 @@ use crate::state::caps::search::search_caps;
 use crate::state::gates::use_caps;
 use crate::state::search::{IndexesUi, SearchUi};
 use crate::state::workspace::Surface;
+use crate::views::events::common::NoticeLine;
 use crate::views::search::index_details::DetailsBody;
 use crate::views::search::index_history::HistoryBody;
 use crate::views::search::index_list::IndexListBody;
@@ -109,6 +110,7 @@ pub fn IndexesTab(setup: SearchSetup) -> Element {
         setup.collections.iter().map(|c| c.name.clone()).collect();
 
     let list = rsx! {
+        NoticeLine { notice: ui_state.notice.clone(), on_dismiss: move |_| edit(i, |s| s.notice = None) }
         IndexListBody {
             collections: names_of_collections,
             collection: collection_name.clone(),

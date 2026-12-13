@@ -10,6 +10,7 @@ use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
 use crate::models::search::index::RebuildPlan;
 use crate::services::backend::Backend;
+use crate::state::events::feeds::Notice;
 use crate::state::search::{IndexesUi, SearchUi};
 use crate::views::search::indexes::edit;
 
@@ -133,9 +134,12 @@ async fn reindex(mut i: Signal<IndexesUi>, backend: Rc<dyn Backend>, collection:
     s.plan_busy = false;
     s.epoch += 1;
     match out {
-        Ok(_) => {
+        Ok(()) => {
             s.plan = None;
             s.plan_error = None;
+            s.notice = Some(Notice::ok(format!(
+                "Rebuild of {collection} started. NodeDB reports no progress and no end."
+            )));
         }
         Err(e) => s.plan_error = Some(e.to_string()),
     }

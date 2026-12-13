@@ -169,6 +169,8 @@ pub struct IndexesUi {
     pub plan_busy: bool,
     /// Bumped after a write, so the reads that depend on it run again.
     pub epoch: u32,
+    /// What the last write did, when the sheet that ran it has closed.
+    pub notice: Option<crate::state::events::feeds::Notice>,
 }
 
 /// What a screenshot scene sets. `None` keeps the current state.
