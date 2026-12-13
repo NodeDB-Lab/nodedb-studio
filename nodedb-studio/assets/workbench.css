@@ -219,10 +219,11 @@
   font-size: var(--fs-sm);
   line-height: 22px;
 }
-.transcript-gutter { flex: none; display: flex; flex-direction: column; width: 56px; padding-right: 14px; color: var(--terminal-dim); text-align: right; user-select: none; }
-.transcript-gutter span, .term-line { height: 22px; }
-.transcript-lines { flex: 1 0 auto; min-width: 0; }
-.term-line { white-space: pre; }
+.transcript-lines { flex: 1; min-width: 0; counter-reset: line; }
+.term-line { position: relative; min-height: 22px; padding-left: 56px; white-space: pre; counter-increment: line; }
+.term-line::before { content: counter(line); position: absolute; left: 0; width: 42px; color: var(--terminal-dim); text-align: right; }
+/* A table keeps its columns. A sentence wraps. */
+.term-line:has(.term-error, .term-note) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .term-prompt, .term-note { color: var(--terminal-dim); }
 .term-error { color: var(--terminal-err); }
 .term-table { color: var(--terminal-fg); }

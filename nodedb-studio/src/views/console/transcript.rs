@@ -116,18 +116,10 @@ pub fn Transcript(
     end: Signal<Option<Rc<MountedData>>>,
 ) -> Element {
     let mut end = end;
-    let all = lines(&entries);
-    // The live prompt takes the line after the last one.
-    let live = all.len() + 1;
     rsx! {
         div { class: "transcript", role: "log", "aria-label": "Transcript", "aria-live": "polite",
-            div { class: "transcript-gutter", "aria-hidden": "true",
-                for n in 1..=live {
-                    span { key: "{n}", "{n}" }
-                }
-            }
             div { class: "transcript-lines",
-                for (i, line) in all.into_iter().enumerate() {
+                for (i, line) in lines(&entries).into_iter().enumerate() {
                     div { key: "{i}", class: "term-line",
                         match line {
                             Line::Command(p, text) => rsx! {
