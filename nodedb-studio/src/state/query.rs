@@ -133,6 +133,13 @@ fn synced(sql: &str, old: &[ParamBinding]) -> Vec<ParamBinding> {
 }
 
 impl QueryTab {
+    /// Bind the tab to `database`. A finished result came from the other
+    /// one and goes.
+    pub fn rebind(&mut self, database: String) {
+        self.database = database;
+        self.forget_results();
+    }
+
     /// Drop the last run and plan, unless a statement is still running.
     fn forget_results(&mut self) {
         match self.run {
@@ -449,6 +456,23 @@ mod tests {
             updated_at: 0,
             last_error: None,
         }
+    }
+
+    /// A new database binding drops the tab's finished result: its rows came
+    /// from the other database. A running statement stays Running.
+    #[test]
+    fn rebinding_a_tab_drops_its_finished_result() {
+        let mut ws = two();
+        let tab = ws.active_mut().expect("tab");
+        tab.run = RunState::Failed("from analytics".into());
+        tab.rebind("sales".into());
+        assert_eq!(
+            (tab.database.as_str(), &tab.run),
+            ("sales", &RunState::Idle)
+        );
+        tab.run = RunState::Running;
+        tab.rebind("analytics".into());
+        assert_eq!(tab.run, RunState::Running);
     }
 
     /// A statement still running when the scope changes stays Running in

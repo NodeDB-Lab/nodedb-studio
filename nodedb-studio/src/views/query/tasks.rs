@@ -91,41 +91,48 @@ pub async fn run(env: Env, backend: Rc<dyn Backend>, id: u32, request: QueryRequ
         tab.page = request.page;
     }
     let out = backend.run_query(&request).await;
-    land_run(env, id, out);
+    land_run(env, id, &request.database, out);
 }
 
-/// Keep a run's outcome in tab `id`. After a session change, keep only how
-/// it ended: its rows belong to that session.
-fn land_run(env: Env, id: u32, out: Result<QueryRun, StudioError>) {
+/// Keep the outcome of a run on `database` in tab `id`. When the session
+/// ended or the tab moved to another database, keep only how it ended:
+/// its rows are not the tab's now.
+fn land_run(env: Env, id: u32, database: &str, out: Result<QueryRun, StudioError>) {
     env.bump_tx();
     let live = env.session.live();
     let mut ws = env.ws;
     if let Some(tab) = ws.write().tab_mut(id) {
-        tab.run = match (out, live) {
+        let current = live && tab.database == database;
+        tab.run = match (out, current) {
             (Ok(run), true) => RunState::Done(Box::new(run)),
             (Err(e), true) => RunState::Failed(e.to_string()),
-            (Ok(run), false) => RunState::Ended(ran_before(&run.messages)),
-            (Err(e), false) => RunState::Failed(failed_before(&e)),
+            (Ok(run), false) => RunState::Ended(ran_before(database, &run.messages)),
+            (Err(e), false) => RunState::Failed(failed_before(database, &e)),
         };
     }
 }
 
-/// What a statement on an ended session did.
-fn ran_before(messages: &[QueryMessage]) -> String {
+/// What a statement on `database` did, in a session or binding the tab
+/// left.
+fn ran_before(database: &str, messages: &[QueryMessage]) -> String {
     let said: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
     let said = match said.is_empty() {
         true => String::new(),
         false => format!(" It reported: {}.", said.join("; ")),
     };
     format!(
-        "This statement ran on a session that has ended.{said} Its rows are not shown. \
-         Running it again runs it on this session."
+        "This statement ran on `{database}`, in a session or database this tab no longer \
+         uses.{said} Its rows are not shown. Run runs it again, here."
     )
 }
 
-/// The error of a statement on an ended session.
-fn failed_before(e: &StudioError) -> String {
-    format!("This statement failed on a session that has ended: {e}")
+/// The error of a statement on `database`, in a session or binding the tab
+/// left.
+fn failed_before(database: &str, e: &StudioError) -> String {
+    format!(
+        "This statement failed on `{database}`, in a session or database this tab no \
+         longer uses: {e}"
+    )
 }
 
 /// Plan `request` in tab `id`. Analyze runs the statement, so the
@@ -146,15 +153,18 @@ pub async fn explain(
     let out = backend.explain(&request, mode).await;
     env.bump_tx();
     let live = env.session.live();
+    let database = request.database;
     if let Some(tab) = ws.write().tab_mut(id) {
-        tab.plan = match (out, live) {
+        let current = live && tab.database == database;
+        tab.plan = match (out, current) {
             (Ok(plan), true) => PlanState::Ready(Box::new(plan)),
             (Err(e), true) => PlanState::Failed(e.to_string()),
             (Ok(_), false) => PlanState::Failed(format!(
-                "{} ran on a session that has ended. Its plan is not shown.",
+                "{} ran on `{database}`, in a session or database this tab no longer uses. \
+                 Its plan is not shown.",
                 mode.label()
             )),
-            (Err(e), false) => PlanState::Failed(failed_before(&e)),
+            (Err(e), false) => PlanState::Failed(failed_before(&database, &e)),
         };
     }
 }
@@ -338,7 +348,7 @@ mod tests {
             provide_root_context(SessionId(session));
             let mut ws = Signal::new(QueryWorkspace::default());
             let tx = TxEpoch(Signal::new(0));
-            let id = ws.write().new_tab("main");
+            let id = ws.write().new_tab("analytics");
             let run_state = move || ws.peek().active().map(|t| t.run.clone());
             let tx_now = move || *tx.0.peek();
             let mut new_studio = move |new_session: bool| {
@@ -351,13 +361,13 @@ mod tests {
 
             let env = Env::new(ws, tx);
             new_studio(false);
-            land_run(env, id, Ok(updated()));
+            land_run(env, id, "analytics", Ok(updated()));
             assert!(matches!(run_state(), Some(RunState::Done(_))));
             assert_eq!(tx_now(), 1);
 
             let env = Env::new(ws, tx);
             new_studio(true);
-            land_run(env, id, Ok(updated()));
+            land_run(env, id, "analytics", Ok(updated()));
             assert!(
                 matches!(run_state(), Some(RunState::Ended(t)) if t.contains("3 rows affected")),
                 "{:?}",
@@ -367,13 +377,39 @@ mod tests {
 
             let env = Env::new(ws, tx);
             new_studio(true);
-            land_run(env, id, Err(StudioError::NotConnected));
+            land_run(env, id, "analytics", Err(StudioError::NotConnected));
             assert!(
-                matches!(run_state(), Some(RunState::Failed(t)) if t.contains("ended")),
+                matches!(run_state(), Some(RunState::Failed(t)) if t.contains("`analytics`")),
                 "{:?}",
                 run_state()
             );
             assert_eq!(tx_now(), 3);
+        });
+    }
+
+    /// Rows from one database never land as current in a tab rebound to
+    /// another while the statement ran: Export would write them out as the
+    /// other database's.
+    #[test]
+    fn a_run_on_a_database_the_tab_left_does_not_land_as_current() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            provide_root_context(SessionId(Signal::new(1)));
+            let mut ws = Signal::new(QueryWorkspace::default());
+            let tx = TxEpoch(Signal::new(0));
+            let id = ws.write().new_tab("analytics");
+            let env = Env::new(ws, tx);
+            if let Some(tab) = ws.write().tab_mut(id) {
+                tab.run = RunState::Running;
+                tab.rebind("sales".into());
+            }
+            land_run(env, id, "analytics", Ok(updated()));
+            let run = ws.peek().active().map(|t| t.run.clone());
+            assert!(
+                matches!(&run, Some(RunState::Ended(t)) if t.contains("`analytics`")),
+                "{run:?}"
+            );
         });
     }
 }
