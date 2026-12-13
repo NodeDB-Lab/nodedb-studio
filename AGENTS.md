@@ -88,7 +88,7 @@ Run the app on the mock's sample data, with no server:
 NODEDB_STUDIO_BACKEND=mock cargo run -p nodedb-studio
 ```
 
-Any other non-empty value but `native` logs a warning and uses the real backend.
+`native` names the real backend. Any other value logs a warning and uses it too.
 
 The native backend keeps saved connections in `connections.json` in the per-user
 config directory, and each password or token in the OS keychain under the service
