@@ -7,12 +7,11 @@
 //! name is fixed per exact user name and Studio run (`group_name`). Opening
 //! a tail drops and creates this run's group, and closing drops it.
 //!
-//! Two Studio windows (two runs) of one user never share a group. A group
-//! of the same user's other run can belong to a live window, and the server
-//! reports no age or activity for a group, so Studio never drops one. It
-//! reports them when a tail opens, and refuses a new tail once
-//! `MAX_OTHER_RUNS` of them sit on the feed. A crashed run's group stays
-//! until the user drops it.
+//! Two Studio windows (two runs) of one user never share a group. When a
+//! tail opens, Studio drops the groups of the user's runs that ended on
+//! this machine (`runs`): a quit or a crash leaks one. It keeps and reports
+//! the rest, which a live window can be reading, and refuses a new tail
+//! once `MAX_OTHER_RUNS` of them sit on the feed.
 //!
 //! The service keeps each open tail with the client it opened on
 //! (`NodeDbConnectionService::tails`). Its reads, commits and close run on
@@ -27,8 +26,8 @@ use crate::models::feeds::{FeedEvent, FeedSession, TailStart};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::feeds::cursor::Cursor;
-use crate::services::nodedb::feeds::decode;
 use crate::services::nodedb::feeds::write::names;
+use crate::services::nodedb::feeds::{decode, runs};
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
 
@@ -234,16 +233,26 @@ impl NodeDbConnectionService {
                     ),
                 });
             }
-            let others = others_of(&groups_on(&client, &feed).await?, &user, run_id());
+            let mut others = Vec::new();
+            for g in others_of(&groups_on(&client, &feed).await?, &user, run_id()) {
+                let run = g.strip_prefix(&group_prefix(&user)).unwrap_or_default();
+                if runs::ended(run) {
+                    drop_group(&client, &g, &feed).await?;
+                } else {
+                    others.push(g);
+                }
+            }
             if others.len() >= MAX_OTHER_RUNS {
                 return Err(StudioError::Refused {
                     reason: format!(
-                        "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio does not drop them, because a live window can be reading one. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
+                        "{} tail groups of yours from other Studio windows or runs sit on `{feed}`: {}. Studio drops a group once its window has closed on this computer, and these windows are open or run on another computer. Close the other windows, or drop the leftover groups in Query with DROP CONSUMER GROUP <name> ON {feed}.",
                         others.len(),
                         others.join(", ")
                     ),
                 });
             }
+            // Before the group exists: without the lock it looks ended.
+            runs::hold(run_id());
             drop_group(&client, &group, &feed).await?;
             client
                 .query(&format!("CREATE CONSUMER GROUP {group} ON {feed}"))

@@ -219,11 +219,11 @@ async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
 }
 
 /// Reads repeat until a commit. Reopening in one Studio run replaces the
-/// run's own group. Groups of the user's other runs are reported, left
-/// alone, and capped.
+/// run's own group. The group of a run that ended on this machine is
+/// dropped. Other runs' groups are reported, left alone, and capped.
 #[tokio::test]
 #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
-async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
+async fn live_feeds_reads_repeat_and_only_ended_runs_groups_go() {
     const FEED: &str = "st7_rep";
     let svc = live().await;
     fresh_feed(&svc, FEED).await;
@@ -247,34 +247,52 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
         .await
         .expect("nothing to commit");
 
-    // Groups this user's other Studio runs left on the feed.
+    // Groups this user's other Studio runs left on the feed. Run e ended
+    // on this machine, run f is live, and runs a to c are unknown.
     let user = creds().username;
-    let ghosts: Vec<String> = ["0000000a", "0000000b", "0000000c", "0000000d"]
-        .iter()
-        .map(|run| group_name(&user, run))
-        .collect();
-    quietly(
-        &svc,
-        &[&format!("CREATE CONSUMER GROUP {} ON {FEED}", ghosts[0])],
-    )
-    .await;
+    let group = |run: &str| group_name(&user, run);
+    let dir = super::runs::dir();
+    let _live = super::runs::hold_in(&dir, "0000000f").expect("holds f");
+    drop(super::runs::hold_in(&dir, "0000000e"));
+    for run in ["0000000a", "0000000e", "0000000f"] {
+        quietly(
+            &svc,
+            &[&format!("CREATE CONSUMER GROUP {} ON {FEED}", group(run))],
+        )
+        .await;
+    }
     let again = svc
         .open_feed_session(&id(FEED), TailStart::Oldest)
         .await
         .expect("reopens");
     assert_eq!(again.group, first.group, "one group per user, run and feed");
-    assert_eq!(again.others, ghosts[..1], "another run's group is reported");
+    let mut others = again.others.clone();
+    others.sort();
+    assert_eq!(
+        others,
+        [group("0000000a"), group("0000000f")],
+        "an unknown and a live run's groups are reported"
+    );
     let replay = read_until(&svc, &again, 100, 2).await;
     assert!(
         records(&replay).is_superset(&records(&once)),
         "the recreated group starts over: {replay:?}"
     );
+    let listed = groups_on(&svc, FEED).await;
     assert!(
-        groups_on(&svc, FEED).await.contains(&ghosts[0]),
-        "and left alone"
+        !listed.contains(&group("0000000e")),
+        "an ended run's group is dropped"
     );
-    for g in &ghosts[1..] {
-        quietly(&svc, &[&format!("CREATE CONSUMER GROUP {g} ON {FEED}")]).await;
+    assert!(
+        listed.contains(&group("0000000a")) && listed.contains(&group("0000000f")),
+        "the others are left alone"
+    );
+    for run in ["0000000b", "0000000c"] {
+        quietly(
+            &svc,
+            &[&format!("CREATE CONSUMER GROUP {} ON {FEED}", group(run))],
+        )
+        .await;
     }
     assert!(matches!(
         svc.open_feed_session(&id(FEED), TailStart::Now).await,
@@ -283,7 +301,11 @@ async fn live_feeds_reads_repeat_and_other_runs_groups_are_left_alone() {
     svc.close_feed_session(&again).await.expect("closes");
     let mut left = groups_on(&svc, FEED).await;
     left.sort();
-    assert_eq!(left, ghosts, "only the other runs' groups remain");
+    assert_eq!(
+        left,
+        ["0000000a", "0000000b", "0000000c", "0000000f"].map(group),
+        "only the other runs' groups remain"
+    );
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 

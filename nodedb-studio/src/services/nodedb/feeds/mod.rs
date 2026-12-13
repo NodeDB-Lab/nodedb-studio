@@ -12,5 +12,6 @@ pub mod cursor;
 pub mod decode;
 #[cfg(test)]
 mod live;
+mod runs;
 pub mod tail;
 pub mod write;

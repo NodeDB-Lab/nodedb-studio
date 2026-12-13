@@ -63,7 +63,7 @@ pub async fn start_tail(
             let mut w = ui.write();
             if !session.others.is_empty() {
                 w.notice = Some(Notice::ok(format!(
-                    "Your tail groups from other Studio windows or runs also sit on this feed: {}. Studio leaves them, because a live window can be reading one. Drop a leftover one in Query with DROP CONSUMER GROUP.",
+                    "Your tail groups from other Studio windows or runs also sit on this feed: {}. Studio drops a group once its window has closed on this computer. It leaves these: their windows are open, or run on another computer. Drop a leftover one in Query with DROP CONSUMER GROUP.",
                     session.others.join(", ")
                 )));
             }
