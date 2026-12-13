@@ -24,7 +24,8 @@ use crate::services::error::StudioError;
 use crate::services::explorer_data::ExplorerData;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::{LastRun, to_table};
-use crate::services::nodedb::workbench::sql::{is_plain_read, masked, statements};
+use crate::services::nodedb::workbench::secret::{check_passwords, masked};
+use crate::services::nodedb::workbench::sql::{is_plain_read, statements};
 use crate::services::workbench_data::WorkbenchData;
 
 impl NodeDbConnectionService {
@@ -266,8 +267,10 @@ impl WorkbenchData for NodeDbConnectionService {
                 level: MessageLevel::Warning,
                 text: text.to_string(),
             }));
+        // A statement that holds a password is not kept. It is no read, so
+        // no page change reads it again.
         if let Some(session) = self.session.borrow_mut().as_mut() {
-            session.last_run = Some(LastRun {
+            session.last_run = (masked(sql) == sql).then(|| LastRun {
                 database: request.database.clone(),
                 sql: sql.to_string(),
                 values,
@@ -297,6 +300,7 @@ impl WorkbenchData for NodeDbConnectionService {
                 reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
             });
         }
+        check_passwords(sql)?;
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
@@ -399,6 +403,14 @@ impl WorkbenchData for NodeDbConnectionService {
     }
 
     async fn save_query(&self, save: &SaveQuery) -> Result<SavedQuery, StudioError> {
+        // A saved query runs as written, so a masked one would be broken.
+        if masked(&save.sql) != save.sql {
+            return Err(StudioError::Refused {
+                reason: "This statement holds a password, and Studio does not store one. \
+                         Run it from the editor instead."
+                    .to_string(),
+            });
+        }
         self.local(|s| s.save(save))
     }
 
@@ -811,6 +823,35 @@ mod tests {
         );
     }
 
+    /// The server repeats an unquoted password in its error, so Studio
+    /// never sends one, and no saved query stores a password.
+    #[tokio::test]
+    async fn a_password_reaches_no_error_and_no_saved_query() {
+        let svc = offline();
+        let typed = "ALTER USER bob SET PASSWORD hunter2secret";
+        let refused = svc.console_run(Protocol::Sql, "", typed).await;
+        assert!(
+            matches!(&refused, Err(StudioError::Refused { .. })),
+            "refused before the server: {refused:?}"
+        );
+        let refused = svc.run_query(&q(typed, 0, 10)).await;
+        assert!(matches!(&refused, Err(StudioError::Refused { .. })));
+        let all = HistoryQuery {
+            protocol: None,
+            window: crate::models::workbench::console::HistoryWindow::AllTime,
+        };
+        let history = svc.console_history(&all).await.expect("reads");
+        assert!(history.iter().all(|h| !h.text.contains("hunter2")));
+        for sql in [typed, "CREATE USER bob PASSWORD 'hunter2secret'"] {
+            let mut keep = save("Pw");
+            keep.sql = sql.into();
+            assert!(matches!(
+                svc.save_query(&keep).await,
+                Err(StudioError::Refused { .. })
+            ));
+        }
+    }
+
     /// A page change reuses the buffered rows only for the same bound
     /// values. Other values run the statement again.
     #[tokio::test]
@@ -1013,7 +1054,7 @@ mod tests {
     #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
     async fn live_console_refuses_a_statement_recalled_with_a_masked_password() {
         use crate::services::nodedb::service::live_as;
-        use crate::services::nodedb::workbench::sql::masked;
+        use crate::services::nodedb::workbench::secret::masked;
 
         let svc = live().await;
         let user = "studio_probe_w_mask";

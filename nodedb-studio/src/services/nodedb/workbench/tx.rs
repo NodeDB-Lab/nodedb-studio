@@ -22,7 +22,8 @@ use crate::services::nodedb::workbench::conn::{
     CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, lost, no_answer, probe,
     status_of,
 };
-use crate::services::nodedb::workbench::sql::{Control, carries_mask, control_of, statements};
+use crate::services::nodedb::workbench::secret::check_passwords;
+use crate::services::nodedb::workbench::sql::{Control, control_of, statements};
 
 /// Shown with a COMMIT that found the transaction failed.
 pub(in crate::services::nodedb) const ROLLED_BACK: &str = "The transaction had failed, so the server rolled it back instead of committing. Nothing was committed.";
@@ -178,13 +179,7 @@ impl NodeDbConnectionService {
         // 0.7.0 reads a closing `;` into the value of SET, SHOW and RESET:
         // `SET x = 'a';` stores `a';`.
         let sql = sql.trim_end().trim_end_matches(';').trim_end();
-        if carries_mask(sql) {
-            return Err(StudioError::Refused {
-                reason: "The password in this statement is the mask history shows in its place. \
-                         Type the password again, then run the statement."
-                    .to_string(),
-            });
-        }
+        check_passwords(sql)?;
         // The server runs each statement of the text in turn. Studio moves its
         // transaction only for a statement of its own.
         let parts = statements(sql);
