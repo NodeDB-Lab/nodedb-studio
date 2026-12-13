@@ -21,7 +21,7 @@ pub enum CronDialect {
     /// for Sunday, and a step after one value (`5/10`). When both day fields
     /// are restricted, a day matches when either does.
     Vixie,
-    /// NodeDB 0.6 (`event/scheduler/cron.rs`): numbers only, Sunday is `0`
+    /// NodeDB 0.7 (`event/scheduler/cron.rs`): numbers only, Sunday is `0`
     /// and never `7`, a step follows `*` or a range and is at most 255, and
     /// no macros. A day matches only when both day fields match it.
     NodeDb,
@@ -333,7 +333,7 @@ impl Schedule {
     }
 }
 
-/// Each expression with whether NodeDB 0.6.2 accepts it, checked live by
+/// Each expression with whether NodeDB 0.7.0 accepts it, checked live by
 /// `live_jobs_cron_dialect_matches_the_server`.
 #[cfg(test)]
 pub(crate) const NODEDB_CRON_CASES: &[(&str, bool)] = &[

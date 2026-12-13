@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(ALL, JobsCaps::all());
     }
 
-    /// A job as NodeDB 0.6.2 lists it.
+    /// A job as NodeDB 0.7.0 lists it.
     fn listed() -> ScheduledJob {
         ScheduledJob {
             id: "nightly".into(),
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn nodedb_checks_a_new_job_for_a_name_a_schedule_and_its_sql() {
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         let mut f = JobForm::blank("", "nodedb");
         f.name = "nightly".into();
         f.cron = "0 2 * * mon".into();
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn nodedb_checks_only_the_schedule_of_a_stored_job() {
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         let j = listed();
         let mut f = JobForm::of(&j);
         assert_eq!(f.sql, None, "the SQL is not reported, not empty");
@@ -586,7 +586,7 @@ mod tests {
         f.cron = "0 0 15 * 1".into();
         let now = epoch(2026, 6, 13, 13, 42, 30);
         let runs: Vec<_> = f
-            .next_runs(now, 2, &JobsCaps::nodedb_0_6())
+            .next_runs(now, 2, &JobsCaps::nodedb_0_7())
             .expect("parses")
             .into_iter()
             .map(|t| date_minute(t, 0))
@@ -607,7 +607,7 @@ mod tests {
         let mut f = JobForm::of(&listed());
         f.cron = "0 2 * * *".into();
         let next = f
-            .next_runs(now, 1, &JobsCaps::nodedb_0_6())
+            .next_runs(now, 1, &JobsCaps::nodedb_0_7())
             .expect("parses");
         assert_eq!(date_minute(next[0], 0), "2026-06-14 02:00");
     }
@@ -617,7 +617,7 @@ mod tests {
     /// matches this minute runs in it.
     #[test]
     fn a_new_job_can_run_in_the_minute_it_is_created_on_nodedb() {
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         let at = epoch(2026, 6, 13, 2, 0, 40);
         let mut f = JobForm::of(&listed());
         f.cron = "0 2 * * *".into();
@@ -635,7 +635,7 @@ mod tests {
     /// block parser decides the shape, so Studio refuses no body it takes.
     #[test]
     fn nodedb_leaves_the_block_shape_to_the_server() {
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         let mut f = JobForm::blank("", "nodedb");
         f.name = "nightly".into();
         for body in [

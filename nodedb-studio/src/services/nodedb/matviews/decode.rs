@@ -1,6 +1,6 @@
 //! `SHOW MATERIALIZED VIEWS` and a view's rows as Studio's models.
 //!
-//! NodeDB 0.6.2 lists a view's name, source, refresh mode, owner and query.
+//! NodeDB 0.7.0 lists a view's name, source, refresh mode, owner and query.
 //! A streaming view has no query and no read path. The server reports no
 //! watermark, lag, dependency list or refresh history: those are `None`.
 

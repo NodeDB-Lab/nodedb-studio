@@ -1,7 +1,7 @@
 //! The statements a job change sends, and what Studio says when the server
 //! did not confirm one.
 //!
-//! NodeDB 0.6.2 binds no `$n` in schedule statements. The name passes the
+//! A schedule statement goes out as text. The name passes the
 //! identifier check, the cron passes the NodeDB dialect and goes in as a
 //! string literal, and the SQL body is the user's own block after `AS`: the
 //! parser reads everything after the header's `AS` as the body, so the body
@@ -15,13 +15,13 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::sql::{ident, literal};
 use crate::state::caps::jobs::JobsCaps;
 
-/// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.6.2's rules
+/// `CREATE SCHEDULE` for `form`, checked against NodeDB 0.7.0's rules
 /// first. The body's block shape is left to the server's parser, which
 /// refuses a bad body before it stores anything. Returns the statement and
 /// the cron it sends.
 pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
     if let Some(issue) = form
-        .issues(&[], None, &JobsCaps::nodedb_0_6())
+        .issues(&[], None, &JobsCaps::nodedb_0_7())
         .into_iter()
         .next()
     {
@@ -34,7 +34,7 @@ pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
         OverlapPolicy::Allow => true,
         OverlapPolicy::Queue => {
             return Err(StudioError::Unsupported {
-                what: "the Queue overlap policy: NodeDB 0.6.2 either skips a run while one is running or runs both".to_string(),
+                what: "the Queue overlap policy: NodeDB 0.7.0 either skips a run while one is running or runs both".to_string(),
             });
         }
     };
@@ -149,7 +149,7 @@ pub(super) fn name_taken(name: &str) -> StudioError {
 pub(super) fn not_applied(what: &str) -> StudioError {
     StudioError::Refused {
         reason: format!(
-            "The server accepted {what}, but its job list does not show the change. NodeDB 0.6.2 can accept a statement and not apply it. Read the list again before you try again."
+            "The server accepted {what}, but its job list does not show the change. Read the list again before you try again."
         ),
     }
 }

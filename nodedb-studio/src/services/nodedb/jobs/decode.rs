@@ -1,6 +1,6 @@
 //! `SHOW SCHEDULES` and `SHOW SCHEDULE HISTORY` as Studio's job models.
 //!
-//! NodeDB 0.6.2 lists a schedule's name, cron, scope, overlap flag, missed
+//! NodeDB 0.7.0 lists a schedule's name, cron, scope, overlap flag, missed
 //! policy, enabled flag, last status, next run and owner. It does not list
 //! its SQL, time zone, timeout, retries or backoff: those are `None`. It
 //! keeps no revision, so a job's revision is a fingerprint of what a cron

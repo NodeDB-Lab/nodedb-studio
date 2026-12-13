@@ -487,7 +487,7 @@ mod tests {
     use crate::state::connection::ActiveConnection;
     use crate::state::gates::test_caps;
 
-    /// The editor on a stored job as NodeDB 0.6.2 lists it, or as the mock
+    /// The editor on a stored job as NodeDB 0.7.0 lists it, or as the mock
     /// does, with that server's flags.
     fn render(caps: JobsCaps) -> String {
         render_job(caps, "0 2 * * *", true, 0)
@@ -514,7 +514,7 @@ mod tests {
                     current_database: "default".into(),
                 }))
             });
-            // What the mock reports, or what NodeDB 0.6.2 lists.
+            // What the mock reports, or what NodeDB 0.7.0 lists.
             let full = seed.0.full_definition;
             let job = ScheduledJob {
                 id: "daily_sales_rollup".into(),
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn on_nodedb_a_stored_job_shows_what_is_not_reported_and_edits_only_its_cron() {
-        let html = render(JobsCaps::nodedb_0_6());
+        let html = render(JobsCaps::nodedb_0_7());
         assert!(html.contains("id=\"jd-cron\""), "the cron is editable");
         assert!(
             html.contains("NodeDB does not return a job&#39;s SQL")
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn a_schedule_with_no_run_in_the_search_says_so_not_never() {
         let now = crate::models::format::epoch(2026, 11, 22, 0, 0, 0);
-        let html = render_job(JobsCaps::nodedb_0_6(), "0 0 29 2 0", true, now);
+        let html = render_job(JobsCaps::nodedb_0_7(), "0 0 29 2 0", true, now);
         assert!(!html.contains("never runs"), "{html}");
         assert!(html.contains("No run in the next 5 years."), "{html}");
     }
@@ -607,7 +607,7 @@ mod tests {
     /// NodeDB evaluates cron in a server-wide offset no statement reports.
     #[test]
     fn the_preview_says_it_assumes_the_default_time_zone() {
-        let html = render(JobsCaps::nodedb_0_6());
+        let html = render(JobsCaps::nodedb_0_7());
         assert!(
             html.contains("Next executions (UTC, if the server uses its default time zone)"),
             "{html}"
@@ -619,10 +619,10 @@ mod tests {
     #[test]
     fn a_disabled_job_lists_no_next_runs() {
         let now = crate::models::format::epoch(2026, 11, 22, 0, 0, 0);
-        let html = render_job(JobsCaps::nodedb_0_6(), "0 2 * * *", false, now);
+        let html = render_job(JobsCaps::nodedb_0_7(), "0 2 * * *", false, now);
         assert!(html.contains("Disabled: no runs."), "{html}");
         assert!(!html.contains("2026-11-22 02:00:00"), "{html}");
-        let on = render_job(JobsCaps::nodedb_0_6(), "0 2 * * *", true, now);
+        let on = render_job(JobsCaps::nodedb_0_7(), "0 2 * * *", true, now);
         assert!(on.contains("2026-11-22 02:00:00"), "{on}");
     }
 }

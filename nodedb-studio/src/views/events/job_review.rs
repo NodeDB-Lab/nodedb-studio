@@ -209,7 +209,7 @@ mod tests {
     use crate::state::connection::{ActiveConnection, Capabilities};
     use crate::state::gates::test_caps;
 
-    /// A job as NodeDB 0.6.2 lists it: no SQL.
+    /// A job as NodeDB 0.7.0 lists it: no SQL.
     fn listed() -> ScheduledJob {
         ScheduledJob {
             id: "nightly".into(),
@@ -228,7 +228,7 @@ mod tests {
         }
     }
 
-    /// The review of a cron edit to `listed()`, with the NodeDB 0.6 flags.
+    /// The review of a cron edit to `listed()`, with the NodeDB 0.7 flags.
     fn render_edit() -> String {
         render_edit_with(true)
     }
@@ -249,7 +249,7 @@ mod tests {
                     user: "nodedb".into(),
                     role: "superuser".into(),
                     capabilities: Capabilities {
-                        jobs: JobsCaps::nodedb_0_6(),
+                        jobs: JobsCaps::nodedb_0_7(),
                         ..test_caps()
                     },
                     current_database: "default".into(),

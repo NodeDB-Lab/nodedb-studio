@@ -1,4 +1,4 @@
-//! Scheduled jobs against a NodeDB 0.6.2 server.
+//! Scheduled jobs against a NodeDB 0.7.0 server.
 //!
 //! Wired: the list, run history, create, a schedule change, and enable or
 //! disable. NodeDB has no run log, run now, or cancel: those return
@@ -31,7 +31,7 @@ use crate::state::caps::jobs::JobsCaps;
 
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.6.2 {what}"),
+        what: format!("NodeDB 0.7.0 {what}"),
     }
 }
 
@@ -188,7 +188,7 @@ impl JobData for NodeDbConnectionService {
                     fixed.join(", ")
                 )));
             }
-            let caps = JobsCaps::nodedb_0_6();
+            let caps = JobsCaps::nodedb_0_7();
             if let Some(issue) = form.issues(&[], Some(name), &caps).into_iter().next() {
                 return Err(StudioError::Refused {
                     reason: issue.message,

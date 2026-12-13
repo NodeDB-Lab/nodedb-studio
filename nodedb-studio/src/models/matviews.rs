@@ -8,7 +8,7 @@ use crate::models::feeds::Tone;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefreshPolicy {
-    /// Only the changes since the watermark are applied. NodeDB 0.6.2
+    /// Only the changes since the watermark are applied. NodeDB 0.7.0
     /// stores the word and recomputes the whole result anyway.
     Incremental,
     /// The whole result is recomputed.
@@ -17,7 +17,7 @@ pub enum RefreshPolicy {
     /// no manual refresh.
     Streaming,
     /// A policy word Studio does not know, as the server stores it. NodeDB
-    /// 0.6.2 stores any `WITH (REFRESH = ...)` value.
+    /// 0.7.0 stores any `WITH (REFRESH = ...)` value.
     Other(String),
 }
 
@@ -103,7 +103,7 @@ pub struct MaterializedView {
     pub id: String,
     pub name: String,
     pub database: String,
-    /// The query. NodeDB 0.6.2 reports none for a streaming view.
+    /// The query. NodeDB 0.7.0 reports none for a streaming view.
     pub definition: Option<String>,
     pub policy: RefreshPolicy,
     /// The source position the last refresh applied through, UTC.
@@ -114,7 +114,7 @@ pub struct MaterializedView {
     pub dependencies: Option<Vec<String>>,
     /// `None` when the list does not count the rows: `ViewRows.total` does.
     pub row_count: Option<u64>,
-    /// The server can read the view's rows. NodeDB 0.6.2 has no read path
+    /// The server can read the view's rows. NodeDB 0.7.0 has no read path
     /// for a streaming view.
     pub rows_reported: bool,
 }

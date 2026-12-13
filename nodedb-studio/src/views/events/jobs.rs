@@ -251,7 +251,7 @@ pub fn JobsTab() -> Element {
                             RunsPanel { job: j }
                         }
                     }
-                    // NodeDB 0.6.2 keeps no run log.
+                    // NodeDB 0.7.0 keeps no run log.
                     if caps.run_control {
                         ResizeHandle { surface: SURFACE, target: "log", size: LOG_SIZE, side: Side::After }
                         Panel {

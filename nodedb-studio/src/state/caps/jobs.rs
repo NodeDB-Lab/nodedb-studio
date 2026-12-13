@@ -49,8 +49,8 @@ impl JobsCaps {
         }
     }
 
-    /// A NodeDB 0.6 server.
-    pub fn nodedb_0_6() -> Self {
+    /// A NodeDB 0.7 server.
+    pub fn nodedb_0_7() -> Self {
         Self {
             cron: CronDialect::NodeDb,
             // No statement returns a job's SQL, and ALTER SCHEDULE changes
@@ -83,7 +83,7 @@ mod tests {
     use crate::data::mock;
 
     #[test]
-    fn the_mock_offers_everything_and_nodedb_0_6_does_not() {
+    fn the_mock_offers_everything_and_nodedb_0_7_does_not() {
         let mock = mock::connections()
             .into_iter()
             .find_map(|c| c.profile)
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(jobs_caps(Some(&mock)), JobsCaps::all());
         assert_eq!(jobs_caps(None), JobsCaps::all());
         let real = Capabilities {
-            jobs: JobsCaps::nodedb_0_6(),
+            jobs: JobsCaps::nodedb_0_7(),
             ..mock
         };
         let c = jobs_caps(Some(&real));

@@ -1,4 +1,4 @@
-//! Materialized views against a NodeDB 0.6.2 server.
+//! Materialized views against a NodeDB 0.7.0 server.
 //!
 //! Wired: the list, a page of rows, and a manual refresh. NodeDB keeps no
 //! refresh history, and has no read path and no REFRESH for a streaming
@@ -30,7 +30,7 @@ use crate::services::nodedb::sql::ident;
 
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.6.2 {what}"),
+        what: format!("NodeDB 0.7.0 {what}"),
     }
 }
 

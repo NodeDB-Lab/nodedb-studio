@@ -86,9 +86,9 @@ mod tests {
     fn rows_hide_while_a_non_atomic_refresh_runs() {
         let mut running = ViewsUi::default();
         running.start_refresh("default/v");
-        assert!(!running.shows_rows("default/v", &JobsCaps::nodedb_0_6()));
+        assert!(!running.shows_rows("default/v", &JobsCaps::nodedb_0_7()));
         assert!(running.shows_rows("default/v", &JobsCaps::all()));
-        assert!(ViewsUi::default().shows_rows("default/v", &JobsCaps::nodedb_0_6()));
+        assert!(ViewsUi::default().shows_rows("default/v", &JobsCaps::nodedb_0_7()));
     }
 
     /// One view's refresh holds that view only: another view keeps its rows
@@ -97,7 +97,7 @@ mod tests {
     fn a_refresh_holds_only_its_own_view() {
         let mut ui = ViewsUi::default();
         ui.start_refresh("default/a");
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         assert!(ui.is_refreshing("default/a"));
         assert!(!ui.is_refreshing("default/b"));
         assert!(ui.shows_rows("default/b", &n));

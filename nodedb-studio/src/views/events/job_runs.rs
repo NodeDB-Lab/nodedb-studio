@@ -316,7 +316,7 @@ mod tests {
     /// A list as long as the server's cap can be cut: the heading says so.
     #[test]
     fn a_history_at_the_server_cap_says_it_is_cut() {
-        let n = JobsCaps::nodedb_0_6();
+        let n = JobsCaps::nodedb_0_7();
         assert_eq!(
             runs_heading("nightly", 50, &n),
             "The newest 50 finished runs of nightly. The server lists no older ones."
