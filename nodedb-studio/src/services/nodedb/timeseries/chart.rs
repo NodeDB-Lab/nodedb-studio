@@ -580,7 +580,8 @@ mod tests {
 
     #[test]
     fn every_column_comes_from_the_schema_with_the_kind_it_needs() {
-        let cases: [(&str, fn(&mut ExploreQuery)); 9] = [
+        type Change = fn(&mut ExploreQuery);
+        let cases: [(&str, Change); 9] = [
             ("no column", |q| {
                 q.measure = Picked::of(Aggregate::Sum, "nosuch")
             }),
