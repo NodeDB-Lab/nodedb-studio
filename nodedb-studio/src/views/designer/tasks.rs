@@ -8,9 +8,10 @@ use dioxus::prelude::*;
 use crate::components::clipboard::copy_text;
 use crate::models::designer::change::{ChangeKind, PendingChange};
 use crate::models::designer::form::IndexForm;
+use crate::models::designer::new::NewCollection;
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
-use crate::state::designer::{ApplyResult, DesignerState, Inspector, ReviewState, Target};
+use crate::state::designer::{ApplyResult, DesignerState, Inspector, Target};
 
 /// Stage `kinds` in order. When one is refused, the ones this call staged
 /// are discarded again, so a form stages whole or not at all.
@@ -39,24 +40,11 @@ async fn stage_whole(
 pub async fn create_collection(
     mut state: Signal<DesignerState>,
     backend: Rc<dyn Backend>,
-    kinds: Vec<ChangeKind>,
-    name: String,
+    form: NewCollection,
 ) {
-    match stage_whole(&backend, kinds).await {
-        Ok(_) => {
-            let mut s = state.write();
-            s.create = None;
-            s.select(Target::Collection(name));
-            s.review = Some(ReviewState::default());
-            s.bump();
-        }
-        Err(e) => {
-            if let Some(c) = state.write().create.as_mut() {
-                c.busy = false;
-                c.error = Some(e.to_string());
-            }
-        }
-    }
+    let staged = stage_whole(&backend, form.clone().into_changes()).await;
+    let ended = staged.map(|_| ()).map_err(|e| e.to_string());
+    state.write().created(&form, ended);
 }
 
 /// Stage a new index from the Properties form.

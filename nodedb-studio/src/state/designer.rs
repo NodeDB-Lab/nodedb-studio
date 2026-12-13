@@ -209,6 +209,27 @@ impl DesignerState {
         self.form_error = None;
     }
 
+    /// The create form `form` ended its staging. Its drawer closes and the
+    /// review opens, or the error shows in it. A draft the user opened
+    /// meanwhile stays as it is.
+    pub fn created(&mut self, form: &NewCollection, ended: Result<(), String>) {
+        let mine = (self.create.as_ref()).is_some_and(|c| c.busy && c.form == *form);
+        match (ended, &mut self.create) {
+            (Err(e), Some(c)) if mine => {
+                c.busy = false;
+                c.error = Some(e);
+            }
+            (Err(e), _) => self.notice = Some(format!("{} is not staged: {e}", form.name)),
+            (Ok(()), Some(_)) if !mine => self.bump(),
+            (Ok(()), _) => {
+                self.create = None;
+                self.select(Target::Collection(form.name.clone()));
+                self.review = Some(ReviewState::default());
+                self.bump();
+            }
+        }
+    }
+
     /// Note that a write happened, so dependent reads run again.
     pub fn bump(&mut self) {
         self.epoch += 1;
@@ -218,6 +239,39 @@ impl DesignerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A staging that ends late closes only the draft it staged.
+    #[test]
+    fn a_late_staging_leaves_the_next_draft_open() {
+        let draft = |name: &str, busy| {
+            let mut c = CreateState::new("default");
+            (c.form.name, c.busy) = (name.into(), busy);
+            c
+        };
+        let a = draft("a", true);
+        for ended in [Ok(()), Err("taken".to_string())] {
+            for next in [draft("b", false), draft("b", true)] {
+                let mut s = DesignerState {
+                    create: Some(next.clone()),
+                    ..DesignerState::default()
+                };
+                s.created(&a.form, ended.clone());
+                assert_eq!((s.create, s.review), (Some(next), None));
+                assert_eq!(s.notice.is_some(), ended.is_err());
+            }
+        }
+        let open = || DesignerState {
+            create: Some(a.clone()),
+            ..DesignerState::default()
+        };
+        let mut s = open();
+        s.created(&a.form, Ok(()));
+        assert!(s.create.is_none() && s.review.is_some());
+        let mut s = open();
+        s.created(&a.form, Err("taken".into()));
+        let c = s.create.expect("still open");
+        assert!(!c.busy && c.error.as_deref() == Some("taken"));
+    }
 
     #[test]
     fn zoom_steps_stop_at_the_ends() {

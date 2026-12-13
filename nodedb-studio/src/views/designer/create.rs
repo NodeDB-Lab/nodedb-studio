@@ -17,9 +17,10 @@ use crate::views::designer::create_fields::FieldsEditor;
 use crate::views::designer::create_side::{Capabilities, Constraints};
 use crate::views::designer::tasks;
 
-/// Change the form under edit.
+/// Change the form under edit. A form that is staging takes no change: what
+/// was typed is not in the staged collection.
 pub fn edit(mut state: Signal<DesignerState>, change: impl FnOnce(&mut CreateState)) {
-    if let Some(c) = state.write().create.as_mut() {
+    if let Some(c) = state.write().create.as_mut().filter(|c| !c.busy) {
         change(c);
         c.form.settle_capability_fields();
     }
@@ -53,18 +54,12 @@ pub fn CreateDrawer(schema: DesignSchema, create: CreateState) -> Element {
                 edit(state, |c| c.tried = true);
                 return;
             }
-            let (backend, kinds, name) = (
-                backend.clone(),
-                form.clone().into_changes(),
-                form.name.clone(),
-            );
+            let (backend, form) = (backend.clone(), form.clone());
             edit(state, |c| {
                 c.busy = true;
                 c.error = None;
             });
-            spawn_forever(
-                async move { tasks::create_collection(state, backend, kinds, name).await },
-            );
+            spawn_forever(async move { tasks::create_collection(state, backend, form).await });
         }
     };
     rsx! {
