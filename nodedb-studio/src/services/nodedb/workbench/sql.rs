@@ -317,12 +317,6 @@ pub(in crate::services::nodedb) fn first_word(sql: &str) -> Option<String> {
     None
 }
 
-/// Whether `sql` can reset the server session. 0.6.2 answers `DISCARD ALL`
-/// by dropping the session's state, the open transaction with it.
-pub(in crate::services::nodedb) fn resets_session(sql: &str) -> bool {
-    first_word(sql).as_deref() == Some("DISCARD")
-}
-
 /// What the history keeps in place of a password.
 pub(in crate::services::nodedb) const MASK: &str = "'********'";
 
@@ -670,19 +664,6 @@ mod tests {
         assert_eq!(first_word("(SELECT 1)"), None);
         assert_eq!(first_word("/* open"), None);
         assert_eq!(first_word(" ; "), None);
-    }
-
-    #[test]
-    fn discard_in_any_spelling_resets_the_session() {
-        for sql in [
-            "DISCARD ALL",
-            "discard all;",
-            "/* c */ Discard All",
-            ";DISCARD ALL",
-        ] {
-            assert!(resets_session(sql), "{sql}");
-        }
-        assert!(!resets_session("SELECT 'DISCARD ALL'"));
     }
 
     #[test]

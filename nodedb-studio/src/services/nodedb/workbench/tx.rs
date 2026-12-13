@@ -22,9 +22,7 @@ use crate::services::nodedb::workbench::conn::{
     CONTROL_LIMIT, Gone, SETTINGS_RESET, STATEMENT_LIMIT, bounded, ended, lost, no_answer, probe,
     status_of,
 };
-use crate::services::nodedb::workbench::sql::{
-    Control, carries_mask, control_of, resets_session, statements,
-};
+use crate::services::nodedb::workbench::sql::{Control, carries_mask, control_of, statements};
 
 /// Shown with a COMMIT that found the transaction failed.
 pub(in crate::services::nodedb) const ROLLED_BACK: &str = "The transaction had failed, so the server rolled it back instead of committing. Nothing was committed.";
@@ -120,24 +118,14 @@ impl Ran {
     }
 }
 
-/// Whether statement `sql` can run against `database` while `tx` is open.
-fn may_run(
-    sql: &str,
-    control: Option<&Control>,
-    database: &str,
-    tx: Option<&Tx>,
-) -> Result<(), StudioError> {
+/// Whether a statement can run against `database` while `tx` is open.
+fn may_run(control: Option<&Control>, database: &str, tx: Option<&Tx>) -> Result<(), StudioError> {
     let Some(tx) = tx else {
         return Ok(());
     };
     // Run elsewhere, the statement would land outside the transaction the
     // user sees open.
     if tx.database != database {
-        return Err(StudioError::TransactionOpen);
-    }
-    // 0.6.2 drops the transaction on DISCARD ALL, then commits each later
-    // statement at once while Studio shows it open.
-    if resets_session(sql) {
         return Err(StudioError::TransactionOpen);
     }
     // The server runs ROLLBACK TO in a failed block: it rewinds to the
@@ -225,13 +213,9 @@ impl NodeDbConnectionService {
         // The server runs each statement of the text in turn. Studio moves its
         // transaction only for a statement of its own.
         let parts = statements(sql);
-        if parts.len() > 1
-            && parts
-                .iter()
-                .any(|s| control_of(s).is_some() || resets_session(s))
-        {
+        if parts.len() > 1 && parts.iter().any(|s| control_of(s).is_some()) {
             return Err(StudioError::Refused {
-                reason: "This text holds several statements, and one of them begins, ends or changes a transaction, or resets the session. Run that statement on its own.".to_string(),
+                reason: "This text holds several statements, and one of them begins, ends or changes a transaction. Run that statement on its own.".to_string(),
             });
         }
         let control = control_of(sql);
@@ -248,7 +232,7 @@ impl NodeDbConnectionService {
         }
         let mut lease = self
             .take(database, |database, tx| {
-                may_run(sql, control.as_ref(), database, tx)
+                may_run(control.as_ref(), database, tx)
             })
             .await?;
         let reset = lease.reset;
@@ -944,7 +928,7 @@ mod tests {
 
         #[tokio::test]
         #[ignore = "needs a live NodeDB 0.6.2 server: see `live`"]
-        async fn live_tx_discard_all_is_refused_inside_a_transaction() {
+        async fn live_tx_discard_all_fails_the_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_discard";
             seed(&svc, t).await;
@@ -954,23 +938,15 @@ mod tests {
             svc.run_query(&q(&format!("INSERT INTO {t} (id, n) VALUES ('a', 1)")))
                 .await
                 .expect("inserts");
-            // 0.6.2 would drop the transaction, then commit each later
-            // statement at once while Studio showed it open.
-            for sql in ["DISCARD ALL", "discard all;", "/* reset */ DISCARD ALL"] {
-                let refused = svc.run_query(&q(sql)).await;
-                assert!(
-                    matches!(refused, Err(StudioError::TransactionOpen)),
-                    "{sql}: {refused:?}"
-                );
-            }
-            assert!(matches!(
-                svc.console_run(Protocol::Sql, "", "DISCARD ALL").await,
-                Err(StudioError::TransactionOpen)
-            ));
-            assert_eq!(svc.transaction().await.expect("state"), active(1));
-            svc.run_query(&q(&format!("INSERT INTO {t} (id, n) VALUES ('b', 1)")))
-                .await
-                .expect("inserts");
+            // 0.6.2 dropped the transaction, then committed each later
+            // statement at once. 0.7.0 refuses DISCARD ALL in a transaction
+            // and fails it.
+            assert!(
+                svc.console_run(Protocol::Sql, "", "discard all;")
+                    .await
+                    .is_err()
+            );
+            assert_eq!(svc.transaction().await.expect("state"), TxState::Failed);
             svc.rollback_transaction().await.expect("rolls back");
             assert!(outside(&svc, t).await.is_empty(), "nothing escaped");
             // Outside a transaction it resets the statement connection.
@@ -1015,7 +991,6 @@ mod tests {
             for sql in [
                 format!("{}; COMMIT", insert("c")),
                 "SELECT 1; ROLLBACK".to_string(),
-                "SELECT 1; DISCARD ALL".to_string(),
                 "COMMIT AND CHAIN".to_string(),
             ] {
                 let ran = svc.run_query(&q(&sql)).await;
