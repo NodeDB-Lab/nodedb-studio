@@ -37,6 +37,8 @@ fn IndexFields(
     form: IndexForm,
     schema: DesignSchema,
     disabled: bool,
+    /// Off: an index of the catalog, which lists no metric.
+    metric_known: bool,
     on_name: EventHandler<String>,
     on_change: EventHandler<IndexForm>,
 ) -> Element {
@@ -139,11 +141,14 @@ fn IndexFields(
                         let v = metric_of(&e.value());
                         e4(Box::new(move |f| f.metric = v));
                     },
+                    if !metric_known {
+                        option { value: "", selected: true, "Not reported" }
+                    }
                     for m in VectorMetric::ALL {
                         option {
                             key: "{m.ddl()}",
                             value: "{m.ddl()}",
-                            selected: m == form.metric,
+                            selected: metric_known && m == form.metric,
                             "{m.ddl()}"
                         }
                     }
@@ -169,6 +174,7 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
         let (form, schema) = (form.clone(), schema.clone());
         move |_| {
             let (backend, index) = (backend.clone(), form.to_index(&schema));
+            state.write().staging = true;
             spawn_forever(async move { tasks::stage_new_index(state, backend, index).await });
         }
     };
@@ -182,6 +188,7 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
                 form: form.clone(),
                 schema: schema.clone(),
                 disabled: false,
+                metric_known: true,
                 on_name: {
                     let form = form.clone();
                     move |name: String| {
@@ -203,7 +210,7 @@ pub fn NewIndexForm(form: IndexForm, schema: DesignSchema) -> Element {
             div { class: "inspector-actions",
                 button {
                     class: "btn primary",
-                    disabled: !issues.is_empty(),
+                    disabled: !issues.is_empty() || state.read().staging,
                     onclick: stage,
                     "Stage index"
                 }
@@ -252,6 +259,7 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
         let form = form.clone();
         move |_| {
             let (backend, reference) = (backend.clone(), form.to_reference());
+            state.write().staging = true;
             spawn_forever(async move { tasks::stage_reference(state, backend, reference).await });
         }
     };
@@ -328,7 +336,7 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
             div { class: "inspector-actions",
                 button {
                     class: "btn primary",
-                    disabled: !issues.is_empty(),
+                    disabled: !issues.is_empty() || state.read().staging,
                     onclick: stage,
                     "Stage reference"
                 }
@@ -350,14 +358,14 @@ pub fn NewReferenceForm(form: ReferenceForm, schema: DesignSchema) -> Element {
 #[component]
 pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingChange>) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
-    let state = use_context::<Signal<DesignerState>>();
+    let mut state = use_context::<Signal<DesignerState>>();
     let Some(index) = schema.index(&name).cloned() else {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
     let change_id = change_of_index(&pending, &name).map(|c| c.id.clone());
-    let (tab, error) = {
+    let (tab, error, staging) = {
         let s = state.read();
-        (s.tab, s.form_error.clone())
+        (s.tab, s.form_error.clone(), s.staging)
     };
     let form = IndexForm::of(&index, change_id.as_deref().unwrap_or_default());
     let editable = change_id.is_some();
@@ -373,13 +381,14 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
         move |next: IndexForm| {
             let (backend, index) = (backend.clone(), next.to_index(&schema));
             let next_form = next.clone();
+            state.write().staging = true;
             spawn_forever(
                 async move { tasks::restage_index(state, backend, next_form, index).await },
             );
         }
     };
     let rename = {
-        let (restage, form) = (restage.clone(), form.clone());
+        let (mut restage, form) = (restage.clone(), form.clone());
         move |name: String| {
             let mut next = form.clone();
             next.name = name;
@@ -409,7 +418,8 @@ pub fn IndexInspector(name: String, schema: DesignSchema, pending: Vec<PendingCh
                         IndexFields {
                             form: form.clone(),
                             schema: schema.clone(),
-                            disabled: !editable,
+                            disabled: !editable || staging,
+                            metric_known: index.vector.is_some(),
                             on_name: rename,
                             on_change: restage,
                         }

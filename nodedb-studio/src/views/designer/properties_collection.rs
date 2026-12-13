@@ -12,8 +12,10 @@ use crate::models::designer::ddl;
 use crate::models::format::thousands;
 use crate::routes::Route;
 use crate::services::backend::Backend;
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{DesignerState, InspectorTab, Target};
 use crate::state::explorer::{RecordView, Selected, select_collection};
+use crate::state::gates::use_caps;
 use crate::state::workspace::Workspace;
 use crate::views::designer::card::{index_icon, letter_tone};
 use crate::views::designer::ddl_view::Ddl;
@@ -31,6 +33,7 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
     let Some(c) = schema.collection(&name).cloned() else {
         return rsx! { div { class: "async-empty", "`{name}` is no longer in the schema." } };
     };
+    let references = designer_caps(use_caps().as_ref()).references;
     let tab = state.read().tab;
     let profile = c.profile();
     let rows = c
@@ -113,11 +116,13 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
                             Ico { icon: Icon::Plus, size: 16 }
                             "Add index"
                         }
-                        button {
-                            class: "btn",
-                            onclick: move |_| open_reference_form(&mut state, &mut layout, &s2, Some(&owner2)),
-                            Ico { icon: Icon::Link, size: 16 }
-                            "Add reference"
+                        if references {
+                            button {
+                                class: "btn",
+                                onclick: move |_| open_reference_form(&mut state, &mut layout, &s2, Some(&owner2)),
+                                Ico { icon: Icon::Link, size: 16 }
+                                "Add reference"
+                            }
                         }
                     }
                     div { class: "insp-links",

@@ -279,6 +279,7 @@ impl ConnectionService for NodeDbConnectionService {
                 // Keyword search and index definitions as 0.7.0 serves them.
                 search_caps: crate::state::caps::search::SearchCaps::nodedb_0_7(),
                 cluster_caps: crate::state::caps::cluster::ClusterCaps::nodedb_0_7(),
+                designer_caps: crate::state::caps::designer::DesignerCaps::nodedb_0_7(),
             },
             current_database: database,
         })

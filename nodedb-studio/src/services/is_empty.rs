@@ -14,7 +14,6 @@ use crate::models::cluster::activity::ActivityLog;
 use crate::models::cluster::monitor::Telemetry;
 use crate::models::cluster::place::Placement;
 use crate::models::cluster::raft::RaftGroups;
-use crate::models::designer::DesignSchema;
 use crate::models::designer::change::ChangeReview;
 use crate::models::feeds::draft::FeedPreview;
 use crate::models::graph::records::EdgePage;
@@ -384,14 +383,6 @@ impl IsEmpty for ResultSet {
 impl IsEmpty for QueryRun {
     fn is_empty(&self) -> bool {
         false
-    }
-}
-
-/// A schema with no collections has nothing to draw. Its references and
-/// off-canvas names alone carry nothing to show.
-impl IsEmpty for DesignSchema {
-    fn is_empty(&self) -> bool {
-        self.collections.is_empty()
     }
 }
 

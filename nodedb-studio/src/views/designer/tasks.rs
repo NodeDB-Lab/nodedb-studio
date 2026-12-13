@@ -35,17 +35,13 @@ async fn stage_whole(
 }
 
 /// Stage the Create collection form, then open the review. A refusal stays
-/// in the drawer, under the form.
+/// in the drawer, under the form. The caller claims `busy`.
 pub async fn create_collection(
     mut state: Signal<DesignerState>,
     backend: Rc<dyn Backend>,
     kinds: Vec<ChangeKind>,
     name: String,
 ) {
-    if let Some(c) = state.write().create.as_mut() {
-        c.busy = true;
-        c.error = None;
-    }
     match stage_whole(&backend, kinds).await {
         Ok(_) => {
             let mut s = state.write();
@@ -70,10 +66,11 @@ pub async fn stage_new_index(
     index: crate::models::designer::DesignIndex,
 ) {
     let name = index.name.clone();
-    match backend
+    let staged = backend
         .stage_change(None, ChangeKind::CreateIndex(index))
-        .await
-    {
+        .await;
+    state.write().staging = false;
+    match staged {
         Ok(_) => {
             let mut s = state.write();
             s.select(Target::Index(name));
@@ -91,10 +88,11 @@ pub async fn restage_index(
     index: crate::models::designer::DesignIndex,
 ) {
     let name = index.name.clone();
-    match backend
+    let staged = backend
         .stage_change(form.replace.as_deref(), ChangeKind::CreateIndex(index))
-        .await
-    {
+        .await;
+    state.write().staging = false;
+    match staged {
         Ok(_) => {
             let mut s = state.write();
             s.select(Target::Index(name));
@@ -110,10 +108,11 @@ pub async fn stage_reference(
     backend: Rc<dyn Backend>,
     reference: crate::models::designer::LogicalReference,
 ) {
-    match backend
+    let staged = backend
         .stage_change(None, ChangeKind::AddReference(reference))
-        .await
-    {
+        .await;
+    state.write().staging = false;
+    match staged {
         Ok(change) => {
             let mut s = state.write();
             s.select(Target::Reference(change.id));
@@ -153,13 +152,9 @@ pub async fn discard_all(mut state: Signal<DesignerState>, backend: Rc<dyn Backe
     s.bump();
 }
 
-/// Apply every staged change and report how it ended.
-/// Apply the staged changes the review of `reviewed` read.
+/// Apply the staged changes the review of `reviewed` read, and say how it
+/// ended. The caller claims `busy`.
 pub async fn apply(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>, reviewed: u64) {
-    if let Some(r) = state.write().review.as_mut() {
-        r.busy = true;
-        r.result = None;
-    }
     let result = match backend.apply_changes(reviewed).await {
         Ok(report) => match report.failed {
             None => ApplyResult::Applied(report.applied.len()),
@@ -187,10 +182,11 @@ pub async fn apply(mut state: Signal<DesignerState>, backend: Rc<dyn Backend>, r
             ));
         }
         other @ (ApplyResult::Partial { .. } | ApplyResult::Failed(_) | ApplyResult::Stale(_)) => {
-            if let Some(r) = s.review.as_mut() {
-                r.busy = false;
-                r.result = Some(other);
-            }
+            // The panel closed meanwhile opens again: an apply that ran
+            // never ends in silence.
+            let r = s.review.get_or_insert_default();
+            r.busy = false;
+            r.result = Some(other);
         }
     }
 }

@@ -79,11 +79,11 @@ pub struct Unsupported {
     pub reason: String,
 }
 
-/// How a dry run ended.
+/// How the checks of a review ended. A server with no dry run leaves them
+/// to Studio, and the review says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DryRun {
-    /// Every statement parsed and passed the server's checks. Warnings are
-    /// listed, and may be none.
+    /// Every statement passed. Warnings are listed, and can be none.
     Completed { warnings: Vec<String> },
     /// A statement did not pass. Nothing was applied.
     Failed { errors: Vec<String> },

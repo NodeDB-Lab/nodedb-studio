@@ -145,6 +145,9 @@ pub struct DesignerState {
     pub zoom: u16,
     pub create: Option<CreateState>,
     pub review: Option<ReviewState>,
+    /// A Properties form is staging. The button or field that starts it
+    /// claims this, and the forms wait.
+    pub staging: bool,
     /// Bumped after a write, so the reads that depend on it run again.
     pub epoch: u32,
     /// One line about the last action: a copy, a refusal.
@@ -162,6 +165,7 @@ impl Default for DesignerState {
             zoom: 100,
             create: None,
             review: None,
+            staging: false,
             epoch: 0,
             notice: None,
             form_error: None,

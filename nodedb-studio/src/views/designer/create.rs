@@ -58,6 +58,10 @@ pub fn CreateDrawer(schema: DesignSchema, create: CreateState) -> Element {
                 form.clone().into_changes(),
                 form.name.clone(),
             );
+            edit(state, |c| {
+                c.busy = true;
+                c.error = None;
+            });
             spawn_forever(
                 async move { tasks::create_collection(state, backend, kinds, name).await },
             );

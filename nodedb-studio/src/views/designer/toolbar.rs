@@ -10,7 +10,9 @@ use crate::components::icon::{Ico, Icon};
 use crate::models::designer::DesignSchema;
 use crate::models::designer::form::{IndexForm, ReferenceForm};
 use crate::services::backend::Backend;
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::{CreateState, DesignerState, Inspector, ReviewState};
+use crate::state::gates::use_caps;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::designer::tasks;
 
@@ -53,6 +55,7 @@ pub fn Toolbar(schema: DesignSchema, pending: usize, database: String) -> Elemen
     let notice = state.read().notice.clone();
     let none_pending = pending == 0;
     let no_collections = schema.collections.is_empty();
+    let references = designer_caps(use_caps().as_ref()).references;
 
     let sc = schema.clone();
     let sr = schema.clone();
@@ -60,6 +63,8 @@ pub fn Toolbar(schema: DesignSchema, pending: usize, database: String) -> Elemen
         div { class: "toolbar nowrap designer-toolbar",
             button {
                 class: "btn",
+                // Blank until the schema loads.
+                disabled: database.is_empty(),
                 onclick: move |_| {
                     let mut s = state.write();
                     s.review = None;
@@ -76,13 +81,15 @@ pub fn Toolbar(schema: DesignSchema, pending: usize, database: String) -> Elemen
                 Ico { icon: Icon::Plus, size: 16 }
                 "Index"
             }
-            button {
-                class: "btn",
-                disabled: no_collections,
-                title: if no_collections { "Create a collection first" } else { "" },
-                onclick: move |_| open_reference_form(&mut state, &mut layout, &sr, None),
-                Ico { icon: Icon::Link, size: 16 }
-                "Add reference"
+            if references {
+                button {
+                    class: "btn",
+                    disabled: no_collections,
+                    title: if no_collections { "Create a collection first" } else { "" },
+                    onclick: move |_| open_reference_form(&mut state, &mut layout, &sr, None),
+                    Ico { icon: Icon::Link, size: 16 }
+                    "Add reference"
+                }
             }
             if let Some(text) = notice {
                 span { class: "designer-notice", role: "status", "{text}" }

@@ -236,6 +236,7 @@ mod tests {
                 streams: crate::state::caps::streams::StreamsCaps::all(),
                 search_caps: crate::state::caps::search::SearchCaps::all(),
                 cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
+                designer_caps: crate::state::caps::designer::DesignerCaps::all(),
             },
             databases: vec!["analytics".into(), "commerce".into()],
             default_database: "analytics".into(),

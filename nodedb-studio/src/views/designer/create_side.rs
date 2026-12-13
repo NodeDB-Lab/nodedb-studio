@@ -11,7 +11,9 @@ use crate::models::designer::DesignSchema;
 use crate::models::designer::new::{Constraint, ConstraintKind, NewCollection};
 use crate::models::designer::new_check::{Issue, Target as IssueAt};
 use crate::models::schema::FieldType;
+use crate::state::caps::designer::designer_caps;
 use crate::state::designer::DesignerState;
+use crate::state::gates::use_caps;
 use crate::views::designer::create::{edit, issue_at};
 
 fn kind_icon(kind: ConstraintKind) -> Icon {
@@ -200,6 +202,7 @@ pub fn Constraints(
     show: bool,
 ) -> Element {
     let state = use_context::<Signal<DesignerState>>();
+    let caps = designer_caps(use_caps().as_ref());
     let mut menu = use_signal(|| false);
     rsx! {
         section { class: "create-section",
@@ -215,7 +218,7 @@ pub fn Constraints(
                     }
                     if menu() {
                         div { class: "popover align-right", role: "menu",
-                            for k in ConstraintKind::ALL {
+                            for k in caps.constraints() {
                                 button {
                                     key: "{k.label()}",
                                     class: "menu-item",
@@ -236,7 +239,7 @@ pub fn Constraints(
                 }
             }
             div { class: "group-list",
-                for k in ConstraintKind::ALL {
+                for k in caps.constraints() {
                     {
                         let items: Vec<Constraint> = form
                             .constraints
