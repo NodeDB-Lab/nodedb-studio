@@ -6,7 +6,6 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 
 use crate::services::backend::Backend;
-use crate::services::error::StudioError;
 use crate::state::timeseries::{LifeSheet, LifeUi, Notice};
 
 /// Open the review of the pending changes and read it. The review is bound
@@ -38,9 +37,9 @@ pub async fn open_review(mut life: Signal<LifeUi>, backend: Rc<dyn Backend>, col
     });
 }
 
-/// Apply the pending changes under the revision the review read. A catalog
-/// that moved since is refused, and the review is read again: the impact it
-/// showed no longer holds.
+/// Apply the pending changes under the revision the review read. On any
+/// error the lifecycle and the review are read again: a refusal means the
+/// catalog moved, and a failure part way leaves some changes applied.
 pub async fn apply(
     mut life: Signal<LifeUi>,
     backend: Rc<dyn Backend>,
@@ -70,17 +69,11 @@ pub async fn apply(
                 ),
             }));
         }
-        Err(e @ StudioError::StaleRevision { .. }) => {
+        Err(e) => {
             life.write().epoch += 1;
             open_review(life, backend, collection).await;
             if let Some(LifeSheet::Review { error, .. }) = life.write().sheet.as_mut() {
                 *error = Some(format!("{e} The review below is read again."));
-            }
-        }
-        Err(e) => {
-            if let Some(LifeSheet::Review { busy, error, .. }) = life.write().sheet.as_mut() {
-                *busy = false;
-                *error = Some(e.to_string());
             }
         }
     }
@@ -106,6 +99,10 @@ pub async fn refresh_now(
                 None => format!("Refreshed {rollup}. The server answered once the fold finished."),
             }));
         }
-        Err(e) => w.notice = Some(Notice::err(e.to_string())),
+        Err(e) => {
+            // What the server holds now, not what the list showed.
+            w.epoch += 1;
+            w.notice = Some(Notice::err(e.to_string()));
+        }
     }
 }
