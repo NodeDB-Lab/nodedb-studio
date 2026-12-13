@@ -162,9 +162,8 @@ fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     (d, side)
 }
 
-/// How far, and to which side, an edge bows from its chord. Parallel edges
-/// between one pair fan out. An edge that would cross a node bows away from
-/// it.
+/// How far, and to which side, an edge bows from its chord. Edges between
+/// one pair fan out. An edge that would cross a node bows away from it.
 fn bow(a: (f32, f32), b: (f32, f32), others: &[(f32, f32)], parallel: usize, lane: usize) -> f32 {
     let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
     let fan = if parallel > 1 {
@@ -180,8 +179,17 @@ fn bow(a: (f32, f32), b: (f32, f32), others: &[(f32, f32)], parallel: usize, lan
             crossing = away * (len * 0.22).min(70.0);
         }
     }
-    if crossing != 0.0 { crossing } else { fan }
+    if crossing == 0.0 {
+        fan
+    } else if parallel > 1 {
+        crossing + fan
+    } else {
+        crossing
+    }
 }
+
+/// How tall the first loop on a node stands. Each further one adds a third.
+const LOOP: f32 = 45.0;
 
 /// Build the scene of `graph` with `placed` positions, in graph order.
 pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
@@ -228,6 +236,50 @@ pub fn build(graph: &GraphResult, placed: &[Placed]) -> Scene {
             .filter(|p| p.path != e.from && p.path != e.to)
             .map(|p| (p.x, p.y))
             .collect();
+        if e.from == e.to {
+            let grow = 1.0 + lane as f32 / 3.0;
+            let (side, foot) = (12.0, a.1 - GAP + 3.0);
+            let (wide, high) = (30.0 * grow, foot - LOOP * grow);
+            // A cubic peaks at three quarters of its controls' height.
+            let peak = foot - 0.75 * LOOP * grow;
+            taken.push(Rect {
+                x0: a.0 - wide,
+                y0: peak,
+                x1: a.0 + wide,
+                y1: foot,
+            });
+            let (label_x, label_y) = place_label(
+                (a.0 - side, peak),
+                (a.0, peak),
+                (a.0 + side, peak),
+                &e.relation,
+                &blocked,
+                &mut taken,
+            );
+            edges.push(SceneEdge {
+                id: e.id.clone(),
+                relation: e.relation.clone(),
+                d: format!(
+                    "M{:.1} {foot:.1} C{:.1} {high:.1} {:.1} {high:.1} {:.1} {foot:.1}",
+                    a.0 - side,
+                    a.0 - wide,
+                    a.0 + wide,
+                    a.0 + side
+                ),
+                label_x,
+                label_y,
+                from: e.from.clone(),
+                to: e.to.clone(),
+            });
+            continue;
+        }
+        // An edge the other way has its left on the other side, so its lanes
+        // count from the far end. Else two opposite edges share one curve.
+        let lane = if e.from > e.to {
+            parallel - 1 - lane
+        } else {
+            lane
+        };
         let offset = bow(a, b, &others, parallel, lane);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = (dx * dx + dy * dy).sqrt().max(1.0);
@@ -471,5 +523,66 @@ mod tests {
         });
         let s = build(&g, &layout(&g, LayoutKind::Layered));
         assert_ne!(s.edges[0].d, s.edges[2].d);
+    }
+
+    fn link(id: &str, from: &str, to: &str) -> GraphEdge {
+        GraphEdge {
+            id: id.into(),
+            relation: "FOLLOWS".into(),
+            from: from.into(),
+            to: to.into(),
+            properties: None,
+        }
+    }
+
+    fn at(path: &str, x: f32, y: f32) -> Placed {
+        Placed {
+            path: path.into(),
+            x,
+            y,
+        }
+    }
+
+    /// Two edges that go opposite ways do not share one curve, on a free
+    /// line and on one that bows around a node in between.
+    #[test]
+    fn opposite_edges_take_different_lanes() {
+        let g = GraphResult {
+            nodes: ["u/a", "u/b", "u/c"]
+                .map(|p| node(p, NodeKind::User, None))
+                .to_vec(),
+            edges: vec![link("1", "u/a", "u/b"), link("2", "u/b", "u/a")],
+            truncated: false,
+        };
+        for c in [at("u/c", 150.0, 400.0), at("u/c", 150.0, 0.0)] {
+            let s = build(&g, &[at("u/a", 0.0, 0.0), at("u/b", 300.0, 0.0), c]);
+            let control = |i: usize| -> Vec<f32> {
+                let d = s.edges[i].d.split_once('Q').expect("a curve").1;
+                d.split(' ')
+                    .take(2)
+                    .map(|v| v.parse().expect("number"))
+                    .collect()
+            };
+            let apart = (control(0)[1] - control(1)[1]).abs();
+            assert!(apart > 20.0, "the curves are {apart} apart");
+        }
+    }
+
+    #[test]
+    fn an_edge_from_a_node_to_itself_is_a_loop_above_it() {
+        let g = GraphResult {
+            nodes: vec![node("u/a", NodeKind::User, None)],
+            edges: vec![link("1", "u/a", "u/a"), link("2", "u/a", "u/a")],
+            truncated: false,
+        };
+        for kind in LayoutKind::ALL {
+            let placed = layout(&g, kind);
+            let s = build(&g, &placed);
+            assert_ne!(s.edges[0].d, s.edges[1].d);
+            for e in &s.edges {
+                assert!(e.d.contains('C'), "{}", e.d);
+                assert!(e.label_y < placed[0].y - NODE_R && e.label_y > s.view_box.1);
+            }
+        }
     }
 }
