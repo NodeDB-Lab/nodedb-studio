@@ -8,7 +8,7 @@ use crate::services::error::StudioError;
 /// Every mock answer arrives after the caller has drawn once, as a server's
 /// does. Without this, code that uses a value before it is there passes
 /// every test.
-async fn late() {
+pub async fn late() {
     tokio::task::yield_now().await;
 }
 

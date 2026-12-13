@@ -505,7 +505,7 @@ impl NodeDbConnectionService {
         let _slot = self.slot().ok_or_else(|| StudioError::Refused {
             reason: "Another save is still running. Try again in a moment.".to_string(),
         })?;
-        let now = super::service::now_epoch();
+        let now = crate::models::format::now_epoch();
         let typed = creds.password.as_deref().filter(|s| !s.is_empty());
         let mut entry = apply(
             &mut self.saved.borrow().clone(),

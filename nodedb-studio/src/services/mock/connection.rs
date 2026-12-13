@@ -6,6 +6,7 @@ use crate::data::mock;
 use crate::models::connections::{
     AuthMethod, ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTarget, ConnectionTest,
 };
+use crate::models::format::now_epoch;
 use crate::models::notification::Notification;
 use crate::models::shell::{NavBadges, RecentItem, SessionInfo};
 use crate::services::connection_service::ConnectionService;
@@ -14,12 +15,6 @@ use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{apply, apply_one, apply_one_or_empty};
 use crate::state::connection::ActiveConnection;
 use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
-
-fn now_epoch() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 fn unreachable(host: &str) -> StudioError {
     StudioError::from(nodedb_client::NodeDbError::node_unreachable(host))

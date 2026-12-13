@@ -6,7 +6,7 @@ use crate::models::listen::{ListenSession, NotifyChannel, NotifyMessage};
 use crate::services::error::StudioError;
 use crate::services::listen_data::ListenData;
 use crate::services::mock::MockConnectionService;
-use crate::services::mock_behavior::{apply, apply_one_result, apply_write};
+use crate::services::mock_behavior::{apply, apply_one_result, apply_write, late};
 
 #[async_trait(?Send)]
 impl ListenData for MockConnectionService {
@@ -19,6 +19,7 @@ impl ListenData for MockConnectionService {
     }
 
     async fn stop_listening(&self, session: &ListenSession) -> Result<(), StudioError> {
+        late().await;
         self.listen.borrow_mut().unlisten(session);
         Ok(())
     }

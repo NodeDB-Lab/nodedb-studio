@@ -13,8 +13,9 @@ use dioxus::prelude::*;
 use crate::components::async_view::{AsyncView, resource_state};
 use crate::components::icon::{Ico, Icon};
 use crate::components::panel::{Panel, PanelSize, ResizeHandle, Side};
+use crate::models::format::now_epoch;
 use crate::models::timeseries::dashboard::DashboardSummary;
-use crate::models::timeseries::{TimeCatalog, TimeSpan};
+use crate::models::timeseries::{Preset, TimeCatalog};
 use crate::routes::tabs::TimeseriesTab;
 use crate::services::backend::Backend;
 use crate::state::connection::ActiveConnection;
@@ -81,11 +82,9 @@ pub fn DashboardsTab() -> Element {
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .cloned();
-    let now = catalog.as_ref().map_or(0, |c| c.observed_at);
-    let default_range = match &catalog {
-        Some(c) => crate::models::timeseries::Preset::Last7Days.span(c.observed_at),
-        None => TimeSpan::new(0, 7 * 86_400),
-    };
+    // The server's clock, or this computer's until the server answers.
+    let now = catalog.as_ref().map_or_else(now_epoch, |c| c.observed_at);
+    let default_range = Preset::Last7Days.span(now);
 
     // Load the document that was asked for, and adopt it.
     use_resource({

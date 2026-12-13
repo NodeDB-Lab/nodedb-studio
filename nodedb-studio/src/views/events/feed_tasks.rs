@@ -8,18 +8,12 @@ use dioxus::prelude::*;
 
 use crate::models::feeds::{DeliveryKind, TailStart};
 use crate::models::format::clock_second;
+use crate::models::format::now_epoch;
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::connection::Stamp;
 use crate::state::events::EventsUi;
 use crate::state::events::feeds::{EditorMode, FeedsUi, Notice, TailBusy};
-
-/// Seconds since the epoch, UTC.
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Select feed `id`. The tail belongs to one feed, so selecting another
 /// ends it.
@@ -68,7 +62,7 @@ pub async fn start_tail(
     stop_tail(ui, backend.clone()).await;
     let opened = backend.open_feed_session(&feed, start).await;
     // After the open: the label is never earlier than the position it set.
-    let opened_at = clock_second(now_secs(), 0);
+    let opened_at = clock_second(now_epoch(), 0);
     match opened {
         // The studio closed while the tail opened, and its cleanup found no
         // tail: nothing would close this one.
@@ -428,7 +422,7 @@ mod tests {
     /// The mounted app closes the studio's tail when the studio closes.
     #[tokio::test]
     async fn a_closed_studio_closes_its_tail() {
-        use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount};
+        use crate::app::scope_tests::{CONNECTION, at_app, connect, in_studio, mount, settle};
         use crate::state::connection::ActiveConnection;
 
         let mut dom = mount();
@@ -452,8 +446,7 @@ mod tests {
 
         let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
         dom.in_runtime(|| active.set(None));
-        dom.render_immediate(&mut NoOpMutations);
-        let _ = tokio::time::timeout(Duration::from_millis(200), dom.wait_for_work()).await;
+        settle(&mut dom).await;
 
         // The mock's close resets the cursor: the first event reads again.
         let again = backend.read_feed_events(&session, 1).await.expect("reads");

@@ -10,6 +10,7 @@ use crate::models::connections::{
     AuthMethod, ConnStatus, ConnectionDraft, ConnectionEvent, ConnectionTest, Observation,
     TlsStatus,
 };
+use crate::models::format::now_epoch;
 use crate::models::notification::Notification;
 use crate::models::shell::{NavBadges, RecentItem, SessionInfo};
 use crate::services::connection_service::ConnectionService;
@@ -18,7 +19,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::saved::secret_key;
-use crate::services::nodedb::service::{Session, client_for, now_epoch, pool_config, to_table};
+use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
 
