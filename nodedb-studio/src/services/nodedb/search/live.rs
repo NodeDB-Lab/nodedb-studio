@@ -89,13 +89,13 @@ async fn live_search_setup_lists_collections_with_and_without_an_index() {
     );
     assert_eq!((text.analyzer.clone(), text.binding_revision), (None, None));
     assert_eq!(art.id_field, "sku");
-    assert_eq!(art.text_columns, ["sku", "title", "body", "lang"]);
+    assert_eq!(art.text_columns, ["title", "body", "lang"]);
     let loose = setup.collection(LOOSE).expect("schemaless listed");
     assert!(loose.text.is_some());
     assert!(loose.text_columns.is_empty(), "declares no field");
     let cols = setup.collection(COLS).expect("columnar listed");
     assert_eq!(cols.text, None, "needs an index");
-    assert_eq!(cols.text_columns, ["id", "body"]);
+    assert_eq!(cols.text_columns, ["body"]);
 }
 
 #[tokio::test]

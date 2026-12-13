@@ -78,17 +78,18 @@ pub(super) fn collection_of(meta: &Meta, rows: &[IndexRow]) -> Option<SearchColl
     });
     Some(SearchCollection {
         name: meta.collection.clone(),
-        id_field,
         text,
         vector: None,
         filter_fields: meta.schema.filter_fields.clone(),
+        // The key is left out: the first entry is the one offered.
         text_columns: meta
             .schema
             .fields
             .iter()
-            .filter(|f| matches!(f.ty, FieldType::String { .. }))
+            .filter(|f| matches!(f.ty, FieldType::String { .. }) && f.name != id_field)
             .map(|f| f.name.clone())
             .collect(),
+        id_field,
     })
 }
 
@@ -238,7 +239,7 @@ mod tests {
         );
         let c = collection_of(&m, &[]).expect("listed");
         assert_eq!(c.text, None, "needs an index");
-        assert_eq!(c.text_columns, ["sku", "body"]);
+        assert_eq!(c.text_columns, ["body"], "the key is left out");
         assert_eq!(c.filter_fields, ["sku", "body", "views"]);
         assert_eq!(c.id_field, "sku");
     }
