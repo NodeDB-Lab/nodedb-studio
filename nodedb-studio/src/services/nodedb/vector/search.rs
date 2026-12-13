@@ -37,7 +37,9 @@ fn malformed(reason: String) -> StudioError {
     StudioError::MalformedRows { reason }
 }
 
-/// The vector `value` holds. `None` for a value that is no vector.
+/// The vector `value` holds: a vector, or an array of numbers (floats,
+/// integers or decimals, as the server reads them). `None` for a value
+/// that is no vector.
 fn floats(value: &Value) -> Option<Vec<f32>> {
     match value {
         Value::Vector(v) => Some(v.to_vec()),
@@ -46,6 +48,7 @@ fn floats(value: &Value) -> Option<Vec<f32>> {
             .map(|x| match x {
                 Value::Float(f) => Some(*f as f32),
                 Value::Integer(n) => Some(*n as f32),
+                Value::Decimal(d) => d.to_string().parse().ok(),
                 _ => None,
             })
             .collect(),
@@ -448,6 +451,13 @@ mod tests {
             Some(vec![0.5, 1.0])
         );
         assert_eq!(floats(&Value::Vector(vec![1.0].into())), Some(vec![1.0]));
+        // `ARRAY[CAST(0.5 AS DECIMAL), ...]` stores decimals, which the
+        // server ranks: the record holds a vector.
+        let dec = |t: &str| Value::Decimal(t.parse().expect("a decimal"));
+        assert_eq!(
+            floats(&Value::Array(vec![dec("0.5"), dec("0"), Value::Float(1.0)])),
+            Some(vec![0.5, 0.0, 1.0])
+        );
         assert_eq!(floats(&Value::Array(vec![Value::String("x".into())])), None);
         assert_eq!(floats(&Value::Null), None);
     }
