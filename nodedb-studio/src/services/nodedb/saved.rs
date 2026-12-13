@@ -27,11 +27,14 @@ const SERVICE: &str = "nodedb-studio";
 
 /// The keychain account of the secret that signs in as `username` to
 /// `target` with `auth`. `None` when the connection has no secret to file.
-/// A token belongs to no user name. The host ignores case.
+/// A token belongs to no user name. The host ignores case. TLS is part of
+/// the key: a password filed for a TLS connection never goes out in clear
+/// text to the same host with TLS off.
 pub(super) fn secret_key(
     auth: AuthMethod,
     username: &str,
     target: &ConnectionTarget,
+    tls: bool,
 ) -> Option<String> {
     let ConnectionTarget::Origin { host, port } = target else {
         return None;
@@ -42,12 +45,17 @@ pub(super) fn secret_key(
         AuthMethod::SystemCredentials => return None,
     };
     // A JSON array keeps the parts apart whatever characters they hold.
-    sonic_rs::to_string(&(kind, user, host.trim().to_lowercase(), port)).ok()
+    sonic_rs::to_string(&(kind, user, host.trim().to_lowercase(), port, tls)).ok()
 }
 
 /// The key of a saved entry, as a connect without a typed user name uses it.
 fn entry_key(entry: &SavedConnection) -> Option<String> {
-    secret_key(entry.auth, &entry.credentials().username, &entry.target)
+    secret_key(
+        entry.auth,
+        &entry.credentials().username,
+        &entry.target,
+        entry.tls.required,
+    )
 }
 
 // The real keychain. Each call can block, and macOS can wait on a dialog:
@@ -473,7 +481,12 @@ impl NodeDbConnectionService {
         if let Some(typed) = creds.password.clone().filter(|s| !s.is_empty()) {
             return Ok(Some(typed));
         }
-        let Some(key) = secret_key(entry.auth, &creds.username, &entry.target) else {
+        let Some(key) = secret_key(
+            entry.auth,
+            &creds.username,
+            &entry.target,
+            entry.tls.required,
+        ) else {
             return Ok(None);
         };
         let remembered = self.secrets.borrow().get(&key).cloned();
@@ -586,6 +599,7 @@ mod tests {
                 host: host.into(),
                 port: 6433,
             },
+            false,
         )
         .expect("a key")
     }
@@ -606,13 +620,15 @@ mod tests {
             host: "db.example".into(),
             port: 6433,
         };
-        let token = |user| secret_key(AuthMethod::Token, user, &target);
+        let token = |user| secret_key(AuthMethod::Token, user, &target, false);
         assert_eq!(token("alice"), token("bob"));
         assert_ne!(token("alice"), Some(a));
         assert_eq!(
-            secret_key(AuthMethod::SystemCredentials, "a", &target),
+            secret_key(AuthMethod::SystemCredentials, "a", &target, false),
             None
         );
+        let tls = |on| secret_key(AuthMethod::UserPassword, "alice", &target, on);
+        assert_ne!(tls(true), tls(false));
         // Parts that hold the separator cannot swap places.
         assert_ne!(key("a", "b@c"), key("b@c", "a"));
     }
@@ -790,6 +806,34 @@ mod tests {
             password: None,
         };
         assert_eq!(svc.secret_for(&renamed, &bob).await.expect("reads"), None);
+    }
+
+    #[tokio::test]
+    async fn a_password_filed_for_tls_never_goes_out_without_it() {
+        let (svc, _fake, _dir) = service("tls");
+        let mut d = draft("a", "db.example", "alice", true);
+        d.tls.required = true;
+        let tls = svc.save(d, typed("pw"), None).await.expect("saves");
+        let creds = Credentials {
+            username: "alice".into(),
+            password: None,
+        };
+        assert_eq!(
+            svc.secret_for(&tls, &creds)
+                .await
+                .expect("reads")
+                .as_deref(),
+            Some("pw")
+        );
+        let plain = svc
+            .save(
+                draft("a", "db.example", "alice", true),
+                Credentials::default(),
+                Some("a".into()),
+            )
+            .await
+            .expect("saves");
+        assert_eq!(svc.secret_for(&plain, &creds).await.expect("reads"), None);
     }
 
     #[tokio::test]

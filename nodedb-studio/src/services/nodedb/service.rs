@@ -502,6 +502,7 @@ mod tests {
             AuthMethod::UserPassword,
             "alice",
             &list[0].target,
+            false,
         )
         .expect("a password has a key");
         assert_eq!(
