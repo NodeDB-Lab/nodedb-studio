@@ -120,7 +120,10 @@ impl Drop for WriteGuard<'_> {
 }
 
 /// `sql` on `c`, its rows as strings.
-async fn table(c: &NativeClient, sql: &str) -> Result<Table, StudioError> {
+pub(in crate::services::nodedb) async fn table(
+    c: &NativeClient,
+    sql: &str,
+) -> Result<Table, StudioError> {
     Ok(to_table(&c.query(sql).await?))
 }
 
@@ -1413,6 +1416,27 @@ mod tests {
         );
         let database = svc.session.borrow().as_ref().map(|s| s.database.clone());
         assert_eq!(database.as_deref(), Some("default"));
+    }
+
+    /// The access read runs every step on the client it started with: a
+    /// switch while it waits does not change the database it reads.
+    #[tokio::test]
+    #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
+    async fn live_explorer_access_reads_on_the_client_it_started_with() {
+        use std::future::Future;
+        use std::task::Poll;
+        let svc = live().await;
+        let t = "hd7_access";
+        fresh(&svc, t, &format!("CREATE COLLECTION {t}")).await;
+        let mut access = std::pin::pin!(svc.collection_access(t));
+        let polled = std::future::poll_fn(|cx| Poll::Ready(access.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the read waits on the server");
+        // A switch the read did not see, to a database that does not exist.
+        if let Some(s) = svc.session.borrow_mut().as_mut() {
+            s.database = "hd7_nowhere".into();
+        }
+        let read = access.await;
+        assert!(read.is_ok(), "{read:?}");
     }
 
     /// 0.7.0 takes record writes to a materialized view, and the next

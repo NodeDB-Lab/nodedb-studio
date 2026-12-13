@@ -18,7 +18,7 @@ use crate::models::records::{CollectionAccess, Denial, Grant};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::explorer::records::{meta, not_a_view};
+use crate::services::nodedb::explorer::records::{meta, not_a_view, table};
 
 /// Built-in roles that read and write every collection of their tenant
 /// (`role_grants_permission`, 0.7.0 server source). `cluster_admin` and
@@ -116,7 +116,7 @@ impl NodeDbConnectionService {
     ) -> Result<CollectionAccess, StudioError> {
         let c = self.client(None)?;
         let meta = meta(&c, collection).await?;
-        let session = self.table("SHOW SESSION").await?;
+        let session = table(&c, "SHOW SESSION").await?;
         let rows = decode_rows(&session, &["username", "roles", "is_superuser"], |r| {
             // The native result prints a boolean as `t` or `f`.
             let flag = r.field("is_superuser")?;
@@ -135,9 +135,7 @@ impl NodeDbConnectionService {
         let names = role_names(&roles);
         let granted_write = if !superuser && reads_only(&names) {
             // `meta` checked the name: it is a bare identifier.
-            let listed = match self
-                .table(&format!("SHOW PERMISSIONS ON {}", meta.collection))
-                .await
+            let listed = match table(&c, &format!("SHOW PERMISSIONS ON {}", meta.collection)).await
             {
                 // The server lists them to the owner and an admin only.
                 Err(StudioError::Auth(e))
