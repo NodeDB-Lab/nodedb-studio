@@ -56,7 +56,8 @@ pub fn RebuildSheet(index: String, error: Option<String>) -> Element {
     rsx! {
         Sheet {
             title: format!("Rebuild {index}"),
-            on_close: move |_| edit(i, |s| { s.plan = None; s.plan_error = None; }),
+            // While the write runs the sheet stays, so its outcome shows.
+            on_close: move |_| if !busy { edit(i, |s| { s.plan = None; s.plan_error = None; }) },
             width: SheetWidth::Narrow,
             footer: rsx! {
                 SheetFooter {
@@ -142,7 +143,8 @@ pub fn ReindexSheet(collection: String, index: String, error: Option<String>) ->
     rsx! {
         Sheet {
             title: format!("Rebuild the indexes of {collection}"),
-            on_close: move |_| edit(i, |s| { s.plan = None; s.plan_error = None; }),
+            // While the write runs the sheet stays, so its outcome shows.
+            on_close: move |_| if !busy { edit(i, |s| { s.plan = None; s.plan_error = None; }) },
             width: SheetWidth::Narrow,
             footer: rsx! {
                 SheetFooter {
