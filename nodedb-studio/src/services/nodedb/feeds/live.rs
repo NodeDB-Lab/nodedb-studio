@@ -361,6 +361,76 @@ async fn live_feeds_a_tail_closes_where_it_opened() {
     quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
 }
 
+/// What the tail's code relies on, checked over the native protocol. A
+/// failure means the server changed: revisit the function each part names.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_feeds_the_server_behaves_as_the_tail_expects() {
+    const FEED: &str = "st7_facts";
+    const GROUP: &str = "st7_facts_g";
+    const WATCHER: &str = "st7_facts_w";
+    let svc = live().await;
+    fresh_feed(&svc, FEED).await;
+    let client = svc.client(None).expect("a session");
+
+    // `drop_group`: the leading IF EXISTS fails on a present group. The
+    // trailing one drops it, then answers an absent one.
+    client
+        .query(&format!("CREATE CONSUMER GROUP {GROUP} ON {FEED}"))
+        .await
+        .expect("creates");
+    let leading = client
+        .query(&format!("DROP CONSUMER GROUP IF EXISTS {GROUP} ON {FEED}"))
+        .await;
+    println!("leading IF EXISTS on a present group: {leading:?}");
+    assert!(leading.is_err());
+    for _ in 0..2 {
+        client
+            .query(&format!("DROP CONSUMER GROUP {GROUP} ON {FEED} IF EXISTS"))
+            .await
+            .expect("the trailing form");
+    }
+    assert!(!groups_on(&svc, FEED).await.contains(&GROUP.to_string()));
+
+    // `cursor`: a bare COMMIT OFFSETS commits the buffer's tail and so
+    // skips the events nobody read.
+    for g in [GROUP, WATCHER] {
+        client
+            .query(&format!("CREATE CONSUMER GROUP {g} ON {FEED}"))
+            .await
+            .expect("creates");
+    }
+    upsert(&svc, &["f1", "f2", "f3"]).await;
+    buffered(&svc, FEED, WATCHER, 3).await;
+    let read = |limit: usize| {
+        let client = client.clone();
+        async move {
+            client
+                .query(&format!(
+                    "SELECT * FROM STREAM {FEED} CONSUMER GROUP {GROUP} LIMIT {limit}"
+                ))
+                .await
+                .expect("reads")
+                .rows
+                .len()
+        }
+    };
+    assert_eq!(read(1).await, 1);
+    client
+        .query(&format!("COMMIT OFFSETS ON {FEED} CONSUMER GROUP {GROUP}"))
+        .await
+        .expect("the bare commit runs");
+    assert_eq!(read(100).await, 0, "f2 and f3 were skipped unread");
+
+    // `set_feed_paused`: no ALTER pauses a stream.
+    let pause = client
+        .query(&format!("ALTER CHANGE STREAM {FEED} PAUSE"))
+        .await;
+    println!("ALTER CHANGE STREAM .. PAUSE: {pause:?}");
+    assert!(pause.is_err());
+    quietly(&svc, &[&format!("DROP CHANGE STREAM {FEED}")]).await;
+}
+
 /// A user who may not create a group gets the server's refusal, never an
 /// empty tail.
 #[tokio::test]

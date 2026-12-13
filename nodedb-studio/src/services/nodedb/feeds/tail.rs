@@ -127,18 +127,16 @@ async fn groups_on(client: &NativeClient, feed: &str) -> Result<Vec<String>, Stu
     ))
 }
 
-/// Drop `group` on `feed` when the server lists it.
+/// Drop `group` on `feed`, present or not.
 ///
-/// Not `DROP CONSUMER GROUP IF EXISTS`: 0.6.2 answers it with a parse
-/// error (42601, native 5001) when the group exists, and runs it only when
-/// it does not (`router/typed_streamview.rs` hands the text with `IF
-/// EXISTS` to a handler that reads the name at a fixed position).
+/// `IF EXISTS` trails the statement: on 0.7.0 the leading form answers a
+/// present group with a parse error (native 5001), because the handler
+/// reads the name at a fixed position. `live_feeds_the_server_behaves_as_the_tail_expects`
+/// checks both forms.
 async fn drop_group(client: &NativeClient, group: &str, feed: &str) -> Result<(), StudioError> {
-    if groups_on(client, feed).await?.iter().any(|g| g == group) {
-        client
-            .query(&format!("DROP CONSUMER GROUP {group} ON {feed}"))
-            .await?;
-    }
+    client
+        .query(&format!("DROP CONSUMER GROUP {group} ON {feed} IF EXISTS"))
+        .await?;
     Ok(())
 }
 
