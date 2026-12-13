@@ -222,7 +222,7 @@ impl NodeDbConnectionService {
                 });
             }
             // A server error can repeat a secret of the statement.
-            Ok(answer) => answer.map_err(|e| withheld(sql, StudioError::from(e))),
+            Ok(answer) => answer.map_err(|e| withheld(sql, e)),
         };
         let Some(id) = lease.tx else {
             let tx = lease.put_back(|_| Ok(()))?;

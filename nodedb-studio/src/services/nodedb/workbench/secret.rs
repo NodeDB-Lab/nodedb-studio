@@ -6,6 +6,8 @@
 //! redacted or refused, whatever words it holds. A text with several
 //! statements is read one statement at a time.
 
+use nodedb_types::error::{ErrorCode, NodeDbError};
+
 use crate::services::error::StudioError;
 use crate::services::nodedb::workbench::sql::{comment_len, statements};
 
@@ -113,24 +115,20 @@ pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), Studio
     Ok(())
 }
 
-/// `error`, unless its text repeats a word of a secret part of `sql`. 0.7.0
-/// repeats a token of a statement it cannot parse (`found 'hunter2'`), in
-/// any case. Then a `Rejected` that names only the redacted statement.
-pub(in crate::services::nodedb) fn withheld(sql: &str, error: StudioError) -> StudioError {
-    let text = error.to_string().to_lowercase();
-    let repeats = secret_statements(sql).any(|(stmt, end, _)| {
-        stmt[end..]
-            .to_lowercase()
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|w| !w.is_empty() && text.contains(w))
-    });
-    if !repeats {
-        return error;
+/// The server's `error` for `sql`. For a statement that bears a secret, a
+/// parse error is replaced by a `Rejected` that names only the redacted
+/// statement. 0.7.0 repeats a token of a statement it cannot parse
+/// (`found 'hunter2'`), and every parse error arrives as `BAD_REQUEST`
+/// (SQLSTATE 42601). Its other errors for these statements quote no secret:
+/// `already exists`, a denied permission, an unknown role.
+pub(in crate::services::nodedb) fn withheld(sql: &str, error: NodeDbError) -> StudioError {
+    if error.code() != ErrorCode::BAD_REQUEST || !bears_secret(sql) {
+        return StudioError::from(error);
     }
     StudioError::Rejected {
         reason: format!(
-            "NodeDB refused `{}`. Studio withholds its message, because it repeats part of \
-             the statement, and that part can hold a secret.",
+            "NodeDB could not parse `{}`. Studio withholds its message, because a parse \
+             error repeats part of the statement, and that part can hold a secret.",
             redacted(sql)
         ),
     }
@@ -221,28 +219,56 @@ mod tests {
         assert!(bears_secret("CREATE USER bob"));
     }
 
+    /// Errors built the way the server's arrive.
     #[test]
-    fn a_server_error_that_repeats_a_secret_is_withheld() {
-        let error = |m: &str| StudioError::Rejected {
-            reason: m.to_string(),
-        };
-        let sql = "ALTER USER bob SET PASSWORD hunter6secret";
-        let echo = "SET PASSWORD needs a quoted string \u{2014} found 'HUNTER6SECRET'";
-        let shown = withheld(sql, error(echo)).to_string();
-        assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
-        assert!(shown.contains("ALTER USER bob <redacted>"), "{shown}");
-        // An error that repeats nothing of the secret part keeps its text,
-        // and a statement that bears no secret keeps any error.
-        let exists = "user bob already exists";
-        let sql = "CREATE USER bob WITH PASSWORD 'pw-1'";
-        assert_eq!(
-            withheld(sql, error(exists)).to_string(),
-            error(exists).to_string()
-        );
-        let sql = "SELECT 'hunter6secret'";
-        assert_eq!(
-            withheld(sql, error(echo)).to_string(),
-            error(echo).to_string()
-        );
+    fn a_parse_error_of_a_secret_statement_is_withheld() {
+        let error = |code: ErrorCode, m: &str| NodeDbError::from_wire(code, m);
+        let echoes = [
+            (
+                "ALTER USER bob SET PASSWORD hunter6secret",
+                "parse error: ALTER USER: SET PASSWORD needs a quoted string \u{2014} found 'HUNTER6SECRET'",
+            ),
+            (
+                "CREATE USER bob WITH 'hunter6secret'",
+                "parse error: CREATE USER: expected PASSWORD \u{2014} found string 'hunter6secret'",
+            ),
+        ];
+        for (sql, echo) in echoes {
+            let shown = withheld(sql, error(ErrorCode::BAD_REQUEST, echo)).to_string();
+            assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
+            assert!(shown.contains("<redacted>"), "{shown}");
+        }
+        // Every other error keeps its text, and a statement that bears no
+        // secret keeps any error.
+        let kept = [
+            (
+                "CREATE USER bob WITH PASSWORD 'pw-1'",
+                ErrorCode::ALREADY_EXISTS,
+                "user 'bob' already exists",
+            ),
+            (
+                "ALTER USER bob SET PASSWORD 'p'",
+                ErrorCode::AUTHORIZATION_DENIED,
+                "permission denied",
+            ),
+            (
+                "CREATE USER bob PASSWORD 'p' ROLE nope",
+                ErrorCode::UNDEFINED_OBJECT,
+                "role 'nope' does not exist",
+            ),
+            (
+                "SELECT 'hunter6secret' FROM",
+                ErrorCode::BAD_REQUEST,
+                "parse error: found 'hunter6secret'",
+            ),
+        ];
+        for (sql, code, message) in kept {
+            let shown = withheld(sql, error(code, message)).to_string();
+            assert_eq!(
+                shown,
+                StudioError::from(error(code, message)).to_string(),
+                "{sql}"
+            );
+        }
     }
 }
