@@ -98,7 +98,7 @@ pub fn IndexTab(target: VectorTarget) -> Element {
                                 if refreshing { "Refreshing. This is the previous snapshot." } else { "{snapshot.clone().unwrap_or_default()}" }
                             }
                         }
-                        if let Coverage::Incomplete { answered, total } = s.coverage {
+                        if let Some(Coverage::Incomplete { answered, total }) = s.coverage {
                             div { class: "callout warn", role: "status",
                                 Ico { icon: Icon::TriangleAlert, size: 16 }
                                 span { "Incomplete: {answered} of {total} shards answered. These counts are partial, not collection totals." }

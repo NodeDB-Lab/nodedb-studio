@@ -10,7 +10,8 @@ use crate::models::vector::index::IndexDefinition;
 #[component]
 pub fn DefinitionBody(
     definition: IndexDefinition,
-    index: String,
+    /// `None`: the field's own index, which has no name to edit.
+    index: Option<String>,
     on_edit: EventHandler<String>,
 ) -> Element {
     let kind = definition.kind.label();
@@ -44,13 +45,15 @@ pub fn DefinitionBody(
                 }
             }
         }
-        div { class: "vec-def-foot",
-            button {
-                class: "btn wide",
-                title: "Open {index} in the Designer. Edits there are staged and reviewed before anything changes.",
-                onclick: move |_| on_edit.call(index.clone()),
-                Ico { icon: Icon::FileText, size: 16 }
-                "Edit in Designer"
+        if let Some(index) = index {
+            div { class: "vec-def-foot",
+                button {
+                    class: "btn wide",
+                    title: "Open {index} in the Designer. Edits there are staged and reviewed before anything changes.",
+                    onclick: move |_| on_edit.call(index.clone()),
+                    Ico { icon: Icon::FileText, size: 16 }
+                    "Edit in Designer"
+                }
             }
         }
     }

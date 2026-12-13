@@ -110,7 +110,9 @@ pub fn QueryBody(
                     },
                     SourceKind::Vector => rsx! {
                         div { class: "field grow",
-                            label { r#for: "vec-vector", "Query vector ({target.dimensions} values)" }
+                            label { r#for: "vec-vector",
+                                {target.dimensions.map_or_else(|| "Query vector".to_string(), |d| format!("Query vector ({d} values)"))}
+                            }
                             textarea {
                                 id: "vec-vector",
                                 class: if has(IssueField::Vector) { "textarea mono invalid vec-vector" } else { "textarea mono vec-vector" },

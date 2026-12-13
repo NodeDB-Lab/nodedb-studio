@@ -29,18 +29,17 @@ pub fn neighbors_sql(request: &NeighborRequest, id_field: &str, vector: &[f32]) 
         .ef_search
         .map(|e| format!(", ef_search => {e}"))
         .unwrap_or_default();
+    let query = array(vector);
     let mut sql = format!(
-        "-- Nearest neighbors in {}.{}. Distance ascends: lower is closer.\nSELECT {id_field}, title\nFROM {}\n",
-        request.collection, request.field, request.collection
+        "-- Nearest neighbors in {}.{}. Distance ascends: lower is closer.\nSELECT {id_field}, vector_distance({}, {query}) AS distance\nFROM {}\n",
+        request.collection, request.field, request.field, request.collection
     );
     if !wheres.is_empty() {
         sql.push_str(&format!("WHERE {}\n", wheres.join("\n  AND ")));
     }
     sql.push_str(&format!(
-        "ORDER BY vector_distance({}, {}{tuning})\nLIMIT {};",
-        request.field,
-        array(vector),
-        request.top_k
+        "ORDER BY vector_distance({}, {query}{tuning})\nLIMIT {};",
+        request.field, request.top_k
     ));
     sql
 }
@@ -80,6 +79,10 @@ mod tests {
         assert!(sql.contains("_id <> 'art104'"));
         assert!(sql.contains("language = 'en'"));
         assert!(sql.contains("vector_distance(embedding, ARRAY[0.5, -0.25])"));
+        // Only the key and the distance: a collection need not have a title.
+        assert!(
+            sql.contains("SELECT _id, vector_distance(embedding, ARRAY[0.5, -0.25]) AS distance\n")
+        );
     }
 
     #[test]
