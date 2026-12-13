@@ -250,6 +250,13 @@ fn cut_off(
 
 impl NodeDbConnectionService {
     pub(super) async fn apply_design(&self, reviewed: u64) -> Result<ApplyReport, StudioError> {
+        // Two applies of one staged set send each statement twice, and the
+        // panel that started the first can be gone.
+        if self.writes.get() > 0 {
+            return Err(refused(
+                "Another write still runs on this connection. Wait until it ends, then apply.",
+            ));
+        }
         // DDL runs outside the workbench's transaction, so an open one's
         // ROLLBACK would not undo it.
         let _write = self.outside_tx()?;
@@ -405,6 +412,11 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), svc.apply_changes(1)),
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
+                let second = svc.apply_changes(1).await.map_err(|e| e.to_string());
+                assert!(
+                    matches!(&second, Err(e) if e.contains("still runs")),
+                    "{second:?}"
+                );
                 svc.writes.get()
             }
         );
