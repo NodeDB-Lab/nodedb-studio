@@ -31,6 +31,10 @@ use crate::services::nodedb::sql::literal;
 /// The column the statement names the score.
 const SCORE: &str = "score";
 
+/// A column the server adds to every row a `text_match` returns, over a
+/// collection field of the same name.
+const FUZZY: &str = "fuzzy";
+
 /// The columns a keyword statement reads, each checked by `Meta::field`.
 #[derive(Debug, Clone, PartialEq)]
 struct Columns {
@@ -53,11 +57,16 @@ fn columns(meta: &Meta, request: &SearchRequest) -> Result<Columns, StudioError>
         .filter(|f| matches!(f.ty, FieldType::String { .. }))
         .map(|f| f.name.clone())
         .filter(|t| *t != key && *t != field);
-    if [&key, &field].into_iter().chain(&title).any(|c| c == SCORE) {
-        return Err(refused(format!(
-            "{} has a field named `{SCORE}`, the name the search gives its score. Run the search in the Query workbench with another name.",
-            meta.collection
-        )));
+    for (name, why) in [
+        (SCORE, "the name the search gives its score"),
+        (FUZZY, "a name the server writes into every search row"),
+    ] {
+        if [&key, &field].into_iter().chain(&title).any(|c| c == name) {
+            return Err(refused(format!(
+                "{} has a field named `{name}`, {why}. Run the search in the Query workbench with another name.",
+                meta.collection
+            )));
+        }
     }
     Ok(Columns { key, title, field })
 }
@@ -312,6 +321,9 @@ mod tests {
         r.text_field = Some("score".into());
         let e = columns(&schemaless(), &r).expect_err("collides");
         assert!(e.to_string().contains("named `score`"), "{e}");
+        r.text_field = Some("fuzzy".into());
+        let e = columns(&schemaless(), &r).expect_err("collides");
+        assert!(e.to_string().contains("named `fuzzy`"), "{e}");
     }
 
     fn result(columns: &[&str], rows: Vec<Vec<Value>>) -> QueryResult {
