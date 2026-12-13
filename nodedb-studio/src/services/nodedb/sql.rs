@@ -2,7 +2,7 @@
 //!
 //! A value always travels as a `$n` parameter when the statement takes one:
 //! `execute_sql(sql, &params)`. These functions are for the parts NodeDB
-//! 0.6.2 does not bind: identifiers (collection, field, role and user names)
+//! 0.7.0 does not bind: identifiers (collection, field, role and user names)
 //! and the literals of statements that take no parameters at all, such as
 //! `CREATE USER ... WITH PASSWORD '...'`. No function here touches the
 //! network.
@@ -54,7 +54,7 @@ pub(in crate::services::nodedb) fn quoted(name: &str, what: &str) -> Result<Stri
         format!("Studio cannot put an empty {what} name in a statement. Give the {what} a name.")
     } else if name.contains('"') {
         format!(
-            "The {what} name `{name}` holds a double quote, and NodeDB 0.6.2 refuses such a name in a statement. Studio cannot write or filter by it."
+            "The {what} name `{name}` holds a double quote, and NodeDB 0.7.0 refuses such a name in a statement. Studio cannot write or filter by it."
         )
     } else if name.chars().any(char::is_control) {
         format!(

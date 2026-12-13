@@ -34,7 +34,7 @@ use crate::services::nodedb::workbench::tx::Tx;
 const PROBE: &str = "SHOW transaction_read_only";
 
 /// A connection idle this long is checked with the server before its next
-/// call. 0.6.2 closes a native session idle for `idle_timeout_secs` (3600 s
+/// call. 0.7.0 closes a native session idle for `idle_timeout_secs` (3600 s
 /// by default), and rolls its transaction back.
 pub(in crate::services::nodedb) const IDLE_PROBE_AFTER: Duration = Duration::from_secs(30);
 

@@ -67,11 +67,11 @@ fn run_again_first() -> StudioError {
     }
 }
 
-/// 0.6.2 has no EXPLAIN ANALYZE: it reports a parse error. Studio does not
+/// 0.7.0 has no EXPLAIN ANALYZE: it reports a parse error. Studio does not
 /// run the statement itself to time it.
 fn analyze_unsupported() -> StudioError {
     StudioError::Unsupported {
-        what: "EXPLAIN ANALYZE: NodeDB 0.6.2 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
+        what: "EXPLAIN ANALYZE: NodeDB 0.7.0 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
     }
 }
 

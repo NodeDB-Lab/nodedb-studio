@@ -580,7 +580,7 @@ mod tests {
             ..RecordQuery::new(10)
         };
         match svc.records(name, &search).await {
-            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.6.2"), "{what}"),
+            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.7.0"), "{what}"),
             other => panic!("text search on a schemaless collection must refuse, got {other:?}"),
         }
     }

@@ -2,7 +2,7 @@
 //!
 //! Wired: the access directory and subject access, the policy list, the
 //! audit trail and its filter lists, and access changes. Every other
-//! method returns a typed error that names what NodeDB 0.6.2 lacks (see
+//! method returns a typed error that names what NodeDB 0.7.0 lacks (see
 //! `unavailable`).
 //!
 //! The server has no revision on users or roles. A review's revision is a

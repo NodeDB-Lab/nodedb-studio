@@ -1,7 +1,7 @@
 //! A password the person types for a new user, carried from the form to the
 //! one statement that sets it.
 //!
-//! NodeDB 0.6.2 enforces one rule on a new user's password: it is not empty
+//! NodeDB 0.7.0 enforces one rule on a new user's password: it is not empty
 //! (`validate_password_assignment`). `min_password_length` in the server
 //! config is read nowhere. Studio adds the characters the statement cannot
 //! carry (see `invalid_char`).

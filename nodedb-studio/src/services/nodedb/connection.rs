@@ -254,7 +254,7 @@ impl ConnectionService for NodeDbConnectionService {
                 // ponytail: assumes the user can write. Read the session's
                 // grants when a read-only login must hide the write actions.
                 readonly: false,
-                // 0.6.2 cannot do these, so the UI must not offer them.
+                // 0.7.0 cannot do these, so the UI must not offer them.
                 // Records carry a content fingerprint, not a revision.
                 record_revisions: false,
                 read_only_transactions: true,
@@ -264,7 +264,7 @@ impl ConnectionService for NodeDbConnectionService {
                 backups: false,
                 config: false,
                 credentials: false,
-                // A parse error: 0.6.2 has no EXPLAIN ANALYZE.
+                // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
                 explain_analyze: false,
             },
             current_database: database,

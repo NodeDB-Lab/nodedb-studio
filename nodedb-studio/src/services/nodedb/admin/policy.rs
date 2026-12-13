@@ -1,6 +1,6 @@
 //! Row policies from `SHOW RLS POLICIES`.
 //!
-//! NodeDB 0.6.2 reports `name, collection, type, mode, has_auth_refs,
+//! NodeDB 0.7.0 reports `name, collection, type, mode, has_auth_refs,
 //! enabled, created_by`. The catalog stores the `USING` text, but no
 //! statement returns it, a role, or a write constraint, so the filter and
 //! the role are not reported. A policy stores no role: it
@@ -76,9 +76,9 @@ pub(in crate::services::nodedb) fn policy_collections(
 pub(in crate::services::nodedb) fn refusals(change: &PolicyChange) -> Vec<String> {
     let d = change.draft();
     let mut out = vec![
-        "NodeDB 0.6.2 stores no role on a row policy: it applies to every user, so the role cannot be kept."
+        "NodeDB 0.7.0 stores no role on a row policy: it applies to every user, so the role cannot be kept."
             .to_string(),
-        "NodeDB 0.6.2 has no way to edit a policy or to create one disabled, so the review cannot apply."
+        "NodeDB 0.7.0 has no way to edit a policy or to create one disabled, so the review cannot apply."
             .to_string(),
     ];
     match d.operation {
@@ -87,12 +87,12 @@ pub(in crate::services::nodedb) fn refusals(change: &PolicyChange) -> Vec<String
         | PolicyOperation::Update
         | PolicyOperation::Delete
         | PolicyOperation::InsertUpdate => out.push(format!(
-            "NodeDB 0.6.2 has no {} policy: a write policy covers INSERT, UPDATE and DELETE together.",
+            "NodeDB 0.7.0 has no {} policy: a write policy covers INSERT, UPDATE and DELETE together.",
             d.operation.label()
         )),
     }
     if d.stored_check().is_some() {
-        out.push("NodeDB 0.6.2 stores no separate write constraint on a policy.".to_string());
+        out.push("NodeDB 0.7.0 stores no separate write constraint on a policy.".to_string());
     }
     out
 }
