@@ -24,12 +24,11 @@
 //! A statement whose answer is lost has an unknown outcome: the screen
 //! reads the collection again and says so.
 
-use nodedb_client::NativeClient;
-
 use crate::models::schema::FieldType;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::{meta, table};
 use crate::services::nodedb::explorer::sql::{Meta, refused};
 use crate::services::nodedb::jobs::write::unanswered;

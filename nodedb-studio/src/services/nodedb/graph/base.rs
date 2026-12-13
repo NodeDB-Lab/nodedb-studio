@@ -7,7 +7,6 @@
 //! collection exists.
 
 use async_trait::async_trait;
-use nodedb_client::{NativeClient, NodeDb};
 use nodedb_types::Value;
 
 use super::decode::{bindings, neighborhood, node, path_ids, subgraph};
@@ -18,6 +17,7 @@ use crate::models::graph::{GraphBinding, GraphEdge, GraphPath, GraphResult, Path
 use crate::services::error::StudioError;
 use crate::services::graph_data::GraphData;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::ident;
 

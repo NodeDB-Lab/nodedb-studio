@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use async_trait::async_trait;
-use nodedb_client::{NodeDb, NodeDbError, QueryResult};
+use nodedb_client::{NodeDbError, QueryResult};
 use nodedb_types::Value;
 
 use crate::models::collection::Profile;

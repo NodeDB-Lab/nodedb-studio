@@ -1,7 +1,5 @@
 //! Every graph read on a live NodeDB 0.7.0 server. Each test drops and seeds
 //! its own collection.
-
-use nodedb_client::NodeDb;
 use nodedb_types::Value;
 
 use crate::models::graph::GraphResult;

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use async_trait::async_trait;
-use nodedb_client::{NativeClient, NodeDb};
 use nodedb_types::Value;
 
 use crate::models::admin::access::{AccessDirectory, AccessSubject, SubjectAccess};
@@ -23,6 +22,7 @@ use crate::services::nodedb::admin::grants;
 use crate::services::nodedb::admin::plan::plan;
 use crate::services::nodedb::admin::policy;
 use crate::services::nodedb::admin::user::Statement;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
 

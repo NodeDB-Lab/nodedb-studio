@@ -2,7 +2,6 @@
 //! drops and re-creates its own `studio_probe_t_*` objects, so a second run
 //! starts from the same rows.
 
-use nodedb_client::traits::NodeDb;
 use nodedb_types::{NdbDateTime, Value};
 
 use crate::models::collection::Profile;

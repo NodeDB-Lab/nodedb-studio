@@ -10,13 +10,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use nodedb_client::NativeClient;
-
 use crate::models::collection::Profile;
 use crate::models::timeseries::lifecycle::{Lifecycle, RefreshPolicy, Retention, RollupDef};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::ident;
 use crate::services::nodedb::timeseries::explore::schema;
