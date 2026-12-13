@@ -8,6 +8,7 @@
 //!   vector index without its metric and dimension.
 //! - A superuser's `SHOW COLLECTIONS` holds the collections of every
 //!   tenant, and NodeDB lets an array and a collection share a name.
+//! - It lists a materialized view too, and `DESCRIBE` calls it schemaless.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,7 +24,7 @@ use crate::models::schema::FieldType;
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::designer::base::DesignKey;
-use crate::services::nodedb::explorer::records::table;
+use crate::services::nodedb::explorer::records::{table, view_names};
 use crate::services::nodedb::explorer::{
     ARRAY_STRATEGY, IndexRow, attached_of, decode_indexes, index_kind, parse_type,
     profile_of_describe, schema_of,
@@ -178,22 +179,27 @@ pub(super) async fn read(c: &NativeClient, database: &str) -> Result<DesignSchem
         ))
     })?;
     let indexes = decode_indexes(&table(c, "SHOW INDEXES").await?)?;
+    let views = view_names(c).await?;
+    let mut seen: HashSet<String> = views.iter().cloned().collect();
+    let off_canvas = |name, profile| Collection {
+        name,
+        profile,
+        attached: Vec::new(),
+        description: String::new(),
+        rows: None,
+    };
     let mut schema = DesignSchema {
         database: database.to_string(),
+        off_canvas: (views.into_iter())
+            .map(|v| off_canvas(v, Profile::Document))
+            .collect(),
         ..DesignSchema::default()
     };
-    let mut seen = HashSet::new();
     // ponytail: one DESCRIBE per collection, as the Explorer catalog reads
     // it. Use a batched source if the server grows one.
     for (name, is_array) in names {
         if is_array {
-            schema.off_canvas.push(Collection {
-                name,
-                profile: Profile::Array,
-                attached: Vec::new(),
-                description: String::new(),
-                rows: None,
-            });
+            schema.off_canvas.push(off_canvas(name, Profile::Array));
         } else if seen.insert(name.clone()) {
             match read_one(c, &name, &indexes).await {
                 Ok(found) => schema.collections.push(found),

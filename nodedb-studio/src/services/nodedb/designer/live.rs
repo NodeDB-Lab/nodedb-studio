@@ -348,6 +348,29 @@ async fn live_designer_the_ddl_of_a_collection_invents_nothing() {
     purge(&svc, &[strict, flexible]).await;
 }
 
+/// A view is listed with the collections. It is not one the Designer
+/// draws, and its name is taken.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_a_materialized_view_is_not_a_collection() {
+    let [source, view] = ["studio_probe_ds_src", "studio_probe_ds_mv"];
+    let svc = live().await;
+    let drop = format!("DROP MATERIALIZED VIEW IF EXISTS {view}");
+    run(&svc, &drop).await;
+    purge(&svc, &[source]).await;
+    run(&svc, &format!("CREATE COLLECTION {source} (id TEXT PRIMARY KEY, n INT) WITH (engine='document_strict')")).await;
+    run(&svc, &format!("CREATE MATERIALIZED VIEW {view} ON {source} AS SELECT n, COUNT(*) AS c FROM {source} GROUP BY n")).await;
+    assert!(drawn(&svc, source).await.is_some());
+    assert!(drawn(&svc, view).await.is_none(), "drawn as a collection");
+    let taken = svc.stage_change(None, strict(view)).await;
+    assert!(
+        matches!(&taken, Err(e) if e.to_string().contains("already exists")),
+        "{taken:?}"
+    );
+    run(&svc, &drop).await;
+    purge(&svc, &[source]).await;
+}
+
 /// A refusal in the middle: what ran stays applied, the rest stays staged.
 #[tokio::test]
 #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]

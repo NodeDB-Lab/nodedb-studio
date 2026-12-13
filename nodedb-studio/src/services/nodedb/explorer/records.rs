@@ -127,6 +127,14 @@ pub(in crate::services::nodedb) async fn table(
     Ok(to_table(&c.query(sql).await?))
 }
 
+/// The names of the materialized views of the database.
+pub(in crate::services::nodedb) async fn view_names(
+    c: &NativeClient,
+) -> Result<Vec<String>, StudioError> {
+    let listed = table(c, "SHOW MATERIALIZED VIEWS").await?;
+    decode_rows(&listed, &["name"], |r| Ok(r.field("name")?.to_string()))
+}
+
 /// Refused when `collection` is a materialized view. 0.7.0 stores a view
 /// that is not streaming as a collection and takes record writes to it,
 /// and the next REFRESH MATERIALIZED VIEW replaces its records (checked
@@ -135,9 +143,7 @@ pub(in crate::services::nodedb) async fn not_a_view(
     c: &NativeClient,
     collection: &str,
 ) -> Result<(), StudioError> {
-    let listed = table(c, "SHOW MATERIALIZED VIEWS").await?;
-    let views = decode_rows(&listed, &["name"], |r| Ok(r.field("name")?.to_string()))?;
-    if views.iter().any(|v| v == collection) {
+    if view_names(c).await?.iter().any(|v| v == collection) {
         return Err(StudioError::Refused {
             reason: format!(
                 "{collection} is a materialized view: REFRESH MATERIALIZED VIEW replaces its \
