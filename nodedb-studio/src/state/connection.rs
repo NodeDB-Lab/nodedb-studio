@@ -38,7 +38,7 @@ pub struct Capabilities {
     pub search: bool,
     /// Lite devices synchronize with this Origin.
     pub sync: bool,
-    /// Multi-node deployment.
+    /// The Cluster page: the login can read the cluster views.
     pub cluster: bool,
     /// Current credentials cannot write.
     pub readonly: bool,
