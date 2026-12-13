@@ -290,6 +290,8 @@ pub fn ConnectionManager() -> Element {
                                         }
                                     }
                                 }
+                            } else {
+                                div { class: "async-empty", "Select a connection to see its details." }
                             }
                         }
                     }

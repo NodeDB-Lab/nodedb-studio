@@ -117,7 +117,7 @@ pub fn ExploreTab() -> Element {
                 retriable: state.is_retriable(),
                 on_retry: move |_| catalog_read.restart(),
             }
-            if state.is_empty() {
+            if state.is_empty() || catalog.as_ref().is_some_and(|c| !c.sources.iter().any(TimeSource::eligible)) {
                 div { class: "empty-state",
                     Ico { icon: Icon::ChartColumn, size: 24 }
                     h2 { "No collections" }
