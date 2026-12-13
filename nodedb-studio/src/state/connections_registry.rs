@@ -185,6 +185,19 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// The first of `name copy`, `name copy 2`, ... that no entry uses.
+pub fn free_copy_name(saved: &[SavedConnection], name: &str) -> String {
+    let taken = |n: &str| saved.iter().any(|c| c.name == n);
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2u32..)
+        .map(|i| format!("{name} copy {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

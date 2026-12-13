@@ -1303,6 +1303,29 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// Duplicate needs no session. The copy survives a restart, and opens
+    /// with the password the original filed.
+    #[tokio::test]
+    async fn a_copy_is_saved_and_shares_the_password() {
+        let (svc, fake, dir) = service("copy");
+        svc.save_connection(draft("a", "h", "u", true), typed("pw"), None)
+            .await
+            .expect("saves");
+        let copy = svc.duplicate_connection("a").await.expect("copies");
+        assert_eq!(copy.name, "a copy");
+        assert_eq!(items(&fake).len(), 1, "one item for both");
+
+        let again = restart(&dir, &fake);
+        let list = again.list_connections().await.expect("reads");
+        assert_eq!(list.len(), 2);
+        let creds = Credentials {
+            username: "u".into(),
+            password: None,
+        };
+        let secret = again.secret_for(&copy, &creds).await.expect("reads");
+        assert_eq!(secret.as_deref(), Some("pw"));
+    }
+
     #[tokio::test]
     async fn the_secret_is_typed_then_memory_then_keychain() {
         let (svc, fake, _dir) = service("order");

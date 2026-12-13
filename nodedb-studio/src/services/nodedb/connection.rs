@@ -20,7 +20,7 @@ use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::saved::secret_key;
 use crate::services::nodedb::service::{Session, client_for, now_epoch, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
-use crate::state::connections_registry::{Credentials, SavedConnection};
+use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
 
 /// The database a session opens when the saved connection names none.
 const DEFAULT_DATABASE: &str = "default";
@@ -357,8 +357,27 @@ impl ConnectionService for NodeDbConnectionService {
         self.save(draft, creds, replacing).await
     }
 
-    async fn duplicate_connection(&self, _name: &str) -> Result<SavedConnection, StudioError> {
-        Err(StudioError::NotConnected)
+    async fn duplicate_connection(&self, name: &str) -> Result<SavedConnection, StudioError> {
+        self.ensure_loaded()?;
+        let draft = {
+            let saved = self.saved.borrow();
+            let source = saved
+                .iter()
+                .find(|c| c.name == name)
+                .ok_or_else(|| StudioError::UnknownConnection(name.to_string()))?;
+            ConnectionDraft {
+                name: free_copy_name(&saved, name),
+                target: source.target.clone(),
+                database: source.database.clone(),
+                auth: source.auth,
+                username: source.username.clone(),
+                keychain: source.keychain,
+                tls: source.tls.clone(),
+            }
+        };
+        // The copy opens with the same keychain item: its key is the server
+        // and the user, not the name.
+        self.save(draft, Credentials::default(), None).await
     }
 
     async fn mark_all_read(&self) -> Result<(), StudioError> {

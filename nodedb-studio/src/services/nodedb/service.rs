@@ -459,7 +459,7 @@ mod tests {
         ));
         assert!(matches!(
             svc.duplicate_connection("x").await,
-            Err(StudioError::NotConnected)
+            Err(StudioError::UnknownConnection(_))
         ));
     }
 

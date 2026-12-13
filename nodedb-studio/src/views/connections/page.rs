@@ -251,7 +251,7 @@ pub fn ConnectionManager() -> Element {
                                     error: event_state.error_message(),
                                     retriable: event_state.is_retriable(),
                                     on_retry: move |_| events.restart(),
-                                    empty_message: "No connection activity yet.",
+                                    empty_message: "Studio does not record connection activity yet.",
                                 }
                                 if let Some(rows) = event_state.loaded() {
                                     ActivityTable { events: rows.clone(), offset }

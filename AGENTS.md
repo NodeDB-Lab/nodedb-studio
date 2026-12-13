@@ -18,8 +18,8 @@ NodeDB Studio is a **desktop GUI client for NodeDB**, built in Rust with
   Views reach the backend only through `Rc<dyn Backend>` (`services/backend.rs`),
   composed of per-domain async traits (`services/*_data.rs`). Today
   `services/mock/` serves hardcoded data; `services/nodedb/` is the client-backed
-  backend. It serves connect, databases, the catalog and query, and returns
-  `StudioError::NotConnected` for everything else.
+  backend. It serves every screen Studio shows on NodeDB 0.7.0, and the
+  capability flags in `state/caps/` hide the rest.
 - **Serialization**: `sonic_rs` for any runtime JSON (display), `serde` derive on
   models. The wire format to the server is the client's concern (MessagePack).
 

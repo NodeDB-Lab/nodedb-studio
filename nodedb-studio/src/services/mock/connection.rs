@@ -13,7 +13,7 @@ use crate::services::error::StudioError;
 use crate::services::mock::MockConnectionService;
 use crate::services::mock_behavior::{apply, apply_one, apply_one_or_empty};
 use crate::state::connection::ActiveConnection;
-use crate::state::connections_registry::{Credentials, SavedConnection};
+use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
 
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()
@@ -23,19 +23,6 @@ fn now_epoch() -> i64 {
 
 fn unreachable(host: &str) -> StudioError {
     StudioError::from(nodedb_client::NodeDbError::node_unreachable(host))
-}
-
-/// The first of `name copy`, `name copy 2`, ... that no entry uses.
-fn free_copy_name(saved: &[SavedConnection], name: &str) -> String {
-    let taken = |n: &str| saved.iter().any(|c| c.name == n);
-    let first = format!("{name} copy");
-    if !taken(&first) {
-        return first;
-    }
-    (2u32..)
-        .map(|i| format!("{name} copy {i}"))
-        .find(|n| !taken(n))
-        .unwrap_or(first)
 }
 
 impl MockConnectionService {

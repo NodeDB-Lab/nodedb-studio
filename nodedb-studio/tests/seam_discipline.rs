@@ -458,3 +458,34 @@ fn only_the_designer_builds_a_create_collection() {
         found.join("\n")
     );
 }
+
+/// A method of the real backend whose whole body is "not connected" is one
+/// nobody wrote: the button it serves fails on every server. Transfer is the
+/// exception, because its screen is hidden on NodeDB 0.7.0.
+#[test]
+fn no_method_of_the_real_backend_is_a_stub() {
+    let found: Vec<String> = shipped_sources()
+        .iter()
+        .filter(|(rel, _)| {
+            rel.starts_with("services/nodedb/") && rel != "services/nodedb/transfer.rs"
+        })
+        .flat_map(|(rel, text)| {
+            let lines: Vec<&str> = text.lines().map(|l| code_part(l).trim()).collect();
+            lines
+                .windows(3)
+                .filter(|w| {
+                    w[0].ends_with('{')
+                        && w[0].contains("->")
+                        && w[1] == "Err(StudioError::NotConnected)"
+                        && w[2] == "}"
+                })
+                .map(|w| format!("{rel}: {}", w[0]))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "write the method, or hide what calls it:\n{}",
+        found.join("\n")
+    );
+}
