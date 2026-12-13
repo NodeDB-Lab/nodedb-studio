@@ -201,7 +201,11 @@ impl NodeDbConnectionService {
         })
     }
 
-    async fn stored(c: &NativeClient, meta: &Meta, id: &str) -> Result<Record, StudioError> {
+    pub(in crate::services::nodedb) async fn stored(
+        c: &NativeClient,
+        meta: &Meta,
+        id: &str,
+    ) -> Result<Record, StudioError> {
         let mut result = read(c, &select_one(meta, id)?).await?;
         // 0.7.0 answers a keyed read of a document whose id it generated
         // without the key column. The one row it matched by key is that
