@@ -18,18 +18,12 @@ use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::saved::secret_key;
-use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
+use crate::services::nodedb::service::{Session, client_for, now_epoch, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
 /// The database a session opens when the saved connection names none.
 const DEFAULT_DATABASE: &str = "default";
-
-fn now_epoch() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// What one round trip to a server saw.
 struct Probe {
@@ -198,19 +192,28 @@ impl ConnectionService for NodeDbConnectionService {
                 if matches!(e, StudioError::Connection(_)) {
                     self.update(name, |c| c.status = ConnStatus::Offline);
                 }
-                // A password the server refused, with none stored: the
-                // entry is new on this computer, or an edit moved it.
-                if matches!(e, StudioError::Auth(_))
-                    && secret.is_none()
-                    && entry.auth == AuthMethod::UserPassword
+                // Keep the server's words: a refusal can be an unknown
+                // database, a missing permission or a TLS policy. Add what
+                // Studio sent, so a second click does not look like a new try.
+                if matches!(e, StudioError::Auth(_)) && entry.auth != AuthMethod::SystemCredentials
                 {
-                    return Err(StudioError::Refused {
-                        reason: format!(
-                            "The server refused the sign-in, and Studio holds no password for \
-                             {} on {}. Edit the connection, enter the password and save.",
+                    let typed = creds.password.as_deref().is_some_and(|s| !s.is_empty());
+                    let word = if entry.auth == AuthMethod::Token {
+                        "token"
+                    } else {
+                        "password"
+                    };
+                    let sent = match (&secret, typed) {
+                        (_, true) => String::new(),
+                        (Some(_), false) => format!(" Studio used the stored {word}."),
+                        (None, false) => format!(
+                            " Studio holds no {word} for {} on {}: edit the connection to enter it.",
                             creds.username.trim(),
                             entry.target.summary()
                         ),
+                    };
+                    return Err(StudioError::Refused {
+                        reason: format!("{}.{sent}", e.to_string().trim_end_matches('.')),
                     });
                 }
                 return Err(e);
@@ -255,7 +258,7 @@ impl ConnectionService for NodeDbConnectionService {
         session.tenant_id = tenant_id;
         // The disk wait comes first: no await may sit between the session
         // swap and the return, or the old screen drives the new server.
-        self.persist_list().await;
+        self.persist_list(name).await;
         // A BEGIN, a save or a statement can have started while the server
         // answered.
         if self.tx_open() {

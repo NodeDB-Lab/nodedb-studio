@@ -92,7 +92,9 @@ Any other non-empty value logs a warning and uses the mock.
 The native backend keeps saved connections in `connections.json` in the per-user
 config directory, and each password or token in the OS keychain under the service
 `nodedb-studio`. The file never holds a secret. The account string is a JSON array
-of auth kind, user name and target (`services/nodedb/saved.rs`). A file that
+of auth kind, user name, host, port and whether TLS is required
+(`services/nodedb/saved.rs`). Every write reads the file again and changes one entry, so
+two Studio windows keep each other's entries. A file that
 cannot be parsed is never overwritten: the list errors until the user fixes it.
 `NodeDbConnectionService::default()` has no disk and no keychain, and the tests
 use it. `PersistMode::Off` also gives the memory-only service.

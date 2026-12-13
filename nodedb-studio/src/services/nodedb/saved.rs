@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::models::admin::password::Secret;
-use crate::models::connections::{AuthMethod, ConnStatus, ConnectionDraft, ConnectionTarget};
+use crate::models::connections::{
+    AuthMethod, ConnStatus, ConnectionDraft, ConnectionTarget, Observation,
+};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::state::connections_registry::{Credentials, SavedConnection};
@@ -174,11 +176,25 @@ struct File {
 }
 
 fn unreadable(e: PersistError) -> StudioError {
-    StudioError::Refused {
-        reason: format!(
-            "Studio cannot use its saved connections: {e}. It saves nothing until this is fixed. \
-             Fix the file and restart Studio."
+    let what = match e {
+        PersistError::NoConfigDir => {
+            "Studio finds no per-user config folder, so it saves nothing. Set HOME (or APPDATA \
+             on Windows) and restart Studio."
+                .to_string()
+        }
+        PersistError::Parse { path, source } => format!(
+            "{} cannot be read by this version of Studio, or is damaged ({source}). Studio \
+             saves nothing, so the file stays as it is. Restore it or move it away, then \
+             restart Studio.",
+            path.display()
         ),
+        other => format!(
+            "{other}. Studio saves nothing until the file can be read. Restart Studio once it \
+             can."
+        ),
+    };
+    StudioError::Refused {
+        reason: format!("Studio cannot use its saved connections: {what}"),
     }
 }
 
@@ -241,41 +257,121 @@ fn plan(
     Plan { set, release }
 }
 
-/// Store the new secret, write the file, then release the old secret. Runs
-/// off the UI thread. `Ok(Some(text))`: the save stands, and the keychain
-/// still holds the old secret.
-fn commit(
-    vault: &Vault,
+/// Read the list from the file. A missing file is an empty list. A file that
+/// cannot be read or parsed is an error: nothing is written over it.
+fn read_list(dir: &Path) -> Result<Vec<SavedConnection>, StudioError> {
+    let file: Option<File> = CONNECTIONS.read_in(dir).map_err(unreadable)?;
+    let list = file.map(|f| f.connections).unwrap_or_default();
+    let mut names = HashSet::new();
+    if let Some(twice) = list.iter().find(|c| !names.insert(c.name.as_str())) {
+        return Err(StudioError::Refused {
+            reason: format!(
+                "Two saved connections are named `{}` in connections.json. Studio saves \
+                 nothing until the file is fixed. Fix the file and restart Studio.",
+                twice.name
+            ),
+        });
+    }
+    Ok(list)
+}
+
+fn write_list(
     dir: &Path,
-    plan: &Plan,
-    file: &File,
-) -> Result<Option<String>, StudioError> {
+    list: Vec<SavedConnection>,
+) -> Result<Vec<SavedConnection>, PersistError> {
+    let file = File { connections: list };
+    CONNECTIONS.write_in(dir, &file)?;
+    Ok(file.connections)
+}
+
+/// One save, as the blocking closure runs it.
+struct Save {
+    draft: ConnectionDraft,
+    replacing: Option<String>,
+    /// To file in the keychain: the typed secret, else the one this run
+    /// remembers.
+    secret: Option<String>,
+    now: i64,
+}
+
+/// What a save wrote: the file's list and the entry the save made.
+struct Written {
+    list: Vec<SavedConnection>,
+    entry: SavedConnection,
+    /// The save stands, and the keychain still holds the old secret.
+    warning: Option<String>,
+}
+
+/// Store the new secret, write the file, then release the old secret. Runs
+/// off the UI thread. The file is the truth: it is read again for the
+/// write, so what another Studio window added meanwhile stays.
+// ponytail: a window that writes between this read and this write still
+// loses. A lock file lifts that.
+fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError> {
+    let Save {
+        draft,
+        replacing,
+        secret,
+        now,
+    } = save;
+    let replacing = replacing.as_deref();
     let off = "Uncheck \"Save in keychain\" to save without it.";
+    let mut list = read_list(dir)?;
+    let old = replacing.and_then(|n| list.iter().find(|c| c.name == n).cloned());
+    let entry = apply(&mut list, draft, replacing, *now)?;
+    let others: Vec<_> = list
+        .iter()
+        .filter(|c| c.name != entry.name)
+        .cloned()
+        .collect();
+    let plan = plan(old.as_ref(), &entry, &others, secret.as_deref());
     if let Some((key, secret)) = &plan.set {
         vault
             .set(key, secret.expose())
             .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
     }
-    CONNECTIONS
-        .write_in(dir, file)
-        .map_err(|e| StudioError::Refused {
-            reason: format!(
-                "The connection was not saved: {e}.{}",
-                if plan.set.is_some() {
-                    " The keychain already holds the new password."
-                } else {
-                    ""
-                }
-            ),
-        })?;
-    Ok(plan.release.as_ref().and_then(|key| {
+    // The store can wait on the user: read the file again.
+    let held = if plan.set.is_some() {
+        " The keychain already holds the new password."
+    } else {
+        ""
+    };
+    let not_saved = |e: &dyn std::fmt::Display| StudioError::Refused {
+        reason: format!("The connection was not saved: {e}.{held}"),
+    };
+    let mut list = read_list(dir).map_err(|e| not_saved(&e))?;
+    let entry = apply(&mut list, draft, replacing, *now).map_err(|e| not_saved(&e))?;
+    let list = write_list(dir, list).map_err(|e| not_saved(&e))?;
+    let warning = plan.release.as_ref().and_then(|key| {
         vault.delete(key).err().map(|e| {
             format!(
                 "The connection was saved, but the keychain still holds the old password: {e}. \
                  Remove the `nodedb-studio` item for it in your keychain app."
             )
         })
-    }))
+    });
+    Ok(Written {
+        list,
+        entry,
+        warning,
+    })
+}
+
+/// Write what a connect saw of `name`: its last use and observation. An
+/// entry another window removed or renamed is skipped.
+fn commit_seen(
+    dir: &Path,
+    name: &str,
+    seen: (i64, Option<Observation>),
+) -> Result<Vec<SavedConnection>, StudioError> {
+    let mut list = read_list(dir)?;
+    if let Some(entry) = list.iter_mut().find(|c| c.name == name) {
+        (entry.last_used, entry.observation) = seen;
+        return write_list(dir, list).map_err(|e| StudioError::Refused {
+            reason: e.to_string(),
+        });
+    }
+    Ok(list)
 }
 
 /// Apply a save to `list`: add the entry, or edit the one `replacing` names.
@@ -380,18 +476,7 @@ impl NodeDbConnectionService {
         if self.loaded.get() {
             return Ok(());
         }
-        let file: Option<File> = CONNECTIONS.read_in(persist.dir()?).map_err(unreadable)?;
-        let mut list = file.map(|f| f.connections).unwrap_or_default();
-        let mut names = HashSet::new();
-        if let Some(twice) = list.iter().find(|c| !names.insert(c.name.as_str())) {
-            return Err(StudioError::Refused {
-                reason: format!(
-                    "Two saved connections are named `{}` in connections.json. Studio saves \
-                     nothing until the file is fixed. Fix the file and restart Studio.",
-                    twice.name
-                ),
-            });
-        }
+        let mut list = read_list(persist.dir()?)?;
         // Nothing is connected at start, whatever the file says.
         for c in &mut list {
             c.status = ConnStatus::NotConnected;
@@ -422,40 +507,44 @@ impl NodeDbConnectionService {
         })?;
         let now = super::service::now_epoch();
         let typed = creds.password.as_deref().filter(|s| !s.is_empty());
-        let mut next = self.saved.borrow().clone();
-        let old = replacing
-            .as_deref()
-            .and_then(|n| next.iter().find(|c| c.name == n).cloned());
-        let entry = apply(&mut next, &draft, replacing.as_deref(), now)?;
-        let mut warning = None;
-        // Nothing typed and the box checked: file what this run remembers.
-        let key = entry_key(&entry);
-        let remembered = key
-            .as_ref()
-            .and_then(|k| self.secrets.borrow().get(k).cloned());
-        let secret = typed.map(str::to_string).or(remembered);
-        if let Some(persist) = &self.persist {
-            let others: Vec<_> = next
-                .iter()
-                .filter(|c| c.name != entry.name)
-                .cloned()
-                .collect();
-            let plan = plan(old.as_ref(), &entry, &others, secret.as_deref());
-            let (vault, dir) = (persist.vault.clone(), persist.dir()?.to_owned());
-            let file = File { connections: next };
-            // The list changes only once everything is stored.
-            warning = blocking(move || commit(&vault, &dir, &plan, &file)).await??;
-        }
-        // Nothing else adds, renames or removes an entry while the slot is
-        // held, so this applies the same change again.
-        // ponytail: two Studio windows overwrite each other's file, the last
-        // writer wins. A lock file or a re-read before the write lifts that.
-        let entry = apply(
-            &mut self.saved.borrow_mut(),
+        let mut entry = apply(
+            &mut self.saved.borrow().clone(),
             &draft,
             replacing.as_deref(),
             now,
         )?;
+        let key = entry_key(&entry);
+        // Nothing typed and the box checked: file what this run remembers.
+        let remembered = key
+            .as_ref()
+            .and_then(|k| self.secrets.borrow().get(k).cloned());
+        let secret = typed.map(str::to_string).or(remembered);
+        let mut warning = None;
+        if let Some(persist) = &self.persist {
+            let save = Save {
+                draft,
+                replacing: replacing.clone(),
+                secret: secret.clone(),
+                now,
+            };
+            let (vault, dir) = (persist.vault.clone(), persist.dir()?.to_owned());
+            // The list changes only once everything is stored.
+            let written = blocking(move || commit(&vault, &dir, &save)).await??;
+            entry = written.entry.clone();
+            warning = written.warning.clone();
+            self.adopt(
+                written.list,
+                replacing.as_deref().map(|o| (o, entry.name.as_str())),
+            );
+            entry = self.find(&entry.name).unwrap_or(entry);
+        } else {
+            entry = apply(
+                &mut self.saved.borrow_mut(),
+                &draft,
+                replacing.as_deref(),
+                now,
+            )?;
+        }
         if let (Some(secret), Some(key)) = (secret, key) {
             let mut secrets = self.secrets.borrow_mut();
             if self.persist.is_some() && entry.keychain {
@@ -469,6 +558,27 @@ impl NodeDbConnectionService {
             Some(reason) => Err(StudioError::Refused { reason }),
             None => Ok(entry),
         }
+    }
+
+    fn find(&self, name: &str) -> Option<SavedConnection> {
+        self.saved.borrow().iter().find(|c| c.name == name).cloned()
+    }
+
+    /// Make the list what the file holds, keeping the run-only status of
+    /// each entry. `renamed` is an edit's old and new name.
+    fn adopt(&self, mut list: Vec<SavedConnection>, renamed: Option<(&str, &str)>) {
+        let mut saved = self.saved.borrow_mut();
+        for c in &mut list {
+            let was = match renamed {
+                Some((old, new)) if c.name == new => old,
+                _ => &c.name,
+            };
+            c.status = saved
+                .iter()
+                .find(|s| s.name == was)
+                .map_or(ConnStatus::NotConnected, |s| s.status);
+        }
+        *saved = list;
     }
 
     /// The secret to connect with: typed, else this run's memory, else the
@@ -519,9 +629,9 @@ impl NodeDbConnectionService {
         })
     }
 
-    /// Write the list after a connect saw the server. An error is logged:
-    /// the connection is open whatever the disk says.
-    pub(super) async fn persist_list(&self) {
+    /// Write what a connect saw of `name`. An error is logged: the
+    /// connection is open whatever the disk says.
+    pub(super) async fn persist_list(&self, name: &str) {
         let Some(persist) = &self.persist else {
             return;
         };
@@ -532,23 +642,18 @@ impl NodeDbConnectionService {
             tracing::warn!("nodedb-studio: a save is running: the last connect is not written");
             return;
         };
+        let Some(seen) = self.find(name).map(|c| (c.last_used, c.observation)) else {
+            return;
+        };
         let written = async {
             let dir = persist.dir()?.to_owned();
-            let file = File {
-                connections: self.saved.borrow().clone(),
-            };
-            blocking(move || {
-                CONNECTIONS
-                    .write_in(&dir, &file)
-                    .map_err(|e| StudioError::Refused {
-                        reason: e.to_string(),
-                    })
-            })
-            .await?
+            let name = name.to_string();
+            blocking(move || commit_seen(&dir, &name, seen)).await?
         }
         .await;
-        if let Err(e) = written {
-            tracing::warn!("nodedb-studio: {e}");
+        match written {
+            Ok(list) => self.adopt(list, None),
+            Err(e) => tracing::warn!("nodedb-studio: {e}"),
         }
     }
 }
@@ -674,7 +779,7 @@ mod tests {
             .await
             .expect("saves");
         svc.update("a", |c| c.status = ConnStatus::Available);
-        svc.persist_list().await;
+        svc.persist_list("a").await;
         let list = restart(&dir, &fake)
             .list_connections()
             .await
@@ -695,7 +800,7 @@ mod tests {
         .await
         .expect("saves");
         svc.update("a", |c| c.last_used = 42);
-        svc.persist_list().await;
+        svc.persist_list("a").await;
         let list = restart(&dir, &fake)
             .list_connections()
             .await
@@ -958,10 +1063,12 @@ mod tests {
     #[tokio::test]
     async fn a_failed_file_write_says_the_keychain_holds_the_new_password() {
         let (svc, fake, dir) = service("no-write");
+        // A folder that reads but takes no new file.
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut mode = std::fs::metadata(&dir).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o555);
+        std::fs::set_permissions(&dir, mode).expect("read only");
         svc.list_connections().await.expect("lists");
-        // The folder is a file now, so nothing can be written under it.
-        std::fs::create_dir_all(dir.parent().expect("a parent")).expect("dir");
-        std::fs::write(&dir, "x").expect("a file");
         let err = svc
             .save(draft("a", "db.example", "alice", true), typed("pw"), None)
             .await
@@ -981,6 +1088,9 @@ mod tests {
             .await
             .expect_err("no write");
         assert!(!err.to_string().contains("already holds"));
+        let mut mode = std::fs::metadata(&dir).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+        std::fs::set_permissions(&dir, mode).expect("writable");
     }
 
     /// A computer with no keychain: connect says edit, the save with the box
@@ -1045,7 +1155,7 @@ mod tests {
         )
         .await
         .expect_err("refused");
-        svc.persist_list().await;
+        svc.persist_list("a").await;
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "{not json");
         // Fixed by the user: it loads again.
         std::fs::write(&path, r#"{"connections":[]}"#).expect("write");
@@ -1057,6 +1167,133 @@ mod tests {
         )
         .await
         .expect("saves");
+    }
+
+    /// Two windows on one file: a save in one keeps what the other added,
+    /// and a connect writes only its own entry.
+    #[tokio::test]
+    async fn the_file_is_the_truth_for_two_windows() {
+        let (one, fake, dir) = service("two-windows");
+        let two = restart(&dir, &fake);
+        one.save(
+            draft("a", "db.example", "alice", false),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect("saves");
+        two.list_connections().await.expect("lists");
+        two.save(
+            draft("b", "db.example", "bob", false),
+            Credentials::default(),
+            None,
+        )
+        .await
+        .expect("saves");
+        // Window one knows only `a`. A connect there keeps `b` on disk.
+        one.update("a", |c| c.last_used = 7);
+        one.persist_list("a").await;
+        let names = |l: Vec<SavedConnection>| l.into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(
+                restart(&dir, &fake)
+                    .list_connections()
+                    .await
+                    .expect("lists")
+            ),
+            ["a", "b"]
+        );
+        // The list in window one is what was written.
+        assert_eq!(
+            names(one.list_connections().await.expect("lists")),
+            ["a", "b"]
+        );
+        // A name window two took meanwhile is taken.
+        assert!(matches!(
+            one.save(
+                draft("b", "x", "alice", false),
+                Credentials::default(),
+                None
+            )
+            .await,
+            Err(StudioError::NameTaken(_))
+        ));
+        // An entry window two renamed is unknown to an edit in window one.
+        two.save(
+            draft("c", "db.example", "alice", false),
+            Credentials::default(),
+            Some("a".into()),
+        )
+        .await
+        .expect("renames");
+        assert!(matches!(
+            one.save(
+                draft("a", "db.example", "alice", false),
+                Credentials::default(),
+                Some("a".into())
+            )
+            .await,
+            Err(StudioError::UnknownConnection(_))
+        ));
+        // A connect of the renamed entry is skipped and writes nothing.
+        one.persist_list("a").await;
+        assert_eq!(
+            names(
+                restart(&dir, &fake)
+                    .list_connections()
+                    .await
+                    .expect("lists")
+            ),
+            ["c", "b"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_unreadable_texts_never_say_delete() {
+        let (svc, _fake, dir) = service("texts");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("connections.json"), r#"{"connections":[{"x":1}]}"#)
+            .expect("write");
+        let text = svc
+            .list_connections()
+            .await
+            .expect_err("unreadable")
+            .to_string();
+        assert!(
+            text.contains("cannot be read by this version of Studio, or is damaged"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Delete") && !text.contains("delete"),
+            "{text}"
+        );
+        let none = unreadable(PersistError::NoConfigDir).to_string();
+        assert!(!none.contains("Fix the file"), "{none}");
+    }
+
+    #[tokio::test]
+    async fn a_secret_in_another_field_is_refused() {
+        let (svc, _fake, dir) = service("fields");
+        let mut cases = Vec::new();
+        for f in 0..4 {
+            let mut d = draft("a", "db.example", "alice", false);
+            match f {
+                0 => d.name = "https://u:pw@h".into(),
+                1 => d.database = "postgres://u:pw@h/db".into(),
+                2 => d.username = "alice://pw".into(),
+                _ => {
+                    d.tls.required = true;
+                    d.tls.server_name = "u:pw@h".into();
+                }
+            }
+            cases.push(d);
+        }
+        for d in cases {
+            svc.save(d, Credentials::default(), None)
+                .await
+                .expect_err("refused");
+        }
+        assert!(!dir.join("connections.json").exists());
     }
 
     #[tokio::test]
@@ -1228,7 +1465,26 @@ mod tests {
             .expect_err("no password");
         let text = err.to_string();
         println!("no password: {text}");
-        assert!(text.contains("Edit the connection"), "{text}");
+        assert!(text.contains("edit the connection to enter it"), "{text}");
         assert!(!text.contains(&password));
+        // A stored password the server refuses is named as the one used.
+        let (svc, fake, dir) = service("live-wrong");
+        let mut d = draft("probe", host, &user, true);
+        d.target = ConnectionTarget::Origin {
+            host: host.into(),
+            port: port.parse().expect("a port"),
+        };
+        svc.save(d, typed("not-the-password"), None)
+            .await
+            .expect("saves");
+        let err = restart(&dir, &fake)
+            .connect("probe", &creds)
+            .await
+            .expect_err("refused");
+        println!("stored: {err}");
+        assert!(
+            err.to_string().contains("Studio used the stored password."),
+            "{err}"
+        );
     }
 }
