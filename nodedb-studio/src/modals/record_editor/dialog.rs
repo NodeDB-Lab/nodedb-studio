@@ -15,6 +15,7 @@ use crate::components::modal::Modal;
 use crate::modals::record_editor::body::{EditorTabs, FormEditor, JsonEditor};
 use crate::modals::record_editor::side::{ChangesTable, SaveError, ValidationPanel};
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
 use crate::state::explorer::{RecordView, RecordsEpoch};
 use crate::state::gates::{shows_revisions, use_caps};
 use crate::state::record_editor::{EditorError, EditorMode, EditorTab, RecordEditor, Stage};
@@ -27,6 +28,8 @@ struct SaveEnv {
     modal: Signal<Option<ModalKind>>,
     epoch: Signal<u32>,
     view: Signal<RecordView>,
+    /// The scope the dialog opened in.
+    stamp: Stamp,
 }
 
 async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
@@ -35,6 +38,7 @@ async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
         mut modal,
         mut epoch,
         mut view,
+        stamp,
     } = env;
     let Ok(draft) = ed.draft() else {
         if let Some(e) = editor.write().as_mut() {
@@ -54,10 +58,15 @@ async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
                 .await
         }
     };
+    if result.is_ok() {
+        let next = *epoch.peek() + 1;
+        epoch.set(next);
+    }
+    if !stamp.live() {
+        return;
+    }
     match result {
         Ok(saved) => {
-            let next = *epoch.peek() + 1;
-            epoch.set(next);
             view.write().record = Some(saved.id);
             modal.set(None);
         }
@@ -74,8 +83,13 @@ async fn save_task(env: SaveEnv, backend: Rc<dyn Backend>, ed: RecordEditor) {
 
 /// Read the stored record again after a conflict and move the editor onto it.
 async fn reload_task(env: SaveEnv, backend: Rc<dyn Backend>, collection: String, id: String) {
-    let SaveEnv { mut editor, .. } = env;
+    let SaveEnv {
+        mut editor, stamp, ..
+    } = env;
     let read = backend.record(&collection, &id).await;
+    if !stamp.live() {
+        return;
+    }
     if let Some(open) = editor.write().as_mut() {
         match read {
             Ok(stored) => open.rebase(stored),
@@ -99,6 +113,7 @@ pub fn RecordEditorDialog() -> Element {
         modal,
         epoch: epoch.0,
         view,
+        stamp: Stamp::now(),
     };
     // A closed dialog keeps no edit.
     use_drop(move || editor.set(None));
@@ -282,6 +297,7 @@ mod tests {
             modal: Signal::new_in_scope(None, root),
             epoch: Signal::new_in_scope(0, root),
             view: Signal::new_in_scope(RecordView::default(), root),
+            stamp: Stamp::of(Signal::new_in_scope(0, root)),
         };
         // No session: the insert fails before anything reaches a network.
         let backend: Rc<dyn Backend> = Rc::new(NodeDbConnectionService::default());

@@ -73,6 +73,9 @@ pub enum RunState {
     Running,
     Done(Box<QueryRun>),
     Failed(String),
+    /// The statement ran on a session that has ended. Says how it ended;
+    /// its rows are not shown.
+    Ended(String),
 }
 
 /// The last plan of a tab's statement.
@@ -83,6 +86,9 @@ pub enum PlanState {
     Running,
     Ready(Box<QueryPlan>),
     Failed(String),
+    /// The plan came from a session or database the tab left. Says so; the
+    /// plan is not shown.
+    Ended(String),
 }
 
 /// What the library or the session last stored for a tab.
@@ -130,6 +136,32 @@ fn synced(sql: &str, old: &[ParamBinding]) -> Vec<ParamBinding> {
 }
 
 impl QueryTab {
+    /// Bind the tab to `database`. A finished result came from the other
+    /// one and goes.
+    pub fn rebind(&mut self, database: String) {
+        self.database = database;
+        self.forget_results();
+    }
+
+    /// Drop the last run and plan, unless a statement is still running. A
+    /// run that already says it ran elsewhere also stays.
+    fn forget_results(&mut self) {
+        match self.run {
+            RunState::Running | RunState::Ended(_) => {}
+            RunState::Idle | RunState::Done(_) | RunState::Failed(_) => {
+                self.run = RunState::Idle;
+                self.page = 0;
+            }
+        }
+        match self.plan {
+            PlanState::Running | PlanState::Ended(_) => {}
+            PlanState::None | PlanState::Ready(_) | PlanState::Failed(_) => {
+                self.plan = PlanState::None;
+                self.selected_op = None;
+            }
+        }
+    }
+
     fn blank(id: u32, title: &str, sql: &str, database: &str) -> Self {
         let params = synced(sql, &[]);
         Self {
@@ -237,6 +269,8 @@ pub struct QueryWorkspace {
     pub library_epoch: u32,
     /// The last refusal of an action, shown above the editor.
     pub notice: Option<String>,
+    /// The backend session whose library the tabs are bound to.
+    session: u64,
 }
 
 impl QueryWorkspace {
@@ -356,6 +390,37 @@ impl QueryWorkspace {
         id
     }
 
+    /// Replace the tabs with the ones the session stored. They stay bound
+    /// to the same session's library.
+    pub fn restore(&mut self, drafts: &[QueryDraft]) {
+        let session = self.session;
+        *self = Self::from_drafts(drafts);
+        self.session = session;
+    }
+
+    /// Start a scope on backend session `session`. Every tab's last run and
+    /// plan, and the last notice, came from the scope that ended and go. A
+    /// statement still running stays Running: Run must not look free while
+    /// it runs. The text, its parameters and its database binding stay. In a new session
+    /// the tabs also lose their saved query, as `unbind` does. A library is
+    /// per connection, tenant and user, and its ids count per library: a
+    /// Save would overwrite another library's query with the same id. A
+    /// reconnect to the same library also unbinds, the safe direction.
+    pub fn enter_scope(&mut self, session: u64) {
+        for tab in &mut self.tabs {
+            tab.forget_results();
+        }
+        self.notice = None;
+        if self.session != session {
+            for tab in &mut self.tabs {
+                tab.saved = None;
+                tab.baseline.sql.clear();
+            }
+            self.library_selected = None;
+            self.session = session;
+        }
+    }
+
     /// The tab that edits saved query `id`, if one is open.
     pub fn tab_for(&self, saved_id: &str) -> Option<&QueryTab> {
         self.tabs
@@ -395,6 +460,93 @@ mod tests {
             updated_at: 0,
             last_error: None,
         }
+    }
+
+    /// A new database binding drops the tab's finished result: its rows came
+    /// from the other database. A running statement stays Running.
+    #[test]
+    fn rebinding_a_tab_drops_its_finished_result() {
+        let mut ws = two();
+        let tab = ws.active_mut().expect("tab");
+        tab.run = RunState::Failed("from analytics".into());
+        tab.rebind("sales".into());
+        assert_eq!(
+            (tab.database.as_str(), &tab.run),
+            ("sales", &RunState::Idle)
+        );
+        tab.run = RunState::Running;
+        tab.rebind("analytics".into());
+        assert_eq!(tab.run, RunState::Running);
+    }
+
+    /// A statement still running when the scope changes stays Running in
+    /// its tab, its run and its plan both: Run must not look free while it
+    /// runs. A finished result goes.
+    #[test]
+    fn a_new_scope_keeps_a_running_statement() {
+        let mut ws = two();
+        let ids: Vec<u32> = ws.tabs().iter().map(|t| t.id).collect();
+        if let Some(tab) = ws.tab_mut(ids[0]) {
+            tab.run = RunState::Running;
+            tab.plan = PlanState::Running;
+        }
+        if let Some(tab) = ws.tab_mut(ids[1]) {
+            tab.run = RunState::Failed("old".into());
+        }
+        ws.enter_scope(1);
+        let states: Vec<(RunState, PlanState)> = ws
+            .tabs()
+            .iter()
+            .map(|t| (t.run.clone(), t.plan.clone()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (RunState::Running, PlanState::Running),
+                (RunState::Idle, PlanState::None)
+            ]
+        );
+    }
+
+    /// Saved-query ids count per library, and a library is per connection,
+    /// tenant and user. A tab bound in one session must not save over
+    /// another library's query with the same id, also after an edit of the
+    /// same connection to another user. A database pick keeps the session
+    /// and the binding. Results and the notice go on every scope.
+    #[test]
+    fn a_new_session_unbinds_saved_queries_and_a_database_pick_keeps_them() {
+        let mut ws = QueryWorkspace::default();
+        ws.enter_scope(1);
+        let id = ws.open_saved(&saved("q-new-1", "SELECT :cur"));
+        ws.library_selected = Some("q-new-1".into());
+        ws.notice = Some("refused".into());
+        if let Some(tab) = ws.tab_mut(id) {
+            tab.run = RunState::Failed("old".into());
+        }
+
+        ws.enter_scope(1);
+        let tab = ws.active().expect("tab");
+        assert_eq!(tab.saved.as_deref(), Some("q-new-1"));
+        assert_eq!(tab.run, RunState::Idle);
+        assert_eq!(ws.library_selected.as_deref(), Some("q-new-1"));
+        assert_eq!(ws.notice, None);
+
+        // The tabs the session restores keep the session.
+        let mut bound = draft("x", "SELECT 1", "SELECT 1");
+        bound.saved_query = Some("q-new-1".into());
+        let mut restored = ws.clone();
+        restored.restore(&[bound]);
+        restored.enter_scope(1);
+        let tab = restored.active().expect("tab");
+        assert_eq!(tab.saved.as_deref(), Some("q-new-1"));
+
+        // Same connection name, new session: unbound.
+        ws.enter_scope(2);
+        let tab = ws.active().expect("tab");
+        assert_eq!(tab.saved, None);
+        assert_eq!(tab.sql, "SELECT :cur");
+        assert!(tab.dirty());
+        assert_eq!(ws.library_selected, None);
     }
 
     fn two() -> QueryWorkspace {

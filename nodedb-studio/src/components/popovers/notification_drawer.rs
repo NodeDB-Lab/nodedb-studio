@@ -27,7 +27,7 @@ use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 use crate::state::admin::AdminUi;
-use crate::state::connection::{ActiveConnection, Capabilities, ConnectError};
+use crate::state::connection::{ActiveConnection, Capabilities, ConnectError, Stamp};
 use crate::state::notifications::{
     Filter, apply_mark_all_read, apply_mark_read, listed, unread_count, visible,
 };
@@ -82,8 +82,13 @@ pub fn NotificationDrawer() -> Element {
         let backend = backend.clone();
         move || {
             let backend = backend.clone();
+            // The feed belongs to the session: a database pick keeps it.
+            let stamp = Stamp::session();
             spawn_forever(async move {
                 let result = backend.mark_all_read().await;
+                if !stamp.live() {
+                    return;
+                }
                 let failure = apply_mark_all_read(&mut store.write(), result);
                 if failure.is_some() {
                     error.set(ConnectError(failure));
@@ -95,8 +100,13 @@ pub fn NotificationDrawer() -> Element {
         let backend = backend.clone();
         move |id: String| {
             let backend = backend.clone();
+            // The feed belongs to the session: a database pick keeps it.
+            let stamp = Stamp::session();
             spawn_forever(async move {
                 let result: Result<(), StudioError> = backend.mark_read(&id).await;
+                if !stamp.live() {
+                    return;
+                }
                 let failure = apply_mark_read(&mut store.write(), &id, result);
                 if failure.is_some() {
                     error.set(ConnectError(failure));

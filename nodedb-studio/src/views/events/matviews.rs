@@ -24,6 +24,7 @@ use crate::views::events::common::NoticeLine;
 use crate::views::events::mv_result::ResultRows;
 use crate::views::events::mv_side::{DefinitionPanel, HistoryPanel};
 use crate::views::events::mv_tasks;
+use crate::views::query::tasks::open_in_query;
 
 pub const SURFACE: Surface = Surface::Events(EventsTab::MaterializedViews);
 const LIST_SIZE: PanelSize = PanelSize::width(300.0, 220.0, 460.0);
@@ -161,7 +162,8 @@ pub fn MatViewsTab() -> Element {
                                     move |_| {
                                         let Some(view) = view.clone() else { return };
                                         let backend = backend.clone();
-                                        spawn_forever(async move { mv_tasks::open_definition(ws, backend, nav, view).await });
+                                        let title = format!("{} definition", view.name);
+                                        spawn_forever(open_in_query(ws, backend, nav, view.database, title, view.definition));
                                     }
                                 },
                                 Ico { icon: Icon::FileCode, size: 16 }

@@ -13,7 +13,7 @@ use crate::models::vector::{QuerySource, VectorSetup, VectorTarget};
 use crate::routes::Route;
 use crate::routes::tabs::VectorTab;
 use crate::services::backend::Backend;
-use crate::state::connection::ActiveConnection;
+use crate::state::connection::{ActiveConnection, Stamp};
 use crate::state::query::QueryWorkspace;
 use crate::state::vector::{TargetChoice, VectorUi, target_key};
 use crate::views::vector::index::IndexTab;
@@ -168,6 +168,7 @@ fn OpenInQuery(tab: VectorTab, target: Option<VectorTarget>) -> Element {
                     let Ok(req) = drafts.peek().search(&key).form.check(&t) else {
                         return;
                     };
+                    let stamp = Stamp::now();
                     spawn_forever(async move {
                         let vector = match &req.source {
                             QuerySource::Vector(v) => Ok(v.clone()),
@@ -176,6 +177,9 @@ fn OpenInQuery(tab: VectorTab, target: Option<VectorTarget>) -> Element {
                                 .await
                                 .map(|r| r.vector),
                         };
+                        if !stamp.live() {
+                            return;
+                        }
                         match vector {
                             Ok(v) => {
                                 let sql = neighbors_sql(&req, &t.id_field, &v);

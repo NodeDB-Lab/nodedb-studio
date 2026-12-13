@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 
 use crate::components::modal::Modal;
 use crate::services::backend::Backend;
+use crate::state::connection::Stamp;
 use crate::state::explorer::RecordsEpoch;
 use crate::state::gates::{shows_revisions, use_caps};
 use crate::state::record_editor::{DeleteRequest, DeleteTarget, EditorError};
@@ -55,6 +56,7 @@ pub fn ConfirmDelete() -> Element {
             }
             let backend = backend.clone();
             let (mut epoch, mut request, mut modal) = (epoch.0, request, modal);
+            let stamp = Stamp::now();
             spawn_forever(async move {
                 let result = match &current.target {
                     DeleteTarget::Record {
@@ -64,10 +66,15 @@ pub fn ConfirmDelete() -> Element {
                     } => backend.delete_record(collection, id, *revision).await,
                     DeleteTarget::Edge { graph, id } => backend.delete_edge(graph, id).await,
                 };
+                if result.is_ok() {
+                    let next = *epoch.peek() + 1;
+                    epoch.set(next);
+                }
+                if !stamp.live() {
+                    return;
+                }
                 match result {
                     Ok(()) => {
-                        let next = *epoch.peek() + 1;
-                        epoch.set(next);
                         modal.set(None);
                     }
                     Err(e) => {

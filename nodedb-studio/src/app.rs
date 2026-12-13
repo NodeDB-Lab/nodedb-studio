@@ -20,29 +20,18 @@ use crate::services::MockConnectionService;
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::state::admin::AdminUi;
-use crate::state::cluster::ClusterUi;
-use crate::state::connection::{ActiveConnection, ConnectError};
+use crate::state::connection::{ActiveConnection, ConnectError, ScopeEpoch, SessionId};
 use crate::state::connection_form::ConnectionForm;
 use crate::state::connections_registry::SavedConnection;
 use crate::state::console::ConsoleState;
-use crate::state::designer::DesignerState;
-use crate::state::events::EventsUi;
 use crate::state::explorer::{RecordView, RecordsEpoch, TransferNotice};
-use crate::state::graph::GraphUi;
-use crate::state::panel_registry::DynamicPanels;
 use crate::state::persist::{PREFERENCES, PersistMode, Store, WORKSPACE};
 use crate::state::preferences::Preferences;
 use crate::state::query::{QueryWorkspace, TxEpoch};
 use crate::state::record_editor::{DeleteRequest, RecordEditor};
-use crate::state::search::SearchUi;
-use crate::state::spatial::SpatialUi;
-use crate::state::sync::SyncUi;
-use crate::state::timeseries::TimeseriesUi;
 use crate::state::ui::{
     ManagerOpen, ManagerSelection, ModalKind, PaletteQuery, Popover, PrefsPane,
 };
-use crate::state::vector::VectorUi;
 use crate::state::workspace::Workspace;
 use crate::views::connections::ConnectionManager;
 use crate::views::studio_shell::Studio;
@@ -160,6 +149,13 @@ pub fn App() -> Element {
     // `active`, and neither changes what the connection's server answers.
     let conn_name = use_memo(move || active.read().as_ref().map(|c| c.name.clone()));
     use_context_provider(|| conn_name);
+    // The backend session, counted by the connector. Readers use the memo, so
+    // a failed connect, which also writes the counter, wakes no one.
+    let session = use_context_provider(|| SessionId(Signal::new(0)));
+    let session_now = use_memo(move || session.0());
+    // The studio counts its mounts here. A root context: tasks run at the
+    // root and read it there.
+    use_hook(|| dioxus::core::provide_root_context(ScopeEpoch(Signal::new(0))));
     let mut registry = use_context_provider(|| Signal::new(Vec::<SavedConnection>::new()));
     // Single source of truth for notifications: the bell badge AND the popover
     // read this one store; user actions (mark-all-read / click) mutate it.
@@ -198,32 +194,6 @@ pub fn App() -> Element {
     // reader of the session's transaction after a change.
     use_context_provider(|| Signal::new(QueryWorkspace::default()));
     use_context_provider(|| Signal::new(ConsoleState::default()));
-    // The Designer's selection and open drawers outlive the page. Staged
-    // changes live behind the seam.
-    use_context_provider(|| Signal::new(DesignerState::default()));
-    // Events & Jobs keeps each tab's selection, filter, tail, and open sheet
-    // while the user is on another page.
-    EventsUi::provide();
-    // Graph Explorer keeps each mode's query, form, selection, and canvas.
-    GraphUi::provide();
-    // Vector Space keeps each tab's drafts, results, and the selected record.
-    VectorUi::provide();
-    // Timeseries keeps each tab's draft, result, open dashboard, and changes
-    // waiting for review. A page lists the panels it creates at run time here,
-    // for the View menu.
-    TimeseriesUi::provide();
-    // Spatial keeps the map view and selection, each source's analysis draft,
-    // and the raster cell while the user is on another page.
-    SpatialUi::provide();
-    // Search keeps each tab's query, result, and selection.
-    SearchUi::provide();
-    // Cluster keeps each tab's selection, filters, and open review.
-    ClusterUi::provide();
-    // Sync keeps each tab's selection, filters, and open sheet.
-    SyncUi::provide();
-    // Administration keeps each tab's selection, drafts, and open review.
-    AdminUi::provide();
-    use_context_provider(|| DynamicPanels(Signal::new(Vec::new())));
     use_context_provider(|| TxEpoch(Signal::new(0)));
     // Whether the manager shows over an open session, and which connection it
     // highlights.
@@ -249,8 +219,9 @@ pub fn App() -> Element {
             // The feed belongs to the connection. Reading its name here
             // subscribes the resource, so connecting, switching or
             // disconnecting re-reads it instead of leaving the previous
-            // connection's bell up.
-            let _conn = conn_name();
+            // connection's bell up. The session id: a reconnect under the
+            // same name can reach another server.
+            let _conn = (conn_name(), session_now());
             async move {
                 // Reset to Loading at the start of each (re)load so a Retry shows
                 // the spinner. `.set()` holds no guard across the awaits below.
@@ -345,6 +316,14 @@ pub fn App() -> Element {
     let connect_error_msg = connect_error.read().0.as_ref().map(|e| e.to_string());
     let attrs = prefs.read().root_attrs();
     let managing = manager.read().0;
+    // The scope: the backend session plus the database. A new scope drops the
+    // whole studio and builds it again, so every read runs again and every
+    // dialog and selection inside it goes. The name too: the scene runner
+    // sets `active` without the connector.
+    let scope = active
+        .read()
+        .as_ref()
+        .map(|c| format!("{}/{}/{}", session_now(), c.name, c.current_database));
 
     // The screenshot scene runner, when that feature is built. It renders
     // first so the scene target it provides exists before the studio mounts.
@@ -392,8 +371,14 @@ pub fn App() -> Element {
         }
         // The studio stays mounted behind the manager, so a visit to Manage
         // connections keeps its tabs and selections.
-        if active.read().is_some() {
-            div { class: "studio-host", hidden: managing, Studio {} }
+        if let Some(scope) = scope {
+            div { class: "studio-host", hidden: managing,
+                // A list of one: the diff compares keys only between list
+                // items, and ignores the key of a lone child.
+                for key in [scope] {
+                    Studio { key: "{key}" }
+                }
+            }
         }
         if active.read().is_none() || managing {
             ConnectionManager {}
@@ -416,5 +401,182 @@ mod backend_tests {
         assert_eq!(backend_from(Some("native")), BackendKind::Native);
         assert_eq!(backend_from(Some(" native ")), BackendKind::Native);
         assert_eq!(backend_from(Some("nativ")), BackendKind::Mock);
+    }
+}
+
+/// The studio is mounted once per scope. Proven on the mounted `App` with
+/// the mock: the old studio's signals are gone after each scope change.
+#[cfg(test)]
+mod scope_tests {
+    use std::rc::Rc;
+
+    use dioxus::dioxus_core::NoOpMutations;
+    use dioxus::prelude::*;
+
+    use super::App;
+    use crate::services::backend::Backend;
+    use crate::services::error::StudioError;
+    use crate::state::admin::AdminUi;
+    use crate::state::connection::{
+        ActiveConnection, SessionId, Stamp, apply_connect, apply_database_switch,
+    };
+    use crate::state::console::ConsoleState;
+    use crate::state::explorer::{RecordView, Selected, TransferNotice};
+    use crate::state::persist::PersistMode;
+    use crate::state::query::{QueryWorkspace, RunState};
+    use crate::state::ui::ModalKind;
+
+    const CONNECTION: &str = "staging-cluster";
+
+    fn mount() -> VirtualDom {
+        let mut dom = VirtualDom::new(App).with_root_context(PersistMode::Off);
+        dom.rebuild_in_place();
+        dom
+    }
+
+    fn at_app<T: Clone + 'static>(dom: &VirtualDom) -> T {
+        dom.in_scope(ScopeId::APP, consume_context::<T>)
+    }
+
+    /// A context the studio provides, read from any scope inside it.
+    fn in_studio<T: Clone + 'static>(dom: &VirtualDom) -> Option<T> {
+        (0..10_000).map(ScopeId).find_map(|id| {
+            dom.get_scope(id)?;
+            dom.in_scope(id, try_consume_context::<T>)
+        })
+    }
+
+    /// Connect as the connector does: the seam, then `apply_connect`.
+    async fn connect(dom: &mut VirtualDom, name: &str, fail: bool) {
+        let backend: Rc<dyn Backend> = at_app(dom);
+        let saved = backend.list_connections().await.expect("the mock lists");
+        let entry = saved.iter().find(|c| c.name == name).expect("saved");
+        let result = match fail {
+            false => backend.connect(name, &entry.credentials()).await,
+            true => Err(StudioError::NotConnected),
+        };
+        let mut active: Signal<Option<ActiveConnection>> = at_app(dom);
+        let mut id = at_app::<SessionId>(dom).0;
+        dom.in_runtime(|| apply_connect(&mut active.write(), &mut id.write(), result));
+        dom.render_immediate(&mut NoOpMutations);
+    }
+
+    /// State that names the open scope's objects: a Query result bound to a
+    /// saved query, a Query notice, an open record dialog, a record search,
+    /// an export notice, a running Console command, an Administration
+    /// filter. Returns the stamp a task of this scope takes.
+    fn dirty(dom: &VirtualDom) -> Stamp {
+        let mut query: Signal<QueryWorkspace> = at_app(dom);
+        let mut modal: Signal<Option<ModalKind>> = at_app(dom);
+        let mut console: Signal<ConsoleState> = at_app(dom);
+        let mut transfer = at_app::<TransferNotice>(dom).0;
+        let mut view: Signal<RecordView> = at_app(dom);
+        let admin: AdminUi = in_studio(dom).expect("studio");
+        dom.in_runtime(|| {
+            view.write().text = "old".into();
+            let mut w = query.write();
+            let id = w.new_tab("main");
+            if let Some(tab) = w.tab_mut(id) {
+                tab.set_sql("SELECT 1".into());
+                tab.saved = Some("q-new-1".into());
+                tab.run = RunState::Failed("from the old scope".into());
+            }
+            w.notice = Some("refused in the old scope".into());
+            modal.set(Some(ModalKind::RecordEditor));
+            transfer.set(Some("export failed in the old scope".into()));
+            console.write().busy = true;
+            admin.access.clone().write().filter = "old".into();
+        });
+        dom.in_scope(ScopeId::APP, Stamp::now)
+    }
+
+    /// The old studio is gone, and what named the old scope with it. Query
+    /// text stays, and its saved-query binding stays only in the same
+    /// session. The old scope's stamp is stale. A late write to the old
+    /// studio's state does not panic and does not reach the new one.
+    fn assert_rebuilt(
+        dom: &VirtualDom,
+        old: Signal<Option<Selected>>,
+        old_admin: AdminUi,
+        stamp: Stamp,
+        same_session: bool,
+    ) {
+        assert!(!stamp.live(), "the old scope's stamp is still live");
+        assert!(old.try_peek().is_err(), "the old studio is still mounted");
+        let new = in_studio::<Signal<Option<Selected>>>(dom).expect("a new studio");
+        assert_ne!(new, old);
+        dom.in_runtime(|| old_admin.access.clone().write().filter = "late".into());
+        let admin: AdminUi = in_studio(dom).expect("studio");
+        assert_eq!(admin.access.peek().filter, "");
+        let query: Signal<QueryWorkspace> = at_app(dom);
+        let tab = query.peek().active().cloned().expect("the tab stays");
+        assert_eq!(tab.sql, "SELECT 1");
+        assert_eq!(tab.run, RunState::Idle);
+        let binding = same_session.then(|| "q-new-1".to_string());
+        assert_eq!(tab.saved, binding);
+        assert_eq!(query.peek().notice, None);
+        assert_eq!(*at_app::<Signal<Option<ModalKind>>>(dom).peek(), None);
+        assert_eq!(*at_app::<TransferNotice>(dom).0.peek(), None);
+        assert_eq!(
+            *at_app::<Signal<RecordView>>(dom).peek(),
+            RecordView::default()
+        );
+        // A command still running keeps the prompt: its reply frees it.
+        assert!(at_app::<Signal<ConsoleState>>(dom).peek().busy);
+    }
+
+    #[tokio::test]
+    async fn a_database_pick_mounts_a_new_studio() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let old: Signal<Option<Selected>> = in_studio(&dom).expect("studio");
+        let old_admin: AdminUi = in_studio(&dom).expect("studio");
+        let stamp = dirty(&dom);
+
+        let backend: Rc<dyn Backend> = at_app(&dom);
+        let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
+        let current = active.peek().as_ref().map(|c| c.current_database.clone());
+        let dbs = backend.databases().await.expect("the mock lists");
+        let other = dbs.into_iter().find(|d| Some(d) != current.as_ref());
+        let other = other.expect("a second database");
+        let result = backend.select_database(&other).await;
+        dom.in_runtime(|| apply_database_switch(&mut active.write(), &other, result));
+        dom.render_immediate(&mut NoOpMutations);
+
+        assert_rebuilt(&dom, old, old_admin, stamp, true);
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_under_the_same_name_mounts_a_new_studio() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let old: Signal<Option<Selected>> = in_studio(&dom).expect("studio");
+        let old_admin: AdminUi = in_studio(&dom).expect("studio");
+        let stamp = dirty(&dom);
+
+        // A failed attempt keeps the session, and so the studio.
+        connect(&mut dom, CONNECTION, true).await;
+        assert!(
+            old.try_peek().is_ok(),
+            "a failed connect rebuilt the studio"
+        );
+
+        connect(&mut dom, CONNECTION, false).await;
+        assert_rebuilt(&dom, old, old_admin, stamp, false);
+    }
+
+    /// A task that lands while no studio is mounted finds its stamp stale.
+    #[tokio::test]
+    async fn a_disconnect_ends_the_scope() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        let stamp = dom.in_scope(ScopeId::APP, Stamp::now);
+        let mut active: Signal<Option<ActiveConnection>> = at_app(&dom);
+        dom.in_runtime(|| active.set(None));
+        dom.render_immediate(&mut NoOpMutations);
+
+        let studio = in_studio::<Signal<Option<Selected>>>(&dom);
+        assert!(studio.is_none(), "the studio is still mounted");
+        assert!(!stamp.live(), "a task of the closed studio can still land");
     }
 }

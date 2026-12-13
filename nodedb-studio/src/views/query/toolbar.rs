@@ -183,7 +183,7 @@ pub fn Toolbar(
                         disabled: no_tab,
                         title: "The database this statement runs against",
                         onchange: move |e| {
-                            if let Some(t) = ws.write().active_mut() { t.database = e.value(); }
+                            if let Some(t) = ws.write().active_mut() { t.rebind(e.value()); }
                         },
                         for d in databases.iter() {
                             option {

@@ -47,7 +47,7 @@ pub fn QueryPage() -> Element {
             return;
         };
         if !ws.peek().is_loaded() {
-            ws.set(QueryWorkspace::from_drafts(&drafts));
+            ws.write().restore(&drafts);
         }
     });
 

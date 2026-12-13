@@ -40,6 +40,13 @@ fn effective<'a>(list: &'a [SavedConnection], chosen: Option<&str>) -> Option<&'
         .or_else(|| list.first())
 }
 
+/// Whether opening `name` starts a session. The open connection already has
+/// one: opening it again goes back to its workspace. A new session would
+/// mount a new studio and drop the workspace's state.
+fn starts_session(connected: Option<&str>, name: &str) -> bool {
+    connected != Some(name)
+}
+
 #[component]
 pub fn ConnectionManager() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
@@ -216,8 +223,11 @@ pub fn ConnectionManager() -> Element {
                                         on_open: {
                                             let connector = connector.clone();
                                             let list = list.clone();
+                                            let connected = connected.clone();
                                             move |name: String| {
-                                                if let Some(c) = list.iter().find(|c| c.name == name) {
+                                                if !starts_session(connected.as_deref(), &name) {
+                                                    manager.set(ManagerOpen(false));
+                                                } else if let Some(c) = list.iter().find(|c| c.name == name) {
                                                     selection.set(ManagerSelection(Some(name.clone())));
                                                     connector.start(name, c.credentials());
                                                 }
@@ -316,6 +326,13 @@ mod tests {
             .list_connections()
             .await
             .expect("mock registry")
+    }
+
+    #[test]
+    fn opening_the_open_connection_goes_back_to_it() {
+        assert!(!starts_session(Some("Production"), "Production"));
+        assert!(starts_session(Some("Production"), "Staging"));
+        assert!(starts_session(None, "Production"));
     }
 
     #[tokio::test]
