@@ -79,7 +79,10 @@ pub fn VectorPage(tab: VectorTab) -> Element {
                 div { class: "empty-state",
                     Ico { icon: Icon::Grid3x3, size: 24 }
                     h2 { "No vector index" }
-                    p { "No collection has a field with a vector index. Add one in the Designer, and it appears here." }
+                    p {
+                        "No collection has a field with a vector index."
+                        if caps.index_edits { " Add one in the Designer, and it appears here." }
+                    }
                     if caps.index_edits {
                         div { class: "actions",
                             button {
