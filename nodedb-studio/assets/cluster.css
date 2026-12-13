@@ -25,6 +25,9 @@
   padding-right: 30px;
   font-size: var(--fs-md);
 }
+.cl-mon-body { min-height: 0; overflow: auto; }
+.cl-mon-body > .dt-wrap { overflow: visible; }
+.cl-mon-body > .inspector-note, .cl-mon-body > .inspector-section { padding: 0 12px; }
 .cl-static { display: inline-flex; align-items: center; height: var(--control-h); color: var(--text-primary); }
 .cl-bar {
   display: flex;
