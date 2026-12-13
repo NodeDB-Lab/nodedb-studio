@@ -178,6 +178,7 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
         .filter(|id| events.iter().any(|e| &e.id == id))
         .or_else(|| events.first().map(|e| e.id.clone()));
     let running = own_tail && tail.running();
+    let opening = ui.read().opening;
     let label = status_label(
         running,
         own_tail && !tail.shown.is_empty(),
@@ -237,13 +238,14 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             } else {
                 button {
                     class: "btn",
-                    disabled: selected.is_none(),
+                    disabled: selected.is_none() || opening,
                     title: "Open a Studio session on {feed_name}, starting after the newest change",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
+                            if !feed_tasks::claim_start(ui) { return; }
                             let backend = backend.clone();
                             spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Now).await });
                         }
@@ -253,13 +255,14 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                 }
                 button {
                     class: "btn",
-                    disabled: selected.is_none(),
+                    disabled: selected.is_none() || opening,
                     title: "Open a Studio session on {feed_name}, starting at the oldest change the server still holds",
                     onclick: {
                         let backend = backend.clone();
                         let id = selected_id.clone();
                         move |_| {
                             let Some(id) = id.clone() else { return };
+                            if !feed_tasks::claim_start(ui) { return; }
                             let backend = backend.clone();
                             spawn_forever(async move { feed_tasks::start_tail(ui, backend, id, TailStart::Oldest).await });
                         }

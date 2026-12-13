@@ -211,6 +211,8 @@ pub struct FeedsUi {
     /// Delivery attempts of the selected event only.
     pub attempts_for_event: bool,
     pub tail: Tail,
+    /// A tail is opening: Start waits. Two opens share one group.
+    pub opening: bool,
     pub editor: Option<FeedEditor>,
     /// Delete feed is waiting for its confirmation.
     pub confirm_delete: bool,

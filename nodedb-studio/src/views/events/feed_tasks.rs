@@ -41,8 +41,14 @@ pub async fn select(mut ui: Signal<FeedsUi>, backend: Rc<dyn Backend>, id: Strin
     }
 }
 
+/// Mark a tail as opening, unless one already is. Call in the click
+/// handler, before the task spawns: two opens share one group.
+pub fn claim_start(mut ui: Signal<FeedsUi>) -> bool {
+    !std::mem::replace(&mut ui.write().opening, true)
+}
+
 /// Open a Studio observation session on `feed`, reading from `start`, and
-/// start the tail.
+/// start the tail. Ends the opening `claim_start` marked.
 pub async fn start_tail(
     mut ui: Signal<FeedsUi>,
     backend: Rc<dyn Backend>,
@@ -74,6 +80,7 @@ pub async fn start_tail(
             ui.write().notice = Some(Notice::err(format!("Could not start the tail: {e}")));
         }
     }
+    ui.write().opening = false;
 }
 
 /// Close Studio's session. The feed keeps delivering.
@@ -263,6 +270,39 @@ mod tests {
         use_drop(move || *epoch.write() += 1);
         use_tail_cleanup();
         rsx! {}
+    }
+
+    /// One open at a time: two opens share one group. A Start waits until
+    /// the open before it ends, failed or not.
+    #[tokio::test]
+    async fn a_start_waits_until_the_open_before_it_ends() {
+        let mock = Rc::new(MockConnectionService::ready());
+        let old = mock
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("opens");
+        let backend: Rc<dyn Backend> = mock.clone();
+        let mut dom = VirtualDom::new_with_props(
+            App,
+            Root {
+                backend: backend.clone(),
+                session: old,
+            },
+        );
+        dom.rebuild_in_place();
+        let ui = dom
+            .in_scope(ScopeId::APP, consume_context::<EventsUi>)
+            .feeds;
+        for feed in ["feed_01", "no_such_feed"] {
+            assert!(dom.in_runtime(|| claim_start(ui)), "the first start");
+            assert!(!dom.in_runtime(|| claim_start(ui)), "a second start");
+            let backend = backend.clone();
+            dom.in_runtime(|| {
+                spawn_forever(start_tail(ui, backend, feed.into(), TailStart::Now));
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(50), dom.wait_for_work()).await;
+            assert!(!ui.peek().opening, "{feed}: the open ended");
+        }
     }
 
     /// The studio closes while a new tail waits for the old one to stop.
