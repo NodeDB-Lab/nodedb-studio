@@ -113,10 +113,20 @@ pub(in crate::services::nodedb) fn no_plan() -> StudioError {
 }
 
 /// Refuses `sql` when it holds `EXPLAIN` of a statement that bears a
-/// secret.
+/// secret, or such a statement as history keeps it: the server would get
+/// `<redacted>` in place of the secret.
 pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), StudioError> {
-    if secret_statements(sql).any(|(_, _, explain)| explain) {
-        return Err(no_plan());
+    for (stmt, _, explain) in secret_statements(sql) {
+        if explain {
+            return Err(no_plan());
+        }
+        if stmt.contains(REDACTED.trim_start()) {
+            return Err(StudioError::Refused {
+                reason: "This is the history copy of the statement, with its secret \
+                         removed. Type the statement again with its secret, then run it."
+                    .to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -148,6 +158,12 @@ mod tests {
     fn only_a_user_or_credential_statement_is_redacted_or_refused() {
         // (typed, what history keeps, refused before sending)
         let cases = [
+            // A history entry run again.
+            (
+                "ALTER USER bob <redacted>",
+                "ALTER USER bob <redacted>",
+                true,
+            ),
             (
                 "EXPLAIN ALTER USER bob SET PASSWORD hunter2",
                 "EXPLAIN ALTER USER bob <redacted>",

@@ -1080,8 +1080,12 @@ mod tests {
         // What Rerun sends: the history entry, with its secret redacted.
         let recalled = redacted(&format!("ALTER USER {user} SET PASSWORD 'other'"));
         assert!(recalled.ends_with("<redacted>"), "{recalled}");
-        let refused = svc.console_run(Protocol::Sql, "", &recalled).await;
-        assert!(refused.is_err(), "{refused:?}");
+        let again = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("again"));
+        let refused = svc
+            .console_run(Protocol::Sql, "", &recalled)
+            .await
+            .map(|_| ());
+        assert!(again(&refused), "{refused:?}");
         let refused = svc
             .run_query(&QueryRequest {
                 sql: recalled,
@@ -1090,8 +1094,9 @@ mod tests {
                 page: 0,
                 page_size: 10,
             })
-            .await;
-        assert!(refused.is_err(), "{refused:?}");
+            .await
+            .map(|_| ());
+        assert!(again(&refused), "{refused:?}");
         // 0.7.0 repeats an unquoted password in its error: Studio withholds it.
         let typed = format!("ALTER USER {user} SET PASSWORD hunter9secret");
         let refused = svc.console_run(Protocol::Sql, "", &typed).await;
