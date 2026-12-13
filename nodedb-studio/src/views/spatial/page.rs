@@ -11,6 +11,8 @@ use crate::models::spatial::{GeoSource, RasterSource, SourceRef, SpatialSetup};
 use crate::routes::Route;
 use crate::routes::tabs::SpatialTab;
 use crate::services::backend::Backend;
+use crate::state::caps::spatial::{offers_raster, spatial_tab, spatial_tabs};
+use crate::state::gates::use_caps;
 use crate::state::spatial::SpatialUi;
 use crate::views::spatial::actions::TabActions;
 use crate::views::spatial::analyze::AnalyzeTab;
@@ -39,6 +41,9 @@ pub fn SpatialPage(tab: SpatialTab) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
     let ui = use_context::<SpatialUi>();
+    let caps = use_caps();
+    // A route to a tab this server cannot serve shows the first offered one.
+    let tab = spatial_tab(tab, caps.as_ref());
 
     let mut setup_read = {
         let backend = backend.clone();
@@ -61,7 +66,7 @@ pub fn SpatialPage(tab: SpatialTab) -> Element {
 
     rsx! {
         RouteTabs {
-            items: tab_items(SpatialTab::ALL, |t| t.label(), |tab| Route::Spatial { tab }),
+            items: tab_items(&spatial_tabs(caps.as_ref()), |t| t.label(), |tab| Route::Spatial { tab }),
             current: Route::Spatial { tab },
             actions: rsx! { TabActions { tab, setup: setup.clone() } },
         }
@@ -78,7 +83,11 @@ pub fn SpatialPage(tab: SpatialTab) -> Element {
                     Ico { icon: Icon::Map, size: 24 }
                     h2 { "No spatial data" }
                     p {
-                        "This database has no collection with a geometry field and no georeferenced array. Add a geometry field in the Designer, and it appears here."
+                        if offers_raster(caps.as_ref()) {
+                            "This database has no collection with a geometry field and no georeferenced array. Add a geometry field in the Designer, and it appears here."
+                        } else {
+                            "This database has no collection with a geometry field. Add a geometry field in the Designer, and it appears here."
+                        }
                     }
                 }
             }

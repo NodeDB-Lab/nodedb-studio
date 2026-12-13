@@ -15,7 +15,9 @@ use crate::routes::Route;
 use crate::routes::tabs::VectorTab;
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
+use crate::state::caps::vector::vector_caps;
 use crate::state::designer::{DesignerState, Target};
+use crate::state::gates::use_caps;
 use crate::state::preferences::Preferences;
 use crate::state::vector::VectorUi;
 use crate::state::workspace::Surface;
@@ -34,6 +36,7 @@ pub fn IndexTab(target: VectorTarget) -> Element {
     let mut designer = use_context::<Signal<DesignerState>>();
     let nav = use_navigator();
     let mut epoch = ui.index_epoch;
+    let index_edits = vector_caps(use_caps().as_ref()).index_edits;
 
     let mut read = {
         let backend = backend.clone();
@@ -98,7 +101,7 @@ pub fn IndexTab(target: VectorTarget) -> Element {
                                 if refreshing { "Refreshing. This is the previous snapshot." } else { "{snapshot.clone().unwrap_or_default()}" }
                             }
                         }
-                        if let Coverage::Incomplete { answered, total } = s.coverage {
+                        if let Some(Coverage::Incomplete { answered, total }) = s.coverage {
                             div { class: "callout warn", role: "status",
                                 Ico { icon: Icon::TriangleAlert, size: 16 }
                                 span { "Incomplete: {answered} of {total} shards answered. These counts are partial, not collection totals." }
@@ -117,7 +120,8 @@ pub fn IndexTab(target: VectorTarget) -> Element {
                 if let Some(s) = status {
                     DefinitionBody {
                         definition: s.definition.clone(),
-                        index: s.index.clone(),
+                        // No Designer link where the server takes no index edits.
+                        index: s.index.clone().filter(|_| index_edits),
                         on_edit: move |name: String| {
                             designer.write().select(Target::Index(name));
                             nav.push(Route::Designer {});

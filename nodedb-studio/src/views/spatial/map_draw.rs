@@ -195,6 +195,8 @@ mod tests {
                 })
                 .collect(),
             matching: points.len() as u64,
+            undrawn: 0,
+            error: None,
         }
     }
 

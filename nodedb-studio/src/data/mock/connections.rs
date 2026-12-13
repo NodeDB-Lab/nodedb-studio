@@ -29,11 +29,13 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         credentials: true,
         explain_analyze: true,
         timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::all(),
+        vector_caps: crate::state::caps::vector::VectorCaps::all(),
         jobs: crate::state::caps::jobs::JobsCaps::all(),
         streams: crate::state::caps::streams::StreamsCaps::all(),
         search_caps: crate::state::caps::search::SearchCaps::all(),
         cluster_caps: crate::state::caps::cluster::ClusterCaps::all(),
         graph_caps: crate::state::caps::graph::GraphCaps::all(),
+        spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
     }
 }
 

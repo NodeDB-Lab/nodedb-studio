@@ -39,7 +39,9 @@ pub fn TargetBar(setup: VectorSetup, target: VectorTarget) -> Element {
                 }
             }
             span { class: "toolbar-note",
-                "{target.dimensions} dimensions · {target.metric.label()}"
+                {target.dimensions.map_or_else(|| "Dimensions not reported".to_string(), |d| format!("{d} dimensions"))}
+                " · "
+                {target.metric.map_or("metric not reported", |m| m.label())}
             }
         }
     }

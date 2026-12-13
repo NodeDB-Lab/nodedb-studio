@@ -84,7 +84,7 @@ fn sources(overlay: &Overlay) -> Vec<GeoSource> {
                 label_field,
                 srid,
                 storage: c.profile.storage_label().to_string(),
-                ordinates: "XY".to_string(),
+                ordinates: Some("XY".to_string()),
                 geometry_count: Some(shapes.len() as u64),
                 record_count: Some(records.len() as u64),
                 extent,

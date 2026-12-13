@@ -7,6 +7,8 @@
 //! measures on the CRS ellipsoid, so a server answer can differ by a few
 //! tenths of a percent.
 
+use nodedb_types::geometry::Geometry;
+
 /// Mean Earth radius in metres.
 pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
@@ -133,6 +135,25 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// A stored geometry as a shape, longitude first. `None` for a kind
+    /// Studio does not draw. Z and M are dropped.
+    pub fn of_geometry(g: &Geometry) -> Option<Shape> {
+        match g {
+            Geometry::Point { coordinates } => Some(Shape::Point(coordinates[0], coordinates[1])),
+            Geometry::Polygon { coordinates } => Some(Shape::Polygon(
+                coordinates
+                    .iter()
+                    .map(|ring| ring.iter().map(|c| (c[0], c[1])).collect())
+                    .collect(),
+            )),
+            Geometry::LineString { .. }
+            | Geometry::MultiPoint { .. }
+            | Geometry::MultiLineString { .. }
+            | Geometry::MultiPolygon { .. }
+            | Geometry::GeometryCollection { .. } => None,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Shape::Point(..) => "Point",

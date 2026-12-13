@@ -195,7 +195,7 @@ mod tests {
             .vector_index_status("articles", "embedding")
             .await
             .expect("status");
-        assert_eq!(s.counts.live(), 1_108_492);
+        assert_eq!(s.counts.live, 1_108_492);
     }
 
     #[tokio::test]

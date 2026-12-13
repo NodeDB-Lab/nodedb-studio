@@ -10,5 +10,7 @@ pub mod cluster;
 pub mod graph;
 pub mod jobs;
 pub mod search;
+pub mod spatial;
 pub mod streams;
 pub mod timeseries;
+pub mod vector;

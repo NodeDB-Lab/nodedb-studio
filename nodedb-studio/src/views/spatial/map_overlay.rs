@@ -252,6 +252,8 @@ pub fn Caption(source: GeoSource, hover: Signal<Option<(f64, f64)>>) -> Element 
     let loaded = page.map_or(0, |p| p.features.len());
     let capped = page.is_some_and(LayerPage::capped);
     let matching = page.map_or(0, |p| p.matching);
+    let undrawn = page.map_or(0, |p| p.undrawn);
+    let failed = page.is_some_and(|p| p.error.is_some());
     let reading = m.pending.is_some();
     let moved = m.moved;
     let has_page = page.is_some();
@@ -263,6 +265,8 @@ pub fn Caption(source: GeoSource, hover: Signal<Option<(f64, f64)>>) -> Element 
                     "Reading features…"
                 } else if !has_page {
                     "No features read yet"
+                } else if failed {
+                    "{source.source.collection} was not read"
                 } else {
                     "{thousands(in_view as u64)} {source.source.collection} in view"
                     span { class: "sep", "·" }
@@ -275,6 +279,10 @@ pub fn Caption(source: GeoSource, hover: Signal<Option<(f64, f64)>>) -> Element 
                     if capped {
                         span { class: "sep", "·" }
                         "limited to {thousands(u64::from(RENDER_LIMIT))} of {thousands(matching)} in the box"
+                    }
+                    if undrawn > 0 {
+                        span { class: "sep", "·" }
+                        "{thousands(undrawn)} not drawn: Studio draws points and polygons"
                     }
                 }
                 if moved {

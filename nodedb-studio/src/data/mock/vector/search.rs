@@ -5,8 +5,7 @@
 //! match.
 
 use crate::data::mock::vector::corpus::{
-    COLLECTION, DIMENSIONS, FIELD, INDEX, RESIDENT, REVISION, id_of, meta, n_of, resident,
-    vector_of,
+    COLLECTION, DIMENSIONS, FIELD, INDEX, RESIDENT, id_of, meta, n_of, resident, vector_of,
 };
 use crate::models::vector::{Neighbor, NeighborRequest, NeighborResult, QuerySource};
 use crate::services::error::StudioError;
@@ -101,15 +100,14 @@ pub fn search(req: &NeighborRequest) -> Result<NeighborResult, StudioError> {
                 rank: i as u32 + 1,
                 id: id_of(n),
                 distance: distance.max(0.0),
-                title: m.title,
-                excerpt: m.body,
+                title: Some(m.title),
+                excerpt: Some(m.body),
             }
         })
         .collect();
     Ok(NeighborResult {
         request: req.clone(),
         neighbors,
-        revision: REVISION,
     })
 }
 

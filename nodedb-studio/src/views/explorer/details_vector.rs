@@ -11,7 +11,9 @@ use crate::models::schema::{CollectionSchema, IndexDef, TextIndex};
 use crate::models::search::{SearchMode, VectorInput};
 use crate::routes::Route;
 use crate::routes::tabs::VectorTab;
+use crate::state::caps::vector::vector_caps;
 use crate::state::explorer::{CollectionTab, RecordView};
+use crate::state::gates::use_caps;
 use crate::state::preferences::Preferences;
 use crate::state::search::SearchUi;
 use crate::views::explorer::cells::{text_label, time_label};
@@ -86,6 +88,8 @@ pub fn VectorTabBody(schema: CollectionSchema, record: Record) -> Element {
     let prefs = use_context::<Signal<Preferences>>();
     let mut full = use_signal(|| false);
     let search = try_use_context::<SearchUi>();
+    // A server that cannot sample an index has no Projection tab.
+    let projection = vector_caps(use_caps().as_ref()).projection;
     let Some(vector) = schema.vector.clone() else {
         return rsx! {};
     };
@@ -159,11 +163,13 @@ pub fn VectorTabBody(schema: CollectionSchema, record: Record) -> Element {
                         },
                     }
                 }
-                OpenLink {
-                    route: Route::Vector { tab: VectorTab::Projection },
-                    label: "Open projection".to_string(),
-                    icon: Icon::GitFork,
-                    class: "btn block".to_string(),
+                if projection {
+                    OpenLink {
+                        route: Route::Vector { tab: VectorTab::Projection },
+                        label: "Open projection".to_string(),
+                        icon: Icon::GitFork,
+                        class: "btn block".to_string(),
+                    }
                 }
             }
         }

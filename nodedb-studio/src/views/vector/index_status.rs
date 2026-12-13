@@ -9,13 +9,13 @@ use crate::models::vector::index::{Coverage, IndexStatus, estimate, percent};
 
 #[component]
 pub fn StatusBody(status: IndexStatus) -> Element {
-    let partial = matches!(status.coverage, Coverage::Incomplete { .. });
+    let partial = matches!(status.coverage, Some(Coverage::Incomplete { .. }));
     let live_label = if partial {
         "Live vectors (partial)"
     } else {
         "Live vectors"
     };
-    let live = thousands(status.counts.live());
+    let live = thousands(status.counts.live);
     let segments = status.sealed_segments.text(|n| n.to_string());
     let memory = status.memory_bytes.text(estimate);
     let disk = status.disk_bytes.text(estimate);
@@ -46,7 +46,7 @@ pub fn StatusBody(status: IndexStatus) -> Element {
                     tr { th { scope: "row", "Sealed vectors" } td { "{thousands(c.sealed)}" } }
                     tr { th { scope: "row", "Growing vectors" } td { "{thousands(c.growing)}" } }
                     tr { th { scope: "row", "Tombstoned vectors" } td { "{thousands(c.tombstoned)}" } }
-                    tr { th { scope: "row", "Tombstone ratio" } td { "{percent(c.tombstone_ratio())}" } }
+                    tr { th { scope: "row", "Tombstone ratio" } td { "{percent(c.tombstone_ratio)}" } }
                 }
             }
             p { class: "vec-note", "Sealed and growing counts include tombstoned vectors." }
