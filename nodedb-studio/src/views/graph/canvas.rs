@@ -141,7 +141,10 @@ pub fn GraphCanvas(
                                 if on { " picked" } else { "" },
                                 if hot { " hot" } else { "" },
                             );
-                            let label = format!("{} {}, {}", n.kind.label(), n.label, n.sub);
+                            let label = match n.kind {
+                                Some(k) => format!("{} {}, {}", k.label(), n.label, n.sub),
+                                None => n.label.clone(),
+                            };
                             rsx! {
                                 g {
                                     key: "{n.path}",
@@ -175,14 +178,16 @@ pub fn GraphCanvas(
                     }
                 }
             }
-            div { class: "graph-legend",
-                for k in kinds.iter() {
-                    span { key: "{k.label()}", class: "legend-item",
-                        LegendShape { kind: *k }
-                        if counts {
-                            {format!("{} ({})", k.label(), graph.nodes.iter().filter(|n| n.kind == *k).count())}
-                        } else {
-                            "{k.label()}"
+            if !kinds.is_empty() {
+                div { class: "graph-legend",
+                    for k in kinds.iter() {
+                        span { key: "{k.label()}", class: "legend-item",
+                            LegendShape { kind: *k }
+                            if counts {
+                                {format!("{} ({})", k.label(), graph.nodes.iter().filter(|n| n.kind == Some(*k)).count())}
+                            } else {
+                                "{k.label()}"
+                            }
                         }
                     }
                 }

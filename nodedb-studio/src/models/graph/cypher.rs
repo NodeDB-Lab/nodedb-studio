@@ -25,6 +25,8 @@ pub enum CypherError {
     Expected { expected: String, found: String },
     #[error("unterminated string")]
     UnterminatedString,
+    #[error(r"`\{0}` is not an escape: write `\\` for a backslash")]
+    BadEscape(char),
     #[error("unexpected character `{0}`")]
     Unexpected(char),
     #[error("`{0}` is not a node in the pattern")]
@@ -491,6 +493,12 @@ mod tests {
 
     #[test]
     fn a_string_with_a_quote_survives_display_and_parse() {
+        for text in [r"name = 'C:\temp'", r"name = 'a\nb'"] {
+            let e = parse_filter(text, "u").expect_err(text).to_string();
+            assert!(e.contains(r"write `\\`"), "{e}");
+        }
+        let c = parse_filter(r#"name = 'C:\\temp \"x\"'"#, "u").expect("parses");
+        assert_eq!(c[0].value, Literal::Str(r#"C:\temp "x""#.into()));
         let c = parse_filter("name = 'O\\'Neil'", "u").expect("parses");
         assert_eq!(c[0].value, Literal::Str("O'Neil".into()));
         let again = parse_filter(&format!("name = {}", c[0].value), "u").expect("parses");

@@ -297,25 +297,25 @@ pub fn layout(graph: &GraphResult, kind: LayoutKind) -> Vec<Placed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::graph::{Degree, GraphEdge, GraphNode, NodeKind, Relation};
+    use crate::models::graph::{Degree, GraphEdge, GraphNode, NodeKind};
 
     fn node(path: &str) -> GraphNode {
         GraphNode {
             path: path.into(),
-            kind: NodeKind::User,
+            kind: Some(NodeKind::User),
             name: None,
-            properties: Vec::new(),
-            degree: Degree::default(),
+            properties: Some(Vec::new()),
+            degree: Some(Degree::default()),
         }
     }
 
     fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
         GraphEdge {
             id: id.into(),
-            relation: Relation::Posted,
+            relation: "POSTED".into(),
             from: from.into(),
             to: to.into(),
-            properties: Vec::new(),
+            properties: Some(Vec::new()),
         }
     }
 

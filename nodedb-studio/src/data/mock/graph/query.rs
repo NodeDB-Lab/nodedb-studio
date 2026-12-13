@@ -5,9 +5,7 @@ use super::store::StoredGraph;
 use super::{commerce, eval, rag, social};
 use crate::models::graph::cypher::parse;
 use crate::models::graph::rag::{RagRequest, RagResult};
-use crate::models::graph::{
-    GraphBinding, GraphPath, GraphResult, NodeKind, PathSet, paths_to_kind,
-};
+use crate::models::graph::{GraphBinding, GraphPath, GraphResult, PathSet, paths_to};
 use crate::services::error::StudioError;
 
 /// Paths a search returns at most.
@@ -78,13 +76,15 @@ pub fn expand_node(binding: &str, path: &str, limit: usize) -> Result<GraphResul
 pub fn find_paths(
     binding: &str,
     from: &str,
-    to: NodeKind,
+    to: &str,
     max_hops: usize,
 ) -> Result<PathSet, StudioError> {
     let graph = stored(binding)?;
-    graph.node(from).ok_or_else(|| missing(from))?;
+    for end in [from, to] {
+        graph.node(end).ok_or_else(|| missing(end))?;
+    }
     let whole = graph.whole();
-    let paths: Vec<GraphPath> = paths_to_kind(&whole, from, to, max_hops)
+    let paths: Vec<GraphPath> = paths_to(&whole, from, max_hops, |n| n.path == to)
         .into_iter()
         .take(MAX_PATHS)
         .collect();
@@ -117,6 +117,7 @@ pub fn search(request: &RagRequest) -> Result<RagResult, StudioError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::graph::Relation;
 
     #[test]
     fn bindings_carry_the_design_totals() {
@@ -139,17 +140,27 @@ mod tests {
             paths.dedup();
             assert_eq!(paths.len(), g.nodes.len(), "{name}: node paths repeat");
             for e in &g.edges {
-                let (from, to) = e.relation.ends();
+                let (from, to) = Relation::from_label(&e.relation).expect("known").ends();
                 assert_eq!(
-                    g.node(&e.from).map(|n| n.kind),
+                    g.node(&e.from).and_then(|n| n.kind),
                     Some(from),
                     "{name} {}",
                     e.id
                 );
-                assert_eq!(g.node(&e.to).map(|n| n.kind), Some(to), "{name} {}", e.id);
+                assert_eq!(
+                    g.node(&e.to).and_then(|n| n.kind),
+                    Some(to),
+                    "{name} {}",
+                    e.id
+                );
                 assert!(g.binding.relations.contains(&e.relation));
             }
-            assert!(g.nodes.iter().all(|n| g.binding.kinds.contains(&n.kind)));
+            let kinds = g.binding.kinds.as_ref().expect("the fixtures name them");
+            assert!(
+                g.nodes
+                    .iter()
+                    .all(|n| n.kind.is_some_and(|k| kinds.contains(&k)))
+            );
         }
     }
 
@@ -181,12 +192,13 @@ mod tests {
 
     #[test]
     fn paths_to_a_topic_run_shortest_first() {
-        let set = find_paths("social_graph", "users/u44182", NodeKind::Topic, 3).expect("paths");
+        let set = find_paths("social_graph", "users/u44182", "topics/databases", 3).expect("paths");
         assert_eq!(
             set.paths[0].nodes,
             ["users/u44182", "posts/p8281", "topics/databases"]
         );
         assert!(set.paths.len() >= 3, "two direct and one through a follow");
+        assert!(find_paths("social_graph", "users/u44182", "topics/nope", 3).is_err());
         assert!(set.paths.windows(2).all(|w| w[0].hops() <= w[1].hops()));
         for p in &set.paths {
             assert!(p.nodes.iter().all(|n| set.graph.node(n).is_some()));

@@ -77,16 +77,16 @@ struct Resolved {
 /// Check every label and type against the binding, before any matching.
 fn resolve(graph: &StoredGraph, p: &Pattern) -> Result<Resolved, StudioError> {
     let name = &graph.binding.name;
+    let held: Vec<NodeKind> = graph.binding.kinds.iter().flatten().copied().collect();
     let mut kinds = Vec::new();
     for n in &p.nodes {
         kinds.push(match &n.label {
             None => None,
             Some(l) => {
                 let kind = NodeKind::from_label(l)
-                    .filter(|k| graph.binding.kinds.contains(k))
+                    .filter(|k| held.contains(k))
                     .ok_or_else(|| {
-                        let known: Vec<&str> =
-                            graph.binding.kinds.iter().map(|k| k.label()).collect();
+                        let known: Vec<&str> = held.iter().map(|k| k.label()).collect();
                         syntax(format!(
                             "{name} has no `{l}` nodes. It holds {}.",
                             known.join(", ")
@@ -102,13 +102,11 @@ fn resolve(graph: &StoredGraph, p: &Pattern) -> Result<Resolved, StudioError> {
             None => None,
             Some(r) => {
                 let rel = Relation::from_label(r)
-                    .filter(|x| graph.binding.relations.contains(x))
+                    .filter(|x| graph.binding.relations.iter().any(|l| l == x.label()))
                     .ok_or_else(|| {
-                        let known: Vec<&str> =
-                            graph.binding.relations.iter().map(|r| r.label()).collect();
                         syntax(format!(
                             "{name} has no `{r}` relationships. It holds {}.",
-                            known.join(", ")
+                            graph.binding.relations.join(", ")
                         ))
                     })?;
                 Some(rel)
@@ -130,7 +128,7 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn node_ok(&self, i: usize, node: &GraphNode) -> bool {
         let pat: &NodePattern = &self.p.nodes[i];
-        if self.r.kinds[i].is_some_and(|k| k != node.kind) {
+        if self.r.kinds[i].is_some_and(|k| Some(k) != node.kind) {
             return false;
         }
         let id = Value::String(node.id().to_string());
@@ -154,7 +152,7 @@ impl Walk<'_> {
             .edges
             .iter()
             .enumerate()
-            .filter(|(_, e)| rel.is_none_or(|r| r == e.relation))
+            .filter(|(_, e)| rel.is_none_or(|r| r.label() == e.relation))
             .filter_map(|(ei, e)| {
                 let (near, far) = match hop.way {
                     Way::Out => (&e.from, &e.to),
@@ -280,7 +278,7 @@ mod tests {
     fn the_design_query_returns_eight_nodes_and_eight_edges() {
         let r = query(&social::graph(), DESIGN, 50).expect("runs");
         assert_eq!((r.nodes.len(), r.edges.len()), (8, 8));
-        let kinds = |k: NodeKind| r.nodes.iter().filter(|n| n.kind == k).count();
+        let kinds = |k: NodeKind| r.nodes.iter().filter(|n| n.kind == Some(k)).count();
         assert_eq!(
             (
                 kinds(NodeKind::User),
@@ -299,7 +297,7 @@ mod tests {
         let text = "MATCH (u:Users)-[:PURCHASED]->(o:Orders)\nWHERE u.status = 'active' AND o.total > 100\nRETURN u, o\nLIMIT 100";
         let r = query(&commerce::graph(), text, 100).expect("runs");
         assert_eq!((r.nodes.len(), r.edges.len()), (8, 4));
-        assert!(r.edges.iter().all(|e| e.relation == Relation::Purchased));
+        assert!(r.edges.iter().all(|e| e.relation == "PURCHASED"));
         assert!(r.node("orders/o103").is_none(), "89.50 is under the filter");
     }
 

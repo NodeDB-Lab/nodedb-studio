@@ -4,6 +4,7 @@ mod builder;
 mod builder_form;
 mod canvas;
 mod cypher;
+mod facts;
 mod glyphs;
 mod inspector;
 mod page;

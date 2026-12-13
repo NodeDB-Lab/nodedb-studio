@@ -10,10 +10,15 @@ use dioxus::prelude::*;
 use crate::models::graph::builder::BuilderForm;
 use crate::models::graph::layout::LayoutKind;
 use crate::models::graph::rag::{RagRequest, RagSetup, RagSource};
-use crate::models::graph::{GraphPath, GraphResult, NodeKind, paths_to_kind};
+use crate::models::graph::{GraphPath, GraphResult, NodeKind, paths_to};
+use crate::state::caps::graph::graph_caps;
+use crate::state::gates::use_caps;
 
 /// The query the Cypher tab opens with.
 pub const DEFAULT_CYPHER: &str = "MATCH (u:User)-[:POSTED]->(p:Post)\n      -[:TAGGED]->(t:Topic {name: \"databases\"})\nWHERE u.country = \"MY\"\nRETURN u, p, t\nLIMIT 50";
+
+/// The query the Cypher tab opens with on a server: it names no label.
+pub const FIRST_CYPHER: &str = "MATCH (a)-->(b)\nRETURN a, b\nLIMIT 50";
 
 /// The binding each tab opens on.
 pub const SOCIAL: &str = "social_graph";
@@ -63,6 +68,9 @@ pub struct CanvasState {
     pub zoom: u16,
     pub notice: Option<Notice>,
     pub busy: bool,
+    /// Which run the canvas shows. An Expand or Find paths that ends after
+    /// the next run began belongs to the old one and is dropped.
+    pub run: u32,
 }
 
 pub const ZOOM_STEP: u16 = 25;
@@ -80,6 +88,7 @@ impl Default for CanvasState {
             zoom: 100,
             notice: None,
             busy: false,
+            run: 0,
         }
     }
 }
@@ -89,6 +98,7 @@ impl CanvasState {
     pub fn reset(&mut self) {
         *self = Self {
             zoom: self.zoom,
+            run: self.run + 1,
             ..Self::default()
         };
     }
@@ -150,7 +160,7 @@ impl CanvasState {
         }
         let visible = self.visible(result);
         match target_kind(result, &visible, path) {
-            Some(kind) => paths_to_kind(&visible, path, kind, PATH_HOPS),
+            Some(kind) => paths_to(&visible, path, PATH_HOPS, |n| n.kind == Some(kind)),
             None => Vec::new(),
         }
     }
@@ -168,17 +178,22 @@ impl CanvasState {
 /// `None` when `path` is already of that kind, or the run has no edges.
 pub fn target_kind(result: &GraphResult, visible: &GraphResult, path: &str) -> Option<NodeKind> {
     let kind = result.sink_kind()?;
-    visible.node(path).filter(|n| n.kind != kind).map(|_| kind)
+    visible
+        .node(path)
+        .filter(|n| n.kind != Some(kind))
+        .map(|_| kind)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CypherUi {
     pub text: String,
+    /// The graph the user chose. Empty until then on a server: the tab
+    /// offers the first graph it lists.
     pub binding: String,
     pub limit: usize,
     pub layout: LayoutKind,
-    /// The run on screen. The tab opens with the design query already run.
-    pub request: RunRequest,
+    /// The run on screen. `None` before the first run.
+    pub request: Option<RunRequest>,
 }
 
 impl Default for CypherUi {
@@ -188,25 +203,35 @@ impl Default for CypherUi {
             binding: SOCIAL.to_string(),
             limit: 50,
             layout: LayoutKind::Force,
-            request: RunRequest {
+            request: Some(RunRequest {
                 seq: 0,
                 binding: SOCIAL.to_string(),
                 query: DEFAULT_CYPHER.to_string(),
                 limit: 50,
-            },
+            }),
         }
     }
 }
 
 impl CypherUi {
+    /// The tab on a server: a first query to edit, nothing run.
+    fn unopened() -> Self {
+        Self {
+            text: FIRST_CYPHER.to_string(),
+            binding: String::new(),
+            request: None,
+            ..Self::default()
+        }
+    }
+
     /// Run what the editor holds. The caller resets the canvas.
     pub fn run(&mut self) {
-        self.request = RunRequest {
-            seq: self.request.seq + 1,
+        self.request = Some(RunRequest {
+            seq: self.request.as_ref().map_or(0, |r| r.seq) + 1,
             binding: self.binding.clone(),
             query: self.text.clone(),
             limit: self.limit,
-        };
+        });
     }
 }
 
@@ -360,8 +385,13 @@ pub struct GraphUi {
 impl GraphUi {
     /// Create the state and provide it to the tree below the caller.
     pub fn provide() -> Self {
+        let samples = graph_caps(use_caps().as_ref()).samples;
         use_context_provider(|| Self {
-            cypher: Signal::new(CypherUi::default()),
+            cypher: Signal::new(if samples {
+                CypherUi::default()
+            } else {
+                CypherUi::unopened()
+            }),
             cypher_canvas: Signal::new(CanvasState::default()),
             builder: Signal::new(BuilderUi::default()),
             builder_canvas: Signal::new(CanvasState::default()),
@@ -374,25 +404,25 @@ impl GraphUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::graph::{Degree, GraphEdge, GraphNode, Relation};
+    use crate::models::graph::{Degree, GraphEdge, GraphNode};
 
     fn node(path: &str, kind: NodeKind) -> GraphNode {
         GraphNode {
             path: path.into(),
-            kind,
+            kind: Some(kind),
             name: None,
-            properties: Vec::new(),
-            degree: Degree::default(),
+            properties: Some(Vec::new()),
+            degree: Some(Degree::default()),
         }
     }
 
     fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
         GraphEdge {
             id: id.into(),
-            relation: Relation::Posted,
+            relation: "POSTED".into(),
             from: from.into(),
             to: to.into(),
-            properties: Vec::new(),
+            properties: Some(Vec::new()),
         }
     }
 
@@ -488,8 +518,15 @@ mod tests {
     fn a_new_run_is_a_new_request() {
         let mut ui = CypherUi::default();
         ui.run();
-        assert_eq!(ui.request.seq, 1);
-        assert_eq!(ui.request.query, DEFAULT_CYPHER);
+        let r = ui.request.expect("ran");
+        assert_eq!((r.seq, r.query.as_str()), (1, DEFAULT_CYPHER));
+    }
+
+    #[test]
+    fn a_server_tab_opens_with_a_query_that_parses_and_runs_nothing() {
+        let ui = CypherUi::unopened();
+        assert!(ui.request.is_none() && ui.binding.is_empty());
+        assert!(crate::models::graph::cypher::parse(&ui.text).is_ok());
     }
 
     #[test]
@@ -500,7 +537,7 @@ mod tests {
         };
         c.select(Pick::Node("users/u1".into()));
         c.reset();
-        assert_eq!(c.zoom, 150);
+        assert_eq!((c.zoom, c.run), (150, 1));
         assert!(c.pick.is_none());
     }
 

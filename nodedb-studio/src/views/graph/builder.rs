@@ -19,7 +19,9 @@ use crate::state::workspace::Surface;
 use crate::views::graph::builder_form::BuilderForm;
 use crate::views::graph::inspector::{Flavor, GraphInspector};
 use crate::views::graph::result::ResultCanvas;
-use crate::views::graph::toolbar::{BindingSelect, LayoutSelect, Totals, catalog_resource};
+use crate::views::graph::toolbar::{
+    BindingSelect, LayoutSelect, Totals, catalog_resource, use_bindings,
+};
 
 const SURFACE: Surface = Surface::Graph(GraphTab::Builder);
 const BUILD_SIZE: PanelSize = PanelSize::width(360.0, 300.0, 520.0);
@@ -50,6 +52,9 @@ pub fn BuilderTab() -> Element {
     };
     let state = resource_state(&run);
     let catalog = catalog_resource();
+    let listed = use_bindings();
+    let graphs = resource_state(&listed);
+    let bindings = graphs.loaded().cloned().unwrap_or_default();
     let (binding, layout) = {
         let u = ui.read();
         (u.binding.clone(), u.layout)
@@ -61,9 +66,10 @@ pub fn BuilderTab() -> Element {
                 span { class: "toolbar-label", "Source" }
                 BindingSelect {
                     value: binding.clone(),
+                    graphs: graphs.clone(),
                     on_change: move |name: String| ui.write().binding = name,
                 }
-                Totals { binding: binding.clone() }
+                Totals { binding: binding.clone(), bindings: bindings.clone() }
                 div { class: "toolbar-spacer" }
                 LayoutSelect {
                     value: layout,
@@ -76,7 +82,7 @@ pub fn BuilderTab() -> Element {
                     id: "build",
                     title: "Build query",
                     size: BUILD_SIZE,
-                    BuilderForm { ui, canvas }
+                    BuilderForm { ui, canvas, bindings }
                 }
                 ResizeHandle { surface: SURFACE, target: "build", size: BUILD_SIZE, side: Side::Before }
                 Panel {
