@@ -113,3 +113,61 @@ pub fn RebuildSheet(index: String, error: Option<String>) -> Element {
         }
     }
 }
+
+/// Rebuild every index of `collection`, then read its indexes again
+/// whatever the outcome: an unknown outcome can have rebuilt them.
+async fn reindex(mut i: Signal<IndexesUi>, backend: Rc<dyn Backend>, collection: String) {
+    i.write().plan_busy = true;
+    let out = backend.search_reindex(&collection).await;
+    let mut s = i.write();
+    s.plan_busy = false;
+    s.epoch += 1;
+    match out {
+        Ok(_) => {
+            s.plan = None;
+            s.plan_error = None;
+        }
+        Err(e) => s.plan_error = Some(e.to_string()),
+    }
+}
+
+/// Rebuild on a server with no rebuild plan: one statement rebuilds every
+/// index of the collection. Closing the sheet runs nothing.
+#[component]
+pub fn ReindexSheet(collection: String, index: String, error: Option<String>) -> Element {
+    let backend = use_context::<Rc<dyn Backend>>();
+    let ui = use_context::<SearchUi>();
+    let i = ui.indexes;
+    let busy = i.read().plan_busy;
+    rsx! {
+        Sheet {
+            title: format!("Rebuild the indexes of {collection}"),
+            on_close: move |_| edit(i, |s| { s.plan = None; s.plan_error = None; }),
+            width: SheetWidth::Narrow,
+            footer: rsx! {
+                SheetFooter {
+                    error: error.clone(),
+                    hint: Some("Nothing runs until you confirm.".to_string()),
+                    button {
+                        class: "btn",
+                        disabled: busy,
+                        onclick: move |_| edit(i, |s| { s.plan = None; s.plan_error = None; }),
+                        "Cancel"
+                    }
+                    button {
+                        class: "btn primary",
+                        disabled: busy,
+                        onclick: {
+                            let (backend, collection) = (backend.clone(), collection.clone());
+                            move |_| { spawn_forever(reindex(i, backend.clone(), collection.clone())); }
+                        },
+                        if busy { "Rebuilding…" } else { "Rebuild every index" }
+                    }
+                }
+            },
+            p { class: "srch-note-text",
+                "The server rebuilds every index of {collection} from its records, not only {index}. It answers when the rebuild ends, so a large collection takes a while. It reports no progress."
+            }
+        }
+    }
+}

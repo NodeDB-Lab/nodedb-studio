@@ -1,4 +1,5 @@
-//! The Search write: create a full-text index.
+//! The two Search writes: create a full-text index, and rebuild a
+//! collection's indexes.
 //!
 //! NodeDB 0.7.0, checked live over native:
 //! - `CREATE FULLTEXT INDEX ON c (field)` builds the index before it
@@ -8,6 +9,8 @@
 //!   not declare, and on a field that holds numbers. A search on either
 //!   fails later. So on a collection with declared fields Studio offers
 //!   and takes only a declared text field.
+//! - `REINDEX c` rebuilds every index of `c` before it answers. It takes
+//!   a collection, never an index name.
 //!
 //! A statement whose answer is lost has an unknown outcome: the screen
 //! reads the collection again and says so.
@@ -92,6 +95,23 @@ impl NodeDbConnectionService {
                     "The server accepted {what}, but its index list does not show one on `{field}`. Read the indexes again before you try again."
                 )))
             }
+        })
+        .await
+    }
+
+    pub(super) async fn reindex(&self, collection: &str) -> Result<IndexOverview, StudioError> {
+        let _write = self.outside_tx()?;
+        let c = self.client(None)?;
+        self.limited(async {
+            let meta = meta(&c, collection).await?;
+            let what = format!("rebuilding the indexes of {}", meta.collection);
+            send(
+                &c,
+                &format!("REINDEX {}", meta.collection),
+                &meta.collection,
+                &what,
+            )
+            .await
         })
         .await
     }

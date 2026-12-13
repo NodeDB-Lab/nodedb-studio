@@ -2,9 +2,10 @@
 //! use, ranked retrieval, analyzer tests, index definitions, and builds.
 //!
 //! A search is a read. It never changes a collection, an analyzer, or an
-//! index. The writes create a full-text index and rebuild an index. A
-//! rebuild creates a tracked job from a plan the caller reviewed, and the
-//! server refuses a plan whose target revision is no longer the index's.
+//! index. The writes create a full-text index and rebuild indexes. A server
+//! that tracks builds creates a job from a plan the caller reviewed, and
+//! refuses a plan whose target revision is no longer the index's. One that
+//! does not rebuilds a collection's indexes in one statement.
 
 use async_trait::async_trait;
 
@@ -55,6 +56,11 @@ pub trait SearchData {
         collection: &str,
         field: &str,
     ) -> Result<IndexOverview, StudioError>;
+
+    /// Rebuild every index of `collection` from its records, then read its
+    /// indexes back. Returns when the server answers, which can take long:
+    /// start it with `spawn_forever`.
+    async fn search_reindex(&self, collection: &str) -> Result<IndexOverview, StudioError>;
 }
 
 #[cfg(test)]
@@ -262,12 +268,16 @@ mod tests {
         let s =
             AsyncState::from_value(Some(svc.search_start_rebuild("idx_articles_text", 7).await));
         assert!(s.error_message().is_some());
+        assert!(svc.search_reindex("articles").await.is_err());
         assert!(svc.search_create_index("articles", "body").await.is_err());
     }
 
     #[tokio::test]
-    async fn a_second_full_text_index_is_refused() {
+    async fn a_reindex_reads_the_indexes_back_and_a_second_index_is_refused() {
         let svc = MockConnectionService::ready();
+        let o = svc.search_reindex("articles").await.expect("rebuilt");
+        assert_eq!(o, svc.search_indexes("articles").await.expect("read"));
+        assert!(svc.search_reindex("nope").await.is_err());
         let e = svc
             .search_create_index("articles", "body")
             .await

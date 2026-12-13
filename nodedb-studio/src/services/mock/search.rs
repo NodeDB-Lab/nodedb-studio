@@ -90,4 +90,10 @@ impl SearchData for MockConnectionService {
             reason: format!("{collection} has a full-text index already."),
         })
     }
+
+    async fn search_reindex(&self, collection: &str) -> Result<IndexOverview, StudioError> {
+        apply_one(self.behavior, || ()).await?;
+        // A rebuild changes no definition.
+        mock::search_indexes(collection)
+    }
 }

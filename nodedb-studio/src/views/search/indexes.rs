@@ -22,7 +22,7 @@ use crate::views::search::index_details::DetailsBody;
 use crate::views::search::index_history::HistoryBody;
 use crate::views::search::index_list::IndexListBody;
 use crate::views::search::page::resolve;
-use crate::views::search::rebuild_sheet::RebuildSheet;
+use crate::views::search::rebuild_sheet::{RebuildSheet, ReindexSheet};
 use crate::views::search::run_sheet::RunSheet;
 
 const SURFACE: Surface = Surface::Search(SearchTab::Indexes);
@@ -163,7 +163,11 @@ pub fn IndexesTab(setup: SearchSetup) -> Element {
             RunSheet { id }
         }
         if let Some(index) = ui_state.plan.clone() {
-            RebuildSheet { index, error: ui_state.plan_error.clone() }
+            if reports {
+                RebuildSheet { index, error: ui_state.plan_error.clone() }
+            } else if let Some(collection) = collection.clone() {
+                ReindexSheet { collection, index, error: ui_state.plan_error.clone() }
+            }
         }
     }
 }

@@ -96,6 +96,17 @@ pub fn DetailsBody(index: Option<SearchIndex>, tab: IndexTab) -> Element {
                         Ico { icon: Icon::Play, size: 16 }
                         "Preview rebuild"
                     }
+                } else {
+                    button {
+                        class: "btn",
+                        title: "Rebuild every index of this collection. Nothing runs until you confirm.",
+                        onclick: {
+                            let name = name.clone();
+                            move |_| edit(i, |s| { s.plan = Some(name.clone()); s.plan_error = None; })
+                        },
+                        Ico { icon: Icon::Play, size: 16 }
+                        "Rebuild"
+                    }
                 }
             }
             div { class: "srch-details-link",

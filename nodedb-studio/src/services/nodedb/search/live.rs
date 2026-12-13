@@ -282,3 +282,32 @@ async fn live_search_create_index_makes_a_collection_searchable() {
     // index on a collection that does not exist.
     assert!(matches!(e, StudioError::NotFound(_)), "{e}");
 }
+
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_search_reindex_rebuilds_a_collection() {
+    let svc = live().await;
+    seed(&svc).await;
+    let before = ids(&svc
+        .search_run(&request(ART, "distributed database"))
+        .await
+        .expect("before"))
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let o = svc.search_reindex(ART).await.expect("rebuilt");
+    let names: Vec<&str> = o.indexes.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, [format!("{ART}_body")]);
+    let after = svc
+        .search_run(&request(ART, "distributed database"))
+        .await
+        .expect("after");
+    assert_eq!(ids(&after), before);
+    let e = svc
+        .search_reindex("studio_probe_s_missing")
+        .await
+        .expect_err("no collection");
+    // Studio reads the collection first, so the server never takes an
+    // index on a collection that does not exist.
+    assert!(matches!(e, StudioError::NotFound(_)), "{e}");
+}
