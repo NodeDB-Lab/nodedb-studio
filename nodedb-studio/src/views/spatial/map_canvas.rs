@@ -85,7 +85,7 @@ pub fn MapCanvas(setup: SpatialSetup, source: GeoSource) -> Element {
         MapTool::Select | MapTool::Pan => "pan",
         MapTool::Rectangle | MapTool::Polygon | MapTool::Measure => "draw",
     };
-    let error = m.error.clone();
+    let errors = m.read_errors();
     let (selected, result, draft, measure) = (
         m.selected.clone(),
         m.result.clone().filter(|_| m.visible("result")),
@@ -207,10 +207,14 @@ pub fn MapCanvas(setup: SpatialSetup, source: GeoSource) -> Element {
                     },
                 }
                 ChipBar { source: source.clone() }
-                if let Some(e) = error {
+                if !errors.is_empty() {
                     div { class: "callout err sp-error", role: "alert",
                         Ico { icon: Icon::CircleAlert, size: 16 }
-                        span { "{e} The last result stays on the map." }
+                        div { class: "callout-body",
+                            for e in errors.iter() {
+                                span { key: "{e}", "{e}" }
+                            }
+                        }
                     }
                 }
                 Controls { setup: setup.clone(), source: source.clone() }

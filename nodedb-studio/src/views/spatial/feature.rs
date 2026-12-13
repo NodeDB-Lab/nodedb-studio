@@ -30,8 +30,10 @@ fn unknown_or(v: Option<String>) -> String {
 }
 
 fn kind_text(shape: &Shape, source: Option<&GeoSource>) -> String {
-    let ordinates = source.map_or("XY", |s| s.ordinates.as_str());
-    format!("{} · {ordinates}", shape.kind())
+    match source.and_then(|s| s.ordinates.as_deref()) {
+        Some(ordinates) => format!("{} · {ordinates}", shape.kind()),
+        None => format!("{} · ordinates unknown", shape.kind()),
+    }
 }
 
 /// The coordinate rows of a shape: longitude and latitude for a point, the
@@ -268,9 +270,7 @@ fn GeometryTab(
         ("Type".to_string(), feature.shape.kind().to_string()),
         (
             "Ordinates".to_string(),
-            source
-                .as_ref()
-                .map_or("XY".to_string(), |s| s.ordinates.clone()),
+            unknown_or(source.as_ref().and_then(|s| s.ordinates.clone())),
         ),
         (
             "SRID".to_string(),
@@ -332,7 +332,7 @@ fn SourceTab(feature: FeatureRef, source: Option<GeoSource>) -> Element {
             "CRS units".to_string(),
             unknown_or(s.srid.and_then(crs_unit).map(str::to_string)),
         ),
-        ("Ordinates".to_string(), s.ordinates.clone()),
+        ("Ordinates".to_string(), unknown_or(s.ordinates.clone())),
         ("Geometries".to_string(), count(s.geometry_count)),
         ("Records".to_string(), count(s.record_count)),
     ];

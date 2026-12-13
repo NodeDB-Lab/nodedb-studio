@@ -151,7 +151,7 @@ mod tests {
             label_field: "name".into(),
             srid: Some(4326),
             storage: String::new(),
-            ordinates: "XY".into(),
+            ordinates: Some("XY".into()),
             geometry_count: None,
             record_count: None,
             extent: None,
