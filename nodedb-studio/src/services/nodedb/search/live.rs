@@ -47,6 +47,7 @@ async fn seed(svc: &NodeDbConnectionService) {
         format!(
             "INSERT INTO {LOOSE} (id, title, body) VALUES ('s1', 'Hello', 'distributed database here'), ('s2', 'Bye', 'cooking pasta')"
         ),
+        format!("INSERT INTO {LOOSE} (id, title, body, n) VALUES ('s3', 'Count', 'no match', 7)"),
         format!("CREATE FULLTEXT INDEX {LOOSE}_body ON {LOOSE} (body)"),
         format!(
             "CREATE COLLECTION {COLS} (id TEXT PRIMARY KEY, body TEXT, n INT) WITH (engine='columnar')"
@@ -288,6 +289,12 @@ async fn live_search_create_index_makes_a_collection_searchable() {
         .await
         .expect_err("no record holds it");
     assert!(e.to_string().contains("No record of"), "{e}");
+    // The index reads text only: a field that holds a number is refused.
+    let e = svc
+        .search_create_index(LOOSE, "n")
+        .await
+        .expect_err("holds no text");
+    assert!(e.to_string().contains("holds text in `n`"), "{e}");
     let e = svc
         .search_create_index("studio_probe_s_missing", "body")
         .await

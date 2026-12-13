@@ -9,8 +9,10 @@
 //!   not declare, and on a field that holds numbers. A search on either
 //!   fails later. So on a collection with declared fields Studio offers
 //!   and takes only a declared text field. A schemaless collection
-//!   declares none: Studio takes a field only when a record holds a value
-//!   in it (`held_sql`), as Studio has no way to drop an index.
+//!   declares none: Studio takes a field only when a record holds text
+//!   in it (`held_sql`), as Studio has no way to drop an index. The index
+//!   reads only a record's top-level string values. `typeof` is `string`
+//!   for those alone: a number, an array or no value reads otherwise.
 //! - `REINDEX c` rebuilds every index of `c`: vector, full-text and
 //!   graph. It answers after the rebuild, or `DeadlineExceeded` at 30 s
 //!   while the rebuild goes on. `REINDEX INDEX fts CONCURRENTLY c`
@@ -25,9 +27,10 @@
 use nodedb_client::NativeClient;
 
 use crate::models::schema::FieldType;
+use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::explorer::records::meta;
+use crate::services::nodedb::explorer::records::{meta, table};
 use crate::services::nodedb::explorer::sql::{Meta, refused};
 use crate::services::nodedb::jobs::write::unanswered;
 use crate::services::nodedb::search::catalog::overview;
@@ -55,15 +58,15 @@ fn create_sql(meta: &Meta, field: &str) -> Result<String, StudioError> {
 }
 
 /// On a collection that declares no field, the statement that finds a
-/// record holding `field`: no row, no such record. `None`: the fields are
-/// declared, so `create_sql` checked it.
+/// record holding text in `field`: no row, no such record. `None`: the
+/// fields are declared, so `create_sql` checked it.
 fn held_sql(meta: &Meta, field: &str) -> Result<Option<String>, StudioError> {
     if meta.schema.typed_headers {
         return Ok(None);
     }
     let f = quoted(field, "field")?;
     Ok(Some(format!(
-        "SELECT {f} FROM {} WHERE {f} IS NOT NULL LIMIT 1",
+        "SELECT {f} FROM {} WHERE typeof({f}) = 'string' LIMIT 1",
         meta.collection
     )))
 }
@@ -102,10 +105,10 @@ impl NodeDbConnectionService {
             let meta = meta(&c, collection).await?;
             let sql = create_sql(&meta, field)?;
             if let Some(held) = held_sql(&meta, field)?
-                && c.query(&held).await?.rows.is_empty()
+                && decode_rows(&table(&c, &held).await?, &[field], |_| Ok(()))?.is_empty()
             {
                 return Err(refused(format!(
-                    "No record of {} holds `{field}`.",
+                    "No record of {} holds text in `{field}`. Add a record with text in it first.",
                     meta.collection
                 )));
             }
@@ -184,7 +187,7 @@ mod tests {
             held_sql(&schemaless(), "Body")
                 .expect("schemaless")
                 .as_deref(),
-            Some("SELECT \"Body\" FROM d WHERE \"Body\" IS NOT NULL LIMIT 1")
+            Some("SELECT \"Body\" FROM d WHERE typeof(\"Body\") = 'string' LIMIT 1")
         );
         assert!(held_sql(&schemaless(), "a\"b").is_err());
     }
