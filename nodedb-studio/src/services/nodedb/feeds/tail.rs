@@ -30,7 +30,7 @@ use crate::services::nodedb::feeds::write::names;
 use crate::services::nodedb::feeds::{decode, runs};
 use crate::services::nodedb::service::{next_id, to_table};
 use crate::services::nodedb::sql::ident;
-use crate::services::nodedb::workbench::conn::STATEMENT_LIMIT;
+use crate::services::nodedb::workbench::conn::CONTROL_LIMIT;
 
 /// One open tail: Studio's consumer group on a feed, and how far it read.
 pub(in crate::services::nodedb) struct Tail {
@@ -198,7 +198,7 @@ impl NodeDbConnectionService {
         Ok((t.feed.clone(), t.group.clone(), t.client.clone()))
     }
 
-    /// Run `call` of tail `id` on its `client` within the statement limit.
+    /// Run `call` of tail `id` on its `client` within the control limit.
     /// Past it the tail ends. Its client leaves the session too: the
     /// dropped call hands its stuck connection back to the client's pool,
     /// and the next caller would wait on it. No other client is dropped.
@@ -208,7 +208,7 @@ impl NodeDbConnectionService {
         client: &Rc<NativeClient>,
         call: impl Future<Output = Result<T, StudioError>>,
     ) -> Result<T, StudioError> {
-        let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
+        let limit = self.answer_limit.get().unwrap_or(CONTROL_LIMIT);
         tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
             self.tails.borrow_mut().remove(&id);
             if let Some(session) = self.session.borrow_mut().as_mut() {
