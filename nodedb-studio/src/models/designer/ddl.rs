@@ -150,6 +150,13 @@ fn index_of(i: &DesignIndex) -> Result<Statement, String> {
 /// The statement that makes `i`, for a preview. What the catalog does not
 /// list is said in a comment, never guessed.
 pub fn index_lines(i: &DesignIndex) -> Vec<String> {
+    if let Some(kind) = &i.declared {
+        return vec![format!(
+            "-- Index {} on {} is {kind}. Studio has no statement for that kind.",
+            i.name,
+            i.fields.join(", ")
+        )];
+    }
     let mut out = Vec::new();
     if i.kind == IndexKind::Secondary && i.unique.is_none() {
         out.push(format!(
@@ -203,14 +210,27 @@ fn create_collection(new: &NewCollection) -> Result<Vec<Statement>, String> {
 }
 
 /// The statements that recreate an applied collection, for the Properties
-/// DDL tab. Generated from the catalog read, not stored by the server.
+/// DDL tab. Generated from the catalog read, not stored by the server. What
+/// Studio does not know is a comment in the server's own words.
 pub fn describe(c: &DesignCollection) -> Vec<String> {
+    let mut out = vec![
+        "-- Not shown: column defaults and other column options, checks, and typeguard checks."
+            .to_string(),
+    ];
+    let (known, unknown): (Vec<_>, Vec<_>) = c.fields.iter().cloned().partition(DesignField::known);
+    out.extend(unknown.iter().map(|f| {
+        format!(
+            "-- Field {} is {}. Studio has no type for it, so the statement leaves it out.",
+            f.name(),
+            f.type_word()
+        )
+    }));
     // A flexible collection can declare columns and have no typeguard.
     let guarded = c.heading.is_some();
-    let mut out = match definition(c.name(), c.profile(), &c.fields, guarded) {
-        Ok(made) => script(&made),
+    match definition(c.name(), c.profile(), &known, guarded) {
+        Ok(made) => out.extend(script(&made)),
         Err(why) => return vec![format!("-- {why}")],
-    };
+    }
     for index in &c.indexes {
         let lines = index_lines(index);
         if !lines.is_empty() {
@@ -222,7 +242,8 @@ pub fn describe(c: &DesignCollection) -> Vec<String> {
 }
 
 fn column(f: &DesignField) -> String {
-    let mut s = format!("{} {}", f.name(), f.ty().ddl());
+    let ty = f.declared.clone().unwrap_or_else(|| f.ty().ddl());
+    let mut s = format!("{} {ty}", f.name());
     if f.primary {
         s.push_str(" PRIMARY KEY");
     } else if f.schema.required {
@@ -258,7 +279,8 @@ fn definition(
             let mut out = vec![create(format!("CREATE COLLECTION {name}"))];
             if !fields.is_empty() {
                 let guards = fields.iter().map(|f| {
-                    let ty = f.ty().ddl().replace("TEXT", "STRING");
+                    let ty = (f.declared.clone())
+                        .unwrap_or_else(|| f.ty().ddl().replace("TEXT", "STRING"));
                     let required = if f.schema.required || f.primary {
                         " REQUIRED"
                     } else {
@@ -416,6 +438,7 @@ mod tests {
                 dimensions: 384,
                 metric: VectorMetric::Cosine,
             }),
+            declared: None,
             state: ObjectState::Draft,
         }
     }
@@ -468,7 +491,7 @@ mod tests {
         assert!(
             describe(&c)
                 .join("\n")
-                .starts_with("CREATE COLLECTION shipments (\n  id UUID PRIMARY KEY,")
+                .contains("\nCREATE COLLECTION shipments (\n  id UUID PRIMARY KEY,")
         );
         c.heading = Some(crate::models::designer::FieldsHeading::Declared);
         assert!(describe(&c).join("\n").contains("CREATE TYPEGUARD"));

@@ -355,6 +355,7 @@ impl NewCollection {
                 unique: Some(unique),
                 fields: vec![field.to_string()],
                 vector,
+                declared: None,
                 state: ObjectState::Draft,
             });
         };

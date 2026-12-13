@@ -49,6 +49,7 @@ fn body_index() -> ChangeKind {
         unique: Some(false),
         fields: vec!["body".into()],
         vector: None,
+        declared: None,
         state: ObjectState::Draft,
     })
 }

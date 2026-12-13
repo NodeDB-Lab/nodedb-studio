@@ -121,6 +121,7 @@ impl IndexForm {
                     dimensions,
                     metric: self.metric,
                 }),
+            declared: None,
             state: ObjectState::Draft,
         }
     }

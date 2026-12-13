@@ -62,6 +62,9 @@ impl FieldFlag {
 pub struct DesignField {
     pub schema: SchemaField,
     pub primary: bool,
+    /// The type in the server's own words, where Studio's word for it is
+    /// another one.
+    pub declared: Option<String>,
 }
 
 impl DesignField {
@@ -75,6 +78,7 @@ impl DesignField {
                 time_key: false,
             },
             primary: false,
+            declared: None,
         }
     }
 
@@ -99,6 +103,21 @@ impl DesignField {
 
     pub fn ty(&self) -> FieldType {
         self.schema.ty
+    }
+
+    /// The type as a row shows it.
+    pub fn type_word(&self) -> String {
+        self.declared.clone().unwrap_or_else(|| self.ty().keyword())
+    }
+
+    /// Whether Studio has a type for what the server declares. Any other
+    /// type reads as JSON.
+    pub fn known(&self) -> bool {
+        self.ty() != FieldType::Json
+            || self
+                .declared
+                .as_ref()
+                .is_none_or(|d| d.to_ascii_uppercase().starts_with("JSON"))
     }
 
     /// The markers a row shows. A primary key implies not null, so it
@@ -220,11 +239,18 @@ pub struct DesignIndex {
     /// Set for a vector index. `None` on an applied one: the catalog does
     /// not list its metric and dimension.
     pub vector: Option<VectorParams>,
+    /// The kind in the server's own word, where the Designer has no
+    /// statement for it.
+    pub declared: Option<String>,
     pub state: ObjectState,
 }
 
 impl DesignIndex {
+    /// The kind as the Designer creates it. `None`: it cannot.
     pub fn choice(&self) -> Option<IndexChoice> {
+        if self.declared.is_some() {
+            return None;
+        }
         match (self.kind, self.unique) {
             (IndexKind::Secondary, Some(true)) => Some(IndexChoice::Unique),
             (IndexKind::Secondary, Some(false) | None) => Some(IndexChoice::Secondary),
@@ -237,6 +263,9 @@ impl DesignIndex {
     /// The small text beside the name on a canvas row.
     pub fn summary(&self) -> String {
         let field = self.fields.join(", ");
+        if let Some(kind) = &self.declared {
+            return format!("{kind} · {field}");
+        }
         match (self.kind, self.unique, self.vector) {
             (IndexKind::Vector, _, Some(v)) => {
                 format!("Vector · {}d · {}", v.dimensions, v.metric.ddl())
@@ -424,6 +453,7 @@ mod tests {
                 dimensions: 768,
                 metric: VectorMetric::Cosine,
             }),
+            declared: None,
             state: ObjectState::Applied,
         };
         assert_eq!(vector.summary(), "Vector · 768d · cosine");

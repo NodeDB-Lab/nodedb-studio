@@ -275,6 +275,7 @@ mod tests {
             unique: Some(choice.unique()),
             fields: vec![field.into()],
             vector: None,
+            declared: None,
             state: ObjectState::Draft,
         })
     }

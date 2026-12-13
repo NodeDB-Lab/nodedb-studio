@@ -52,7 +52,7 @@ pub fn check(schema: &DesignSchema, kind: ChangeKind) -> Result<ChangeKind, Stud
                     "A {} index cannot sit on `{}` ({}).",
                     choice.label().to_lowercase(),
                     field.name(),
-                    field.ty().keyword()
+                    field.type_word()
                 )));
             }
             index.vector = match field.ty() {

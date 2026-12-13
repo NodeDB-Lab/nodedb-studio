@@ -9,7 +9,7 @@ use nodedb_client::native::pool::PoolConfig;
 
 use crate::models::collection::{Attached, Profile};
 use crate::models::designer::change::{ApplyReport, ChangeKind, ChangeReview, DryRun};
-use crate::models::designer::ddl::statements;
+use crate::models::designer::ddl::{describe, statements};
 use crate::models::designer::new::{
     Constraint, ConstraintKind, FIELD_TYPES, NewCollection, SchemaMode, Storage,
 };
@@ -70,6 +70,7 @@ fn index(name: &str, on: &str, choice: IndexChoice, field: &str) -> ChangeKind {
         unique: Some(choice.unique()),
         fields: vec![field.into()],
         vector: None,
+        declared: None,
         state: ObjectState::Draft,
     })
 }
@@ -302,6 +303,49 @@ async fn live_designer_each_index_kind_is_created_and_read_back() {
         );
     }
     purge(&svc, &names).await;
+}
+
+/// The DDL tab of what another client made: the server's own words, and no
+/// statement for what Studio does not know.
+#[tokio::test]
+#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+async fn live_designer_the_ddl_of_a_collection_invents_nothing() {
+    let [strict, flexible] = ["studio_probe_ds_ddl", "studio_probe_ds_ddl_f"];
+    let svc = live().await;
+    purge(&svc, &[strict, flexible]).await;
+    for sql in [
+        format!(
+            "CREATE COLLECTION {strict} (k TEXT PRIMARY KEY, n BIGINT DEFAULT 7, d DURATION) WITH (engine='kv')"
+        ),
+        format!("CREATE SORTED INDEX ix_{strict} ON {strict} (n DESC) KEY k"),
+        format!("CREATE COLLECTION {flexible}"),
+        format!(
+            "CREATE TYPEGUARD ON {flexible} (body STRING|NULL, tags ARRAY<STRING>, age INT CHECK (age > 0))"
+        ),
+    ] {
+        run(&svc, &sql).await;
+    }
+    let text = async |name| describe(&drawn(&svc, name).await.expect("drawn")).join("\n");
+    let ddl = text(strict).await;
+    println!("{ddl}");
+    assert!(ddl.contains("k TEXT PRIMARY KEY,\n  n BIGINT\n)"), "{ddl}");
+    assert!(ddl.contains("-- Field d is DURATION."), "{ddl}");
+    assert!(
+        ddl.contains(&format!("-- Index ix_{strict} on n is sorted.")),
+        "{ddl}"
+    );
+    let ddl = text(flexible).await;
+    println!("{ddl}");
+    assert!(
+        ddl.contains("(\n  body STRING|NULL,\n  age INT\n)"),
+        "{ddl}"
+    );
+    assert!(ddl.contains("-- Field tags is ARRAY<STRING>."), "{ddl}");
+    // A text that can be null takes a full-text index.
+    let ix = format!("ix_{flexible}");
+    stage(&svc, index(&ix, flexible, IndexChoice::FullText, "body")).await;
+    applied(&svc).await;
+    purge(&svc, &[strict, flexible]).await;
 }
 
 /// A refusal in the middle: what ran stays applied, the rest stays staged.

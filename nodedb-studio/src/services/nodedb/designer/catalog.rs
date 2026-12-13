@@ -35,6 +35,9 @@ use crate::services::nodedb::sql::quoted;
 fn columns(name: &str, describe: &Table) -> Result<Vec<DesignField>, StudioError> {
     // Read as a strict one, `schema_of` keeps every listed column.
     let schema = schema_of(name, Profile::DocumentStrict, describe, &[])?;
+    let declared = decode_rows(describe, &["field", "type"], |r| {
+        Ok((r.field("field")?.to_string(), r.field("type")?.to_string()))
+    })?;
     let mut seen = HashSet::new();
     Ok(schema
         .fields
@@ -42,9 +45,33 @@ fn columns(name: &str, describe: &Table) -> Result<Vec<DesignField>, StudioError
         .filter(|f| seen.insert(f.name.clone()))
         .map(|schema_field| DesignField {
             primary: schema.id_field.as_ref() == Some(&schema_field.name),
+            declared: (declared.iter().find(|(name, _)| *name == schema_field.name))
+                .and_then(|(_, text)| own_word(type_word(text), schema_field.ty)),
             schema: schema_field,
         })
         .collect())
+}
+
+/// The type at the start of a `DESCRIBE` text, without the column options
+/// that follow it.
+fn type_word(text: &str) -> &str {
+    let mut depth = 0u32;
+    let end = text.find(|c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && c.is_whitespace()
+    });
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// The server's word for a type, where Studio's word for `ty` is another.
+fn own_word(word: &str, ty: FieldType) -> Option<String> {
+    let same = word.eq_ignore_ascii_case(&ty.ddl())
+        || (word.eq_ignore_ascii_case("STRING") && ty.ddl() == "TEXT");
+    (!same).then(|| word.to_string())
 }
 
 /// What a flexible collection with no declared column lists.
@@ -57,8 +84,17 @@ fn lists_no_column(fields: &[DesignField]) -> bool {
 /// The fields `SHOW TYPEGUARD ON` lists.
 pub(super) fn guarded(t: &Table) -> Result<Vec<DesignField>, StudioError> {
     decode_rows(t, &["field", "type", "required"], |r| {
-        let mut f = DesignField::new(r.field("field")?, parse_type(r.field("type")?));
+        let word = r.field("type")?;
+        // `T|NULL` is a T that can be null. REQUIRED refuses a null all the
+        // same. Two types in one field have no Studio counterpart.
+        let mut types = word.split('|').filter(|t| !t.eq_ignore_ascii_case("NULL"));
+        let ty = match (types.next(), types.next()) {
+            (Some(one), None) => parse_type(one),
+            (Some(_), Some(_)) | (None, _) => FieldType::Json,
+        };
+        let mut f = DesignField::new(r.field("field")?, ty);
         f.schema.required = r.field("required")? == "true";
+        f.declared = own_word(word, ty);
         Ok(f)
     })
 }
@@ -106,6 +142,8 @@ pub(super) fn collection(
                 unique: None,
                 fields: i.fields.clone(),
                 vector: None,
+                declared: (!matches!(i.kind.as_str(), "btree" | "fulltext" | "vector"))
+                    .then(|| i.kind.clone()),
                 state: ObjectState::Applied,
             })
             .collect(),
@@ -179,6 +217,7 @@ pub(super) fn revision(key: &DesignKey, schema: &DesignSchema, pending: &[Pendin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::designer::ddl;
     use crate::models::schema::IndexKind;
 
     fn t(columns: &[&str], rows: &[&[&str]]) -> Table {
@@ -199,6 +238,7 @@ mod tests {
             &[
                 &["ix", "btree", "a", "body", "nodedb"],
                 &["ft", "fulltext", "a", "body", "nodedb"],
+                &["so", "sorted", "a", "body", "nodedb"],
                 &["other", "btree", "b", "body", "nodedb"],
             ],
         ))
@@ -242,7 +282,11 @@ mod tests {
             .collect();
         assert_eq!(
             indexes,
-            [("ix", IndexKind::Secondary), ("ft", IndexKind::FullText)]
+            [
+                ("ix", IndexKind::Secondary),
+                ("ft", IndexKind::FullText),
+                ("so", IndexKind::Secondary),
+            ]
         );
         // SHOW INDEXES reports neither.
         assert!(
@@ -285,6 +329,63 @@ mod tests {
             Vec::new(),
         );
         assert_eq!((c.heading, c.fields.len()), (None, 2));
+    }
+
+    /// Each text is what 0.7.0 lists, checked live.
+    #[test]
+    fn the_ddl_of_a_collection_invents_nothing() {
+        let strict = drawn(
+            &[
+                &["id", "TEXT PRIMARY KEY", "false", "true"],
+                &["n", "BIGINT DEFAULT 7", "true", "false"],
+                &["p", "DECIMAL(10, 2) NOT NULL", "false", "false"],
+                &["d", "DURATION", "true", "false"],
+                &["__storage", "document_strict", "false", "false"],
+            ],
+            Vec::new(),
+        );
+        let lines = ddl::describe(&strict);
+        assert!(lines[0].starts_with("-- Not shown: column defaults"));
+        let text = lines.join("\n");
+        assert!(
+            text.contains(
+                "CREATE COLLECTION a (\n  id TEXT PRIMARY KEY,\n  n BIGINT,\n  p DECIMAL(10, 2) NOT NULL\n)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("\n-- Field d is DURATION."), "{text}");
+        assert_eq!(text.matches("CREATE INDEX").count(), 1, "{text}");
+        assert!(text.contains("\n-- Index so on body is sorted."), "{text}");
+
+        let guard = guarded(&t(
+            &GUARD,
+            &[
+                &["id", "STRING", "true", ""],
+                &["body", "STRING|NULL", "false", ""],
+                &["tags", "ARRAY<STRING>", "false", ""],
+                &["age", "INT|STRING", "false", "age > 0"],
+            ],
+        ))
+        .expect("typeguard");
+        // A nullable string takes a full-text index.
+        assert_eq!(guard[1].ty(), FieldType::String { max: None });
+        let bare: &[&[&str]] = &[
+            &["id", "TEXT", "false", "true"],
+            &["document", "JSON", "true", "false"],
+            &["__storage", "document_schemaless", "false", "false"],
+        ];
+        let text = ddl::describe(&drawn(bare, guard)).join("\n");
+        assert!(
+            text.contains("CREATE TYPEGUARD ON a (\n  id STRING REQUIRED,\n  body STRING|NULL\n)"),
+            "{text}"
+        );
+        for said in [
+            "-- Field tags is ARRAY<STRING>.",
+            "-- Field age is INT|STRING.",
+        ] {
+            assert!(text.contains(said), "{text}");
+        }
+        assert!(!text.contains("JSON"), "{text}");
     }
 
     #[test]

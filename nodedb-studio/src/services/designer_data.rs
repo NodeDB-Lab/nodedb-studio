@@ -65,6 +65,7 @@ mod tests {
             unique: Some(false),
             fields: vec!["title".into()],
             vector: None,
+            declared: None,
             state: ObjectState::Draft,
         })
     }

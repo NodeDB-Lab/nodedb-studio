@@ -41,6 +41,7 @@ impl DesignerStore {
             unique: Some(false),
             fields: vec!["body".to_string()],
             vector: None,
+            declared: None,
             state: ObjectState::Draft,
         };
         // The seed is valid by construction. A failure would leave no draft.
@@ -238,6 +239,7 @@ mod tests {
             unique: Some(false),
             fields: vec![field.into()],
             vector: None,
+            declared: None,
             state: ObjectState::Draft,
         })
     }
@@ -493,6 +495,7 @@ mod tests {
             unique: Some(false),
             fields: vec!["country".into()],
             vector: None,
+            declared: None,
             state: ObjectState::Applied,
         });
         let dry = s.review("admin", false);

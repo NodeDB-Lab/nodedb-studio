@@ -26,6 +26,7 @@ fn index(name: &str, collection: &str, kind: IndexKind, unique: bool, field: &st
         unique: Some(unique),
         fields: vec![field.to_string()],
         vector: None,
+        declared: None,
         state: ObjectState::Applied,
     }
 }

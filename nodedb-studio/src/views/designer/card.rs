@@ -169,7 +169,7 @@ pub fn Card(
                         move |_| on_select.call(Target::Collection(name.clone()))
                     },
                     span { class: "dcard-fname", "{f.name()}" }
-                    span { class: "dcard-ftype", "{f.ty().keyword()}" }
+                    span { class: "dcard-ftype", "{f.type_word()}" }
                     span { class: "dcard-flags",
                         for flag in f.flags(profile) {
                             span { key: "{flag.label()}", class: "badge", "{flag.label()}" }

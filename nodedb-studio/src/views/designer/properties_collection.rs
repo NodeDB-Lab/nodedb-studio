@@ -82,7 +82,7 @@ pub fn CollectionInspector(name: String, schema: DesignSchema) -> Element {
                         for f in c.fields.iter() {
                             div { key: "{f.name()}", class: "insp-field",
                                 span { class: "mono", "{f.name()}" }
-                                span { class: "insp-ftype", "{f.ty().keyword()}" }
+                                span { class: "insp-ftype", "{f.type_word()}" }
                                 for flag in f.flags(profile) {
                                     span { key: "{flag.label()}", class: "badge", "{flag.label()}" }
                                 }
