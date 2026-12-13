@@ -65,6 +65,9 @@ pub struct Capabilities {
     /// The server runs EXPLAIN ANALYZE: the Plan view's Analyze mode.
     #[serde(default = "yes")]
     pub explain_analyze: bool,
+    /// What the Scheduled jobs and Materialized views tabs can offer.
+    #[serde(default = "crate::state::caps::jobs::JobsCaps::all")]
+    pub jobs: crate::state::caps::jobs::JobsCaps,
 }
 
 fn yes() -> bool {
@@ -280,6 +283,7 @@ mod tests {
             config: true,
             credentials: true,
             explain_analyze: true,
+            jobs: crate::state::caps::jobs::JobsCaps::all(),
         }
     }
 

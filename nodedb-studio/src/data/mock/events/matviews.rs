@@ -27,13 +27,19 @@ fn view(
         id: format!("matview_{n:02}"),
         name: name.to_string(),
         database: DATABASE.to_string(),
-        definition: sql.to_string(),
+        definition: Some(sql.to_string()),
         policy,
         watermark: watermark.map(str::to_string),
         lag_secs: None,
-        dependencies: deps.iter().map(|d| (*d).to_string()).collect(),
-        row_count: rows,
+        dependencies: Some(deps.iter().map(|d| (*d).to_string()).collect()),
+        row_count: Some(rows),
+        rows_reported: true,
     }
+}
+
+/// The rows a fixture declares. Every fixture declares a count.
+fn declared(v: &MaterializedView) -> u64 {
+    v.row_count.unwrap_or_default()
 }
 
 pub fn seeded_views() -> Vec<MaterializedView> {
@@ -142,7 +148,7 @@ fn seeded_history(v: &MaterializedView) -> Vec<RefreshRun> {
             ),
         ];
     }
-    let rows = thousands(v.row_count * 211);
+    let rows = thousands(declared(v) * 211);
     vec![
         run(
             id,
@@ -196,7 +202,7 @@ fn col(name: &str, numeric: bool) -> ViewColumn {
 
 /// Every row of a view, as display text, and its columns.
 fn all_rows(v: &MaterializedView) -> (Vec<ViewColumn>, Vec<Vec<String>>) {
-    let n = v.row_count as usize;
+    let n = declared(v) as usize;
     let day0 = epoch(2026, 6, 1, 0, 0, 0);
     let s = |x: String| x;
     match v.name.as_str() {
@@ -375,7 +381,7 @@ impl ViewStore {
     /// A manual refresh: it completes at once in the mock, and moves the
     /// watermark to the start of the current minute.
     pub fn refresh(&mut self, id: &str) -> Result<RefreshRun, StudioError> {
-        let rows = self.find(id)?.row_count;
+        let rows = declared(self.find(id)?);
         self.manual += 1;
         let at = NOW + i64::from(self.manual) * 60;
         let mut r = run(
@@ -426,8 +432,8 @@ mod tests {
         let s = ViewStore::seeded();
         for v in s.views() {
             let all = s.rows(&v.id, 0, 100).expect("rows");
-            assert_eq!(all.total, v.row_count, "{}", v.name);
-            assert_eq!(all.rows.len() as u64, v.row_count.min(100), "{}", v.name);
+            assert_eq!(Some(all.total), v.row_count, "{}", v.name);
+            assert_eq!(all.rows.len() as u64, declared(&v).min(100), "{}", v.name);
             let mut keys: Vec<_> = all.rows.iter().map(|r| r.0.clone()).collect();
             keys.sort();
             keys.dedup();

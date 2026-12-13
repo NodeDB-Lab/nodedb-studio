@@ -13,7 +13,9 @@ use crate::components::sheet::{Sheet, SheetFooter, SheetWidth};
 use crate::models::format::duration;
 use crate::models::jobs::{JobRun, LogLine, RunState, ScheduledJob};
 use crate::services::backend::Backend;
+use crate::state::caps::jobs::{JobsCaps, jobs_caps};
 use crate::state::events::EventsUi;
+use crate::state::gates::use_caps;
 use crate::views::events::common::StatusText;
 use crate::views::events::job_tasks;
 
@@ -27,9 +29,25 @@ pub fn effective_run<'a>(runs: &'a [JobRun], chosen: Option<&str>) -> Option<&'a
         .or_else(|| runs.first())
 }
 
-/// `1m 22s`, or an en dash while the run has no duration yet.
-pub fn duration_label(secs: Option<u64>) -> String {
-    secs.map_or_else(|| "–".to_string(), duration)
+/// The heading over the runs of `job`, `count` of them listed.
+pub fn runs_heading(job: &str, count: usize, caps: &JobsCaps) -> String {
+    match caps.history_limit {
+        Some(limit) if count >= limit as usize => {
+            format!("The newest {limit} finished runs of {job}. The server lists no older ones.")
+        }
+        _ if caps.run_control => format!("Runs of {job}, newest first"),
+        _ => format!("Finished runs of {job}, newest first"),
+    }
+}
+
+/// `1m 22s`, `45 ms` under a second, or an en dash while the run has no
+/// duration yet.
+pub fn duration_label(ms: Option<u64>) -> String {
+    match ms {
+        None => "–".to_string(),
+        Some(ms) if ms < 1000 => format!("{ms} ms"),
+        Some(ms) => duration(ms / 1000),
+    }
 }
 
 #[component]
@@ -37,6 +55,7 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<EventsUi>().jobs;
+    let caps = jobs_caps(use_caps().as_ref());
     let epoch = use_memo(move || ui.read().epoch);
     let id = job.id.clone();
     let mut runs = {
@@ -71,25 +90,27 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
 
     rsx! {
         div { class: "toolbar nowrap runs-bar",
-            span { class: "muted", "Runs of {job.name}, newest first" }
+            span { class: "muted", "{runs_heading(&job.name, list.len(), &caps)}" }
             div { class: "toolbar-spacer" }
-            button {
-                class: "btn sm danger",
-                disabled: cancellable.is_none(),
-                title: match cancellable.as_ref() {
-                    Some(r) => format!("Cancel the run of {} started {}. The schedule is unchanged.", job.name, r.started),
-                    None => "Select a running run to cancel it".to_string(),
-                },
-                onclick: {
-                    let backend = backend.clone();
-                    move |_| {
-                        let Some(r) = cancellable.clone() else { return };
+            if caps.run_control {
+                button {
+                    class: "btn sm danger",
+                    disabled: cancellable.is_none(),
+                    title: match cancellable.as_ref() {
+                        Some(r) => format!("Cancel the run of {} started {}. The schedule is unchanged.", job.name, r.started),
+                        None => "Select a running run to cancel it".to_string(),
+                    },
+                    onclick: {
                         let backend = backend.clone();
-                        spawn_forever(async move { job_tasks::cancel_run(ui, backend, r.id).await });
-                    }
-                },
-                Ico { icon: Icon::Ban, size: 16 }
-                "Cancel run"
+                        move |_| {
+                            let Some(r) = cancellable.clone() else { return };
+                            let backend = backend.clone();
+                            spawn_forever(async move { job_tasks::cancel_run(ui, backend, r.id).await });
+                        }
+                    },
+                    Ico { icon: Icon::Ban, size: 16 }
+                    "Cancel run"
+                }
             }
         }
         AsyncView {
@@ -98,14 +119,19 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
             error: state.error_message(),
             retriable: state.is_retriable(),
             on_retry: move |_| runs.restart(),
-            empty_message: "This job has not run yet.",
+            empty_message: if caps.run_control {
+                "This job has not run yet."
+            } else {
+                "No finished run is listed. The server lists finished runs only, the newest 50, so a run in progress does not show."
+            },
         }
         if !list.is_empty() {
             div { class: "dt-wrap",
                 table { class: "dt",
                     thead {
                         tr {
-                            th { "Started (UTC)" }
+                            // NodeDB 0.7.0 records a failed run when it fails.
+                            th { if caps.run_control { "Started (UTC)" } else { "Started, or failed (UTC)" } }
                             th { "State" }
                             th { "Duration" }
                             th { "Message" }
@@ -133,7 +159,7 @@ pub fn RunsPanel(job: ScheduledJob) -> Element {
                                         },
                                         td { class: "mono", "{r.started}" }
                                         td { StatusText { tone: r.state.tone(), text: r.state.label().to_string() } }
-                                        td { "{duration_label(r.duration_secs)}" }
+                                        td { "{duration_label(r.duration_ms)}" }
                                         td { "{r.message}" }
                                     }
                                 }
@@ -283,7 +309,26 @@ mod tests {
 
     #[test]
     fn a_run_without_a_duration_shows_a_dash() {
-        assert_eq!(duration_label(Some(82)), "1m 22s");
+        assert_eq!(duration_label(Some(82_000)), "1m 22s");
+        assert_eq!(duration_label(Some(45)), "45 ms");
         assert_eq!(duration_label(None), "–");
+    }
+
+    /// A list as long as the server's cap can be cut: the heading says so.
+    #[test]
+    fn a_history_at_the_server_cap_says_it_is_cut() {
+        let n = JobsCaps::nodedb_0_7();
+        assert_eq!(
+            runs_heading("nightly", 50, &n),
+            "The newest 50 finished runs of nightly. The server lists no older ones."
+        );
+        assert_eq!(
+            runs_heading("nightly", 49, &n),
+            "Finished runs of nightly, newest first"
+        );
+        assert_eq!(
+            runs_heading("nightly", 50, &JobsCaps::all()),
+            "Runs of nightly, newest first"
+        );
     }
 }
