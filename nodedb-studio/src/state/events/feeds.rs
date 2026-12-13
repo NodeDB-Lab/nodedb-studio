@@ -67,6 +67,11 @@ impl Tail {
         self.session.is_some()
     }
 
+    /// Whether `session` is the one this tail runs now.
+    pub fn holds(&self, session: &FeedSession) -> bool {
+        self.session.as_ref() == Some(session)
+    }
+
     /// A tail that belongs to `feed`.
     pub fn is_for(&self, feed: &str) -> bool {
         self.feed.as_deref() == Some(feed)
@@ -300,6 +305,21 @@ mod tests {
         t.receive(vec![ev(3)]);
         let ids: Vec<_> = t.shown.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["e3", "e2", "e1"]);
+    }
+
+    /// A read in flight across a Stop, or a Start of another session, finds
+    /// its session gone and writes nothing.
+    #[test]
+    fn only_the_running_session_is_the_tails() {
+        let mut t = running();
+        let session = t.session.clone().expect("running");
+        assert!(t.holds(&session));
+        t.stop();
+        assert!(!t.holds(&session), "stopped");
+        let mut next = session.clone();
+        next.id = 2;
+        t.start("feed_01", next, TailStart::Now, "13:40:05");
+        assert!(!t.holds(&session), "another session of the same feed");
     }
 
     /// Every event read stays counted: shown, or counted as no longer shown.

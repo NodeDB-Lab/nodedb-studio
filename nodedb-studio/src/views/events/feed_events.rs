@@ -153,12 +153,22 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
             async move {
                 let Some(session) = session else { return };
                 let start = ui.peek().tail.start;
+                // A Stop or a new Start can land during any wait: then this
+                // loop writes nothing more.
+                let ours = {
+                    let session = session.clone();
+                    move || ui.peek().tail.holds(&session)
+                };
                 let mut step = Step::Wait;
                 loop {
                     if step == Step::Wait {
                         tokio::time::sleep(POLL).await;
                     }
-                    match backend.read_feed_events(&session, BATCH).await {
+                    let read = backend.read_feed_events(&session, BATCH).await;
+                    if !ours() {
+                        return;
+                    }
+                    match read {
                         Ok(events) => {
                             let read = events.len();
                             {
@@ -174,6 +184,9 @@ pub fn EventsPanel(feeds: Vec<ChangeFeed>, selected: Option<ChangeFeed>) -> Elem
                                 0 => None,
                                 _ => Some(backend.commit_feed_offsets(&session).await),
                             };
+                            if !ours() {
+                                return;
+                            }
                             step = next_step(read, start, commit.as_ref());
                             if let Some(Err(e)) = commit {
                                 let mut w = ui.write();
