@@ -96,6 +96,22 @@ const NO_AUTOCORRECT: &str = r#"document.addEventListener('focusin', (e) => {
   }
 }, true);"#;
 
+/// Gives focus to a field marked `autofocus`, or to a sheet without one, when
+/// it appears. WebKit honors `autofocus` once per page load, and the app is
+/// one page. A sheet needs focus for Esc to close it.
+const FOCUS_NEW: &str = r#"new MutationObserver((changes) => {
+  for (const change of changes) {
+    for (const n of change.addedNodes) {
+      if (!n.querySelector) continue;
+      const find = (q) => (n.matches(q) ? n : n.querySelector(q));
+      const sheet = find('.sheet');
+      if (sheet) sheet.tabIndex = -1;
+      const t = find('[autofocus]') || sheet;
+      if (t) t.focus();
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });"#;
+
 /// The environment variable that selects the backend.
 const BACKEND_ENV: &str = "NODEDB_STUDIO_BACKEND";
 
@@ -180,7 +196,13 @@ pub fn App() -> Element {
     let mut popover = use_context_provider(|| Signal::new(None::<Popover>));
     let mut palette = use_context_provider(|| Signal::new(false));
     // The palette's search text, above the palette so a scene can type into it.
-    use_context_provider(|| PaletteQuery(Signal::new(String::new())));
+    // Each opening starts with none.
+    let mut palette_query = use_context_provider(|| PaletteQuery(Signal::new(String::new())));
+    use_effect(move || {
+        if !palette() {
+            palette_query.0.set(String::new());
+        }
+    });
     // The connection dialog's fields. The opener fills them, and the dialog
     // clears them (the secret included) when it closes.
     use_context_provider(|| Signal::new(ConnectionForm::blank()));
@@ -356,6 +378,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: SYNC }
         document::Stylesheet { href: ADMIN }
         document::Script { {NO_AUTOCORRECT} }
+        document::Script { {FOCUS_NEW} }
         {scene_driver}
         div {
             class: "studio-root",
@@ -428,7 +451,7 @@ pub(crate) mod scope_tests {
     use crate::state::explorer::{RecordView, Selected, TransferNotice};
     use crate::state::persist::PersistMode;
     use crate::state::query::{QueryWorkspace, RunState};
-    use crate::state::ui::ModalKind;
+    use crate::state::ui::{ModalKind, PaletteQuery};
 
     pub(crate) const CONNECTION: &str = "staging-cluster";
 
@@ -474,6 +497,23 @@ pub(crate) mod scope_tests {
         {
             dom.render_immediate(&mut NoOpMutations);
         }
+    }
+
+    #[tokio::test]
+    async fn the_palette_opens_with_no_search() {
+        let mut dom = mount();
+        settle(&mut dom).await;
+        let mut open: Signal<bool> = at_app(&dom);
+        let mut query = at_app::<PaletteQuery>(&dom).0;
+        dom.in_runtime(|| {
+            open.set(true);
+            query.set("admin".to_string());
+        });
+        settle(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| query.peek().clone()), "admin");
+        dom.in_runtime(|| open.set(false));
+        settle(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| query.peek().clone()), "");
     }
 
     /// State that names the open scope's objects: a Query result bound to a
