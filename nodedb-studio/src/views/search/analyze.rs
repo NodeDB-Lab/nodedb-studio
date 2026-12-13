@@ -2,8 +2,8 @@
 //! read the tokens, their source spans, and each processing stage.
 //!
 //! The server supplies every value. A test never changes a collection, an
-//! analyzer, or an index, and the bound analyzer shows read-only: its binding
-//! changes in the Designer.
+//! analyzer, or an index. The bound analyzer shows read-only: Studio cannot
+//! change a binding.
 
 use std::rc::Rc;
 
@@ -158,12 +158,12 @@ pub fn AnalyzeTab(setup: SearchSetup) -> Element {
                 readonly: true,
                 disabled: true,
                 value: "{analyzer} (bound)",
-                title: "The analyzer bound to the index. Change the binding in the Designer.",
+                title: "The analyzer bound to the index. Studio cannot change it.",
             }
             div { class: "toolbar-spacer" }
             button {
                 class: "btn",
-                title: "Open {index} in the Designer, where its analyzer binding changes",
+                title: "Show {index} in the Designer",
                 onclick: {
                     let index = index.clone();
                     move |_| open_index_in_designer(designer, nav, &index)
