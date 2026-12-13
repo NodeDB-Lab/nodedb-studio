@@ -72,10 +72,7 @@ pub fn CypherTab() -> Element {
         match &graphs {
             AsyncState::Loading => (AsyncState::Loading, ""),
             AsyncState::Error(e) => (AsyncState::Error(e.clone()), ""),
-            AsyncState::Empty => (
-                AsyncState::Empty,
-                "This database has no graph. A graph is a collection that holds edges.",
-            ),
+            AsyncState::Empty => (AsyncState::Empty, "NodeDB lists no graph in this database."),
             AsyncState::Loaded(_) => (AsyncState::Empty, "Run the query to draw its matches."),
         }
     };
@@ -109,7 +106,7 @@ pub fn CypherTab() -> Element {
             div { class: "toolbar nowrap graph-toolbar",
                 BindingSelect {
                     value: binding.clone(),
-                    bindings: bindings.clone(),
+                    graphs: graphs.clone(),
                     on_change: move |name: String| ui.write().binding = name,
                 }
                 Totals { binding: binding.clone(), bindings: bindings.clone() }

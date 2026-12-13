@@ -10,6 +10,7 @@ use crate::models::collection::Collection;
 use crate::models::format::compact;
 use crate::models::graph::GraphBinding;
 use crate::models::graph::layout::LayoutKind;
+use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::services::error::StudioError;
 
@@ -46,11 +47,21 @@ pub fn catalog_resource() -> Vec<Collection> {
 #[component]
 pub fn BindingSelect(
     value: String,
-    bindings: Vec<GraphBinding>,
+    graphs: AsyncState<Vec<GraphBinding>>,
     on_change: EventHandler<String>,
     #[props(default = "Graph binding".to_string())] label: String,
 ) -> Element {
-    let mut names: Vec<String> = bindings.into_iter().map(|b| b.name).collect();
+    let empty = match &graphs {
+        AsyncState::Loading => "Loading…",
+        AsyncState::Error(_) => "Not read",
+        AsyncState::Empty | AsyncState::Loaded(_) => "No graph",
+    };
+    let mut names: Vec<String> = graphs
+        .loaded()
+        .into_iter()
+        .flatten()
+        .map(|b| b.name.clone())
+        .collect();
     if !value.is_empty() && !names.contains(&value) {
         names.push(value.clone());
     }
@@ -64,7 +75,7 @@ pub fn BindingSelect(
             disabled: none,
             onchange: move |e| on_change.call(e.value()),
             if none {
-                option { value: "", "No graph" }
+                option { value: "", "{empty}" }
             }
             for n in names {
                 option { key: "{n}", value: "{n}", selected: n == value, "{n}" }

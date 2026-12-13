@@ -56,6 +56,7 @@ fn crossed<'a>(around: &'a GraphResult, from: &str, to: &str) -> Option<&'a Grap
             .and_then(|(_, v)| match v {
                 Value::Float(w) => Some(*w),
                 Value::Integer(w) => Some(*w as f64),
+                Value::Decimal(w) => w.to_string().parse().ok(),
                 _ => None,
             })
             .unwrap_or(1.0)
@@ -227,5 +228,15 @@ mod tests {
         let id = |from, to| crossed(&around, from, to).map(|e| e.id.as_str());
         assert_eq!(id("g/a", "g/b"), Some("light"));
         assert_eq!(id("g/b", "g/a"), None);
+
+        let mut around = around;
+        around.edges[2].properties = Some(vec![(
+            "weight".into(),
+            Value::Decimal("0.25".parse().expect("a decimal")),
+        )]);
+        assert_eq!(
+            crossed(&around, "g/a", "g/b").map(|e| e.id.as_str()),
+            Some("far")
+        );
     }
 }

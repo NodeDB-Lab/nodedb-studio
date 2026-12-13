@@ -63,6 +63,13 @@ pub(super) fn match_statement(
         let first = if var.is_empty() { None } else { index(var) };
         format!("n{}", first.unwrap_or(i))
     };
+    if (0..pattern.hops.len()).any(|h| name(h) == name(h + 1)) {
+        return Err(StudioError::Unsupported {
+            what: "one node at both ends of a relationship: NodeDB 0.7.0 ignores the repeated \
+                   name. Write (a)-->(b): its matches include the self-loops."
+                .to_string(),
+        });
+    }
     // NodeDB 0.7.0 drops matches without an error unless they all sit around
     // one node. On the edges a->b->c->d, `MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->
     // (d)` answers no row, and so does `(a:L)-[:R]->(b)-[:R]->(c)` for most
@@ -431,6 +438,8 @@ mod tests {
             "MATCH (a) RETURN a",
             "MATCH (a)-[:R*1..3]->(b) RETURN a",
             "MATCH (a)-[*2]->(b) RETURN a",
+            "MATCH (a)-->(a) RETURN a",
+            "MATCH (a)-->(b)<--(b) RETURN a",
         ] {
             assert!(
                 matches!(written(text, 5), Err(StudioError::Unsupported { .. })),

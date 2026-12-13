@@ -53,10 +53,8 @@ pub fn BuilderTab() -> Element {
     let state = resource_state(&run);
     let catalog = catalog_resource();
     let listed = use_bindings();
-    let bindings = resource_state(&listed)
-        .loaded()
-        .cloned()
-        .unwrap_or_default();
+    let graphs = resource_state(&listed);
+    let bindings = graphs.loaded().cloned().unwrap_or_default();
     let (binding, layout) = {
         let u = ui.read();
         (u.binding.clone(), u.layout)
@@ -68,7 +66,7 @@ pub fn BuilderTab() -> Element {
                 span { class: "toolbar-label", "Source" }
                 BindingSelect {
                     value: binding.clone(),
-                    bindings: bindings.clone(),
+                    graphs: graphs.clone(),
                     on_change: move |name: String| ui.write().binding = name,
                 }
                 Totals { binding: binding.clone(), bindings: bindings.clone() }
