@@ -295,12 +295,6 @@ impl WorkbenchData for NodeDbConnectionService {
             ExplainMode::Explain => {}
             ExplainMode::Analyze => return Err(analyze_unsupported()),
         }
-        // `EXPLAIN a; b` plans `a` and runs `b`.
-        if statements(sql).len() > 1 {
-            return Err(StudioError::Refused {
-                reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
-            });
-        }
         // The plan text holds the statement, whatever EXPLAIN it opens with.
         if bears_secret(sql) {
             return Err(no_plan());
@@ -308,10 +302,17 @@ impl WorkbenchData for NodeDbConnectionService {
         // The pool plans it: EXPLAIN never runs the statement, so it stays
         // out of the transaction.
         let (sql, values) = bind_params(sql, &request.params)?;
-        let client = self.client(Some(&request.database))?;
-        let _running = self.running_statement();
         // The server matches `EXPLAIN ` in upper case only.
         let text = format!("EXPLAIN {sql}");
+        // `EXPLAIN a; b` plans `a` and runs `b`. Check the text sent: after
+        // EXPLAIN no statement has a body, so every `;` splits.
+        if statements(&text).len() > 1 {
+            return Err(StudioError::Refused {
+                reason: "EXPLAIN takes one statement. This text holds several, and the server would run every one after the first.".to_string(),
+            });
+        }
+        let client = self.client(Some(&request.database))?;
+        let _running = self.running_statement();
         let explain = client.execute_sql(&text, &values);
         let limit = self.answer_limit.get().unwrap_or(STATEMENT_LIMIT);
         let Ok(result) = tokio::time::timeout(limit, explain).await else {
@@ -835,6 +836,23 @@ mod tests {
         let history = svc.console_history(&all).await.expect("reads");
         let texts: Vec<&str> = history.iter().map(|h| h.text.as_str()).collect();
         assert_eq!(texts, ["CREATE USER bob <redacted>;"]);
+    }
+
+    /// After `EXPLAIN ` no statement has a body, so the server splits the
+    /// sent text at every `;` and runs each piece after the plan.
+    #[tokio::test]
+    async fn explain_refuses_a_body_that_splits_once_explain_leads() {
+        let svc = offline();
+        for typed in [
+            "CREATE FUNCTION f() RETURNS INT AS $$ BEGIN RETURN 1; END $$ LANGUAGE plpgsql;\nDELETE FROM staging;\nCOMMIT",
+            "CREATE SCHEDULE s CRON '* * * * *' AS BEGIN SELECT 1; DELETE FROM orders; END",
+        ] {
+            let refused = svc.explain(&q(typed, 0, 10), ExplainMode::Explain).await;
+            assert!(
+                matches!(&refused, Err(StudioError::Refused { reason }) if reason.contains("several")),
+                "{typed}: {refused:?}"
+            );
+        }
     }
 
     /// EXPLAIN of a statement that bears a secret never reaches the server,
