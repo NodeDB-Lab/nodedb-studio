@@ -1020,13 +1020,13 @@ mod tests {
         }
     }
 
-    /// Documents a 0.6.2 defect: bytes written over the native protocol
-    /// read back as other bytes or as text. Studio refuses to write bytes
-    /// because of it. When this test fails, the server stores bytes as
-    /// written: lift `NO_BYTES` in `explorer::write`.
+    /// 0.7.0 stores bytes written over the native protocol as written in a
+    /// strict or schemaless collection, so Studio writes them there. A
+    /// key-value entry still reads them back as text: when that part fails,
+    /// lift `NO_KV_BYTES` in `explorer::write`.
     #[tokio::test]
     #[ignore = "needs a live server: NODEDB_PROBE_ADDR"]
-    async fn live_explorer_bytes_do_not_round_trip() {
+    async fn live_explorer_bytes_round_trip_outside_key_value() {
         let svc = live().await;
         let written = Value::Bytes((0u8..16).collect());
         let st = "studio_probe_x_rec_bin_st";
@@ -1046,7 +1046,13 @@ mod tests {
             Err(StudioError::Refused { reason }) => assert!(reason.contains(why), "{reason}"),
             other => panic!("expected a refusal naming {why}, got {other:?}"),
         };
-        for (name, key, field) in [(st, "id", "b"), (doc, "id", "b"), (kv, "key", "value")] {
+        // 0.7.0 keeps bytes in a strict or schemaless collection, and reads
+        // them back as text from a key-value entry.
+        for (name, key, field, kept) in [
+            (st, "id", "b", true),
+            (doc, "id", "b", true),
+            (kv, "key", "value", false),
+        ] {
             svc.client(None)
                 .expect("a client")
                 .execute_sql(
@@ -1056,38 +1062,28 @@ mod tests {
                 .await
                 .expect("seeds");
             let back = svc.record(name, "r1").await.expect("reads");
-            assert!(back.get(field).is_some(), "{name}: {back:?}");
-            assert_ne!(
-                back.get(field),
-                Some(&written),
-                "{name}: bytes now round-trip: lift NO_BYTES in explorer_write"
-            );
+            assert_eq!(back.get(field) == Some(&written), kept, "{name}: {back:?}");
+            let insert = svc
+                .insert_record(name, Some("r2"), obj(&[(field, written.clone())]))
+                .await;
+            if kept {
+                let made = insert.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(made.get(field), Some(&written), "{name}");
+            } else {
+                refused(insert, "key-value");
+            }
             refused(
-                svc.insert_record(name, Some("r2"), obj(&[(field, written.clone())]))
-                    .await,
-                "0.6.2",
-            );
-            refused(
-                svc.insert_record(name, Some("r2"), obj(&[(field, s("<16 bytes>"))]))
+                svc.insert_record(name, Some("r3"), obj(&[(field, s("<16 bytes>"))]))
                     .await,
                 &format!("`{field}`"),
             );
-            for value in [written.clone(), s("<16 bytes>")] {
-                let mut edit = back.value.clone();
-                if let Value::Object(m) = &mut edit {
-                    m.insert(field.into(), value);
-                }
-                refused(
-                    svc.update_record(name, "r1", back.revision, edit).await,
-                    &format!("`{field}`"),
-                );
-            }
-            assert_eq!(
-                svc.record(name, "r1").await.expect("reads"),
-                back,
-                "{name}: untouched"
-            );
         }
+        // Text into a BYTES field would be read as base64.
+        refused(
+            svc.insert_record(st, Some("r4"), obj(&[("b", s("abc"))]))
+                .await,
+            "base64",
+        );
         // An edit that leaves the bytes alone still saves.
         let back = svc.record(st, "r1").await.expect("reads");
         let mut edit = back.value.clone();

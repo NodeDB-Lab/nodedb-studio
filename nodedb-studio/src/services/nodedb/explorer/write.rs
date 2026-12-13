@@ -4,8 +4,9 @@
 //! decided the way the review decides it. An update and a delete also carry
 //! in their `WHERE` the stored value of each field they depend on, so a
 //! change another writer makes after the read matches no row. Every value
-//! written passes `check_written`: no bytes, and no display placeholder. No
-//! function here touches the network.
+//! written passes `check_written`: no bytes in a key-value entry, no text in
+//! a BYTES field, and no display placeholder. No function here touches the
+//! network.
 
 use std::collections::HashMap;
 
@@ -38,13 +39,12 @@ pub(in crate::services::nodedb) struct Guarded {
     pub guards: Vec<String>,
 }
 
-/// Why Studio writes no bytes. Checked live on 0.6.2: 16 bytes bound over
-/// the native protocol read back as 34 bytes of `\x..` text from a BYTES
-/// column, and as text from a schemaless field or a key-value entry.
-// ponytail: lift this refusal when `live_explorer_bytes_do_not_round_trip`
-// fails, which means the server stores bytes as written.
-const NO_BYTES: &str = "NodeDB 0.6.2 does not store bytes correctly over this protocol: \
-     they read back as different bytes or as text. Studio does not write bytes to this server.";
+/// Why Studio writes no bytes to a key-value entry. Checked live on 0.7.0:
+/// bytes bound over the native protocol read back as text from a key-value
+/// entry. A strict or schemaless collection stores them as written.
+// ponytail: lift this refusal when `live_explorer_bytes_round_trip_outside_key_value`
+// finds key-value bytes stored as written.
+const NO_KV_BYTES: &str = "NodeDB 0.7.0 stores bytes in a key-value entry as text, so they would read back changed. Studio does not write bytes there.";
 
 /// The first value in `value`, itself included, that `hit` picks, searched
 /// through arrays, sets and object fields.
@@ -79,21 +79,26 @@ fn placeholder(value: &Value) -> bool {
 }
 
 /// Refuses `value` for field `name` when the server would not store it as
-/// the editor shows it: bytes anywhere in it, a non-NULL value for a field
-/// declared as bytes, or a display placeholder anywhere in it. `fix` tells
-/// the user what to do instead.
+/// the editor shows it: bytes anywhere in it in a key-value entry, a value
+/// other than bytes or NULL for a field declared as bytes, or a display
+/// placeholder anywhere in it. `fix` tells the user what to do instead.
 fn check_written(meta: &Meta, name: &str, value: &Value, fix: &str) -> Result<(), StudioError> {
     let declared_bytes = matches!(
         meta.schema.field(name).map(|f| f.ty),
         Some(FieldType::Bytes)
     );
-    if find(value, &|v| matches!(v, Value::Bytes(_))).is_some() {
-        return Err(refused(format!("`{name}` holds bytes. {NO_BYTES} {fix}")));
-    }
-    if declared_bytes && *value != Value::Null {
+    if meta.profile == Profile::KeyValue && find(value, &|v| matches!(v, Value::Bytes(_))).is_some()
+    {
         return Err(refused(format!(
-            "`{name}` is a BYTES field, so the server stores any value written to it as bytes. \
-             {NO_BYTES} {fix}"
+            "`{name}` holds bytes. {NO_KV_BYTES} {fix}"
+        )));
+    }
+    // 0.7.0 reads text written to a BYTES column as base64: `'abc'` stores
+    // two other bytes.
+    if declared_bytes && !matches!(value, Value::Null | Value::Bytes(_)) {
+        return Err(refused(format!(
+            "`{name}` is a BYTES field, and the server reads text written to it as base64, \
+             so it would store other bytes than the editor shows. {fix}"
         )));
     }
     match find(value, &placeholder) {
@@ -681,21 +686,20 @@ mod tests {
         assert!(insert_statement(&schemaless(), None, &obj(&[id, ("t", s("<x bytes>"))])).is_ok());
     }
 
-    /// 0.6.2 corrupts bytes written over the native protocol, so no write
-    /// carries them: not as a value, not inside one, and not into a field
-    /// declared as bytes. NULL carries no bytes.
+    /// 0.7.0 stores bytes in a key-value entry as text, so no key-value
+    /// write carries them, not as a value and not inside one. Elsewhere
+    /// bytes are written. Text into a field declared as bytes is refused:
+    /// the server reads it as base64. NULL carries no bytes.
     #[test]
-    fn no_write_carries_bytes() {
+    fn bytes_are_written_except_to_a_key_value_entry() {
         let bytes = Value::Bytes(vec![1; 16]);
         for value in [
-            obj(&[("id", s("a")), ("b", bytes.clone())]),
-            obj(&[("id", s("a")), ("arr", Value::Array(vec![bytes.clone()]))]),
+            obj(&[("key", s("a")), ("b", bytes.clone())]),
+            obj(&[("key", s("a")), ("b", Value::Array(vec![bytes.clone()]))]),
         ] {
-            let reason = refusal(insert_statement(&schemaless(), None, &value));
-            assert!(
-                reason.contains("0.6.2") && reason.contains("bytes"),
-                "{reason}"
-            );
+            let reason = refusal(insert_statement(&kv(&["b"]), None, &value));
+            assert!(reason.contains("key-value"), "{reason}");
+            assert!(insert_statement(&schemaless(), None, &value).is_ok());
         }
         let mut meta = strict();
         meta.schema.fields.push(field("b", FieldType::Bytes));
@@ -705,10 +709,13 @@ mod tests {
             &obj(&[("id", s("a")), ("b", s("AAEC"))]),
         ));
         assert!(
-            reason.contains("`b`") && reason.contains("0.6.2"),
+            reason.contains("`b`") && reason.contains("base64"),
             "{reason}"
         );
         assert!(insert_statement(&meta, None, &obj(&[("id", s("a")), ("b", Value::Null)])).is_ok());
+        assert!(
+            insert_statement(&meta, None, &obj(&[("id", s("a")), ("b", bytes.clone())])).is_ok()
+        );
 
         let stored = obj(&[("id", s("a")), ("b", bytes.clone()), ("name", s("n"))]);
         let reason = refusal(update_statement(
