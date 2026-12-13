@@ -233,9 +233,12 @@ impl ConnectionService for NodeDbConnectionService {
         // tenant, so a reconnect finds them.
         session.connection = name.to_string();
         session.tenant_id = tenant_id;
-        // A BEGIN can have finished while the server answered.
+        // A BEGIN or a save can have started while the server answered.
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
+        }
+        if self.writes.get() > 0 {
+            return Err(saving());
         }
         *self.session.borrow_mut() = Some(session);
         Ok(ActiveConnection {
@@ -392,6 +395,10 @@ impl ConnectionService for NodeDbConnectionService {
         }
         if !self.databases().await?.iter().any(|d| d == name) {
             return Err(StudioError::UnknownDatabase(name.to_string()));
+        }
+        // A save can have started while the server answered.
+        if self.writes.get() > 0 {
+            return Err(saving());
         }
         let mut session = self.session.borrow_mut();
         let session = session.as_mut().ok_or(StudioError::NotConnected)?;

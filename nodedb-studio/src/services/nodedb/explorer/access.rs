@@ -18,6 +18,7 @@ use crate::models::records::{CollectionAccess, Denial, Grant};
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::{meta, not_a_view};
 
 /// Built-in roles that read and write every collection of their tenant
 /// (`role_grants_permission`, 0.7.0 server source). `cluster_admin` and
@@ -113,7 +114,8 @@ impl NodeDbConnectionService {
         &self,
         collection: &str,
     ) -> Result<CollectionAccess, StudioError> {
-        let meta = self.meta(collection).await?;
+        let c = self.client(None)?;
+        let meta = meta(&c, collection).await?;
         let session = self.table("SHOW SESSION").await?;
         let rows = decode_rows(&session, &["username", "roles", "is_superuser"], |r| {
             // The native result prints a boolean as `t` or `f`.
@@ -157,7 +159,7 @@ impl NodeDbConnectionService {
             false
         };
         let mut access = rights(&roles, superuser, granted_write, meta.profile)?;
-        match self.not_a_view(&meta.collection).await {
+        match not_a_view(&c, &meta.collection).await {
             Ok(()) => {}
             Err(StudioError::Refused { reason }) => {
                 let denied = Grant::Denied(Denial::Policy(reason));

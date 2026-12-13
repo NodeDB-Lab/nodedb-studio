@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use async_trait::async_trait;
-use nodedb_client::NodeDb;
+use nodedb_client::{NativeClient, NodeDb};
 use nodedb_types::Value;
 
 use crate::models::admin::access::{AccessDirectory, AccessSubject, SubjectAccess};
@@ -65,17 +65,17 @@ struct TenantRows {
 }
 
 impl NodeDbConnectionService {
-    async fn caller(&self) -> Result<access::Caller, StudioError> {
-        access::session(&self.table("SHOW SESSION").await?)
+    async fn caller(c: &NativeClient) -> Result<access::Caller, StudioError> {
+        access::session(&to_table(&c.query("SHOW SESSION").await?))
     }
 
     /// A superuser reads every tenant's users and roles. The views cover
     /// the caller's tenant only, so a name repeated in another tenant never
     /// lends its roles or grants.
-    async fn tenant_rows(&self) -> Result<TenantRows, StudioError> {
-        let users = self.table("SHOW USERS").await?;
-        let roles = self.table("SHOW ROLES").await?;
-        let tenant = self.caller().await?.tenant;
+    async fn tenant_rows(c: &NativeClient) -> Result<TenantRows, StudioError> {
+        let users = to_table(&c.query("SHOW USERS").await?);
+        let roles = to_table(&c.query("SHOW ROLES").await?);
+        let tenant = Self::caller(c).await?.tenant;
         let (u, r) = access::of_tenant(access::users(&users)?, access::roles(&roles)?, tenant);
         Ok(TenantRows {
             users: u,
@@ -88,7 +88,7 @@ impl NodeDbConnectionService {
     async fn permission_check(&self, required: &str) -> Result<PermissionCheck, StudioError> {
         Ok(PermissionCheck {
             required: required.to_string(),
-            granted: self.caller().await?.admin,
+            granted: Self::caller(&*self.client(None)?).await?.admin,
         })
     }
 
@@ -192,7 +192,7 @@ impl NodeDbConnectionService {
         query: &AuditQuery,
         now: i64,
     ) -> Result<audit::Fetched, StudioError> {
-        let caller = self.caller().await?;
+        let caller = Self::caller(&*self.client(None)?).await?;
         let client = self.client(None)?;
         let n = audit::FETCH_LIMIT as u64 + 1;
         let from = now
@@ -233,7 +233,7 @@ const ADMIN_PRIVILEGE: &str = "superuser or tenant_admin";
 #[async_trait(?Send)]
 impl AdminData for NodeDbConnectionService {
     async fn access_directory(&self) -> Result<AccessDirectory, StudioError> {
-        let rows = self.tenant_rows().await?;
+        let rows = Self::tenant_rows(&*self.client(None)?).await?;
         Ok(access::directory(
             &rows.users,
             &rows.roles,
@@ -244,7 +244,7 @@ impl AdminData for NodeDbConnectionService {
     }
 
     async fn subject_access(&self, subject: &AccessSubject) -> Result<SubjectAccess, StudioError> {
-        let rows = self.tenant_rows().await?;
+        let rows = Self::tenant_rows(&*self.client(None)?).await?;
         let wanted = grants::grantees(subject, &rows.users, &rows.roles)?;
         let databases = self.database_list().await?;
         // A tenant administrator sees every database and opens only some.
@@ -283,7 +283,7 @@ impl AdminData for NodeDbConnectionService {
             );
             policies.extend(policy::policies(&t, database)?);
         }
-        let rows = self.tenant_rows().await?;
+        let rows = Self::tenant_rows(&*self.client(None)?).await?;
         let dir = access::directory(&rows.users, &rows.roles, vec![], None, 0);
         Ok(PolicySet {
             database: database.to_string(),
@@ -304,7 +304,7 @@ impl AdminData for NodeDbConnectionService {
     }
 
     async fn audit_facets(&self) -> Result<AuditFacets, StudioError> {
-        let caller = self.caller().await?;
+        let caller = Self::caller(&*self.client(None)?).await?;
         let mut actors: Vec<String> = access::users(&self.table("SHOW USERS").await?)?
             .into_iter()
             .filter(|u| caller.superuser || u.tenant == caller.tenant)
@@ -334,7 +334,7 @@ impl AdminData for NodeDbConnectionService {
             id: id.to_string(),
         };
         let seq: u64 = id.parse().map_err(|_| unknown())?;
-        let caller = self.caller().await?;
+        let caller = Self::caller(&*self.client(None)?).await?;
         let client = self.client(None)?;
         let fresh = audit::events(
             &to_table(&client.execute_sql(audit::ONE_SQL, &[int(seq)]).await?),
@@ -377,7 +377,7 @@ impl AdminData for NodeDbConnectionService {
 
     async fn preview_admin_change(&self, change: &AdminChange) -> Result<AdminReview, StudioError> {
         if let Some(changes) = access::access_changes(change) {
-            let rows = self.tenant_rows().await?;
+            let rows = Self::tenant_rows(&*self.client(None)?).await?;
             let planned = plan(changes, &rows.users, &rows.roles);
             return Ok(AdminReview {
                 title: "Change access".to_string(),
@@ -430,12 +430,15 @@ impl AdminData for NodeDbConnectionService {
         // a connect or a database switch waits until they are done.
         let _write = self.writing();
         limited(STATEMENT_LIMIT, async {
+            // The checks and the statements run on the client the change
+            // started with, whatever happens to the session meanwhile.
+            let client = self.client(None)?;
             let Some(changes) = access::access_changes(change) else {
                 return Err(unavailable(
                     "cannot apply this change: the review lists why",
                 ));
             };
-            let rows = self.tenant_rows().await?;
+            let rows = Self::tenant_rows(&client).await?;
             if rows.revision != revision_seen {
                 return Err(StudioError::StaleRevision {
                     object: "access".to_string(),
@@ -450,8 +453,7 @@ impl AdminData for NodeDbConnectionService {
                     reason: errors.join(" "),
                 });
             }
-            let check = self.permission_check(ADMIN_PRIVILEGE).await?;
-            if !check.granted {
+            if !Self::caller(&client).await?.admin {
                 return Err(StudioError::PermissionDenied {
                     privilege: "superuser or tenant_admin",
                     collection: "access".to_string(),
@@ -459,7 +461,6 @@ impl AdminData for NodeDbConnectionService {
             }
             let statements: Vec<Statement> =
                 planned.into_iter().filter_map(|p| p.statement).collect();
-            let client = self.client(None)?;
             for (done, statement) in statements.iter().enumerate() {
                 if let Err(e) = client.query(statement.sql()).await {
                     // A statement with a password never puts it in the error.
