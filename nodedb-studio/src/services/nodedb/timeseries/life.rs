@@ -8,13 +8,18 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use nodedb_client::NativeClient;
 
 use crate::models::collection::Profile;
 use crate::models::timeseries::lifecycle::{Lifecycle, RefreshPolicy, Retention, RollupDef};
 use crate::services::decode::{Table, decode_rows};
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::timeseries::explore::schema;
 
 const DAY_MS: u64 = 86_400_000;
 const YEAR_MS: u64 = 365 * DAY_MS;
@@ -216,113 +221,123 @@ impl Read<'_> {
     }
 }
 
-impl NodeDbConnectionService {
-    pub(in crate::services::nodedb) async fn ts_policy(
-        &self,
-        collection: &str,
-    ) -> Result<Option<PolicyRow>, StudioError> {
-        let c = ident(collection, "collection")?;
-        let rows = decode_policies(&self.table(&format!("SHOW RETENTION POLICY ON {c}")).await?)?;
-        Ok(rows.into_iter().next())
-    }
+async fn policy_of(c: &NativeClient, collection: &str) -> Result<Option<PolicyRow>, StudioError> {
+    let name = ident(collection, "collection")?;
+    let rows = decode_policies(&table(c, &format!("SHOW RETENTION POLICY ON {name}")).await?)?;
+    Ok(rows.into_iter().next())
+}
 
-    pub(in crate::services::nodedb) async fn ts_rollups(
-        &self,
-        collection: &str,
-    ) -> Result<Vec<RollupRow>, StudioError> {
-        let all = decode_rollups(&self.table("SHOW CONTINUOUS AGGREGATES").await?)?;
-        Ok(rollups_of(collection, &all))
-    }
+async fn rollup_rows(c: &NativeClient, collection: &str) -> Result<Vec<RollupRow>, StudioError> {
+    let all = decode_rollups(&table(c, "SHOW CONTINUOUS AGGREGATES").await?)?;
+    Ok(rollups_of(collection, &all))
+}
 
-    /// The partition length of `collection`'s first written partition.
-    async fn ts_partition(&self, collection: &str) -> Result<Option<String>, StudioError> {
-        let c = ident(collection, "collection")?;
-        let t = self.table(&format!("SHOW PARTITIONS FOR {c}")).await?;
-        let lengths = decode_rows(&t, &["interval_ms"], |r| {
-            let text = r.field("interval_ms")?;
-            text.parse::<u64>()
-                .map_err(|_| malformed(format!("a partition is `{text}` ms long")))
+/// The partition length of `collection`'s first written partition. NodeDB
+/// 0.7.0 lists no partition until rows are flushed to one.
+async fn partition_of(c: &NativeClient, collection: &str) -> Result<Option<String>, StudioError> {
+    let name = ident(collection, "collection")?;
+    let t = table(c, &format!("SHOW PARTITIONS FOR {name}")).await?;
+    let lengths = decode_rows(&t, &["interval_ms"], |r| {
+        let text = r.field("interval_ms")?;
+        text.parse::<u64>()
+            .map_err(|_| malformed(format!("a partition is `{text}` ms long")))
+    })?;
+    Ok(lengths.first().map(|ms| duration_text(*ms)))
+}
+
+/// The lifecycle of `collection` in `database`, the database `c` reads.
+pub(in crate::services::nodedb) async fn lifecycle(
+    c: &NativeClient,
+    database: &str,
+    collection: &str,
+) -> Result<Lifecycle, StudioError> {
+    let schema = schema(c, collection).await?;
+    if schema.profile() != Profile::Timeseries {
+        return Err(StudioError::Unsupported {
+            what: format!(
+                "a lifecycle of {collection}: only a timeseries collection has retention and rollups"
+            ),
+        });
+    }
+    let policy = policy_of(c, collection).await?;
+    let rows = rollup_rows(c, collection).await?;
+    let partition = partition_of(c, collection).await?;
+    let numeric = schema.names_of(true);
+    let text = schema.names_of(false);
+    let revision = Read {
+        database,
+        collection,
+        policy: policy.as_ref(),
+        rollups: &rows,
+        numeric: &numeric,
+        text: &text,
+    }
+    .fingerprint();
+    let mut rollups = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let mut def = RollupDef {
+            name: r.name.clone(),
+            input: r.source.clone(),
+            bucket: r.bucket.clone(),
+            outputs: None,
+            group_by: None,
+            refresh: refresh_of(&r.refresh)?,
+            keep: None,
+        };
+        // A policy's tier reports its retention in the policy's tiers.
+        if let (Some(p), Some(n)) = (&policy, tier_number(&def)) {
+            def.keep = p.tier_keep(n)?;
+        }
+        rollups.push(def);
+    }
+    let time = schema.time_fields();
+    let time_field = time
+        .iter()
+        .find(|t| t.time_key)
+        .or(time.first())
+        .map(|t| t.name.clone())
+        .ok_or_else(|| StudioError::Unsupported {
+            what: format!("a lifecycle of {collection}: it has no timestamp column"),
         })?;
-        Ok(lengths.first().map(|ms| duration_text(*ms)))
-    }
+    Ok(Lifecycle {
+        collection: collection.to_string(),
+        time_field,
+        partition,
+        raw_keep: match &policy {
+            Some(p) => p.raw_keep()?,
+            None => Retention::Forever,
+        },
+        policy: policy.map(|p| p.name),
+        archive: None,
+        rollups,
+        late: None,
+        numeric_fields: numeric,
+        group_fields: text,
+        revision,
+    })
+}
 
-    fn ts_database(&self) -> Result<String, StudioError> {
-        self.session
+impl NodeDbConnectionService {
+    /// The session's client and its database, resolved once: every step of
+    /// one operation runs on them, whatever happens to the session meanwhile.
+    pub(in crate::services::nodedb) fn ts_client(
+        &self,
+    ) -> Result<(Rc<NativeClient>, String), StudioError> {
+        let database = self
+            .session
             .borrow()
             .as_ref()
             .map(|s| s.database.clone())
-            .ok_or(StudioError::NotConnected)
+            .ok_or(StudioError::NotConnected)?;
+        Ok((self.client(Some(&database))?, database))
     }
 
     pub(in crate::services::nodedb) async fn ts_lifecycle(
         &self,
         collection: &str,
     ) -> Result<Lifecycle, StudioError> {
-        let database = self.ts_database()?;
-        let schema = self.ts_schema(collection).await?;
-        if schema.profile() != Profile::Timeseries {
-            return Err(StudioError::Unsupported {
-                what: format!(
-                    "a lifecycle of {collection}: only a timeseries collection has retention and rollups"
-                ),
-            });
-        }
-        let policy = self.ts_policy(collection).await?;
-        let rows = self.ts_rollups(collection).await?;
-        let partition = self.ts_partition(collection).await?;
-        let numeric = schema.names_of(true);
-        let text = schema.names_of(false);
-        let revision = Read {
-            database: &database,
-            collection,
-            policy: policy.as_ref(),
-            rollups: &rows,
-            numeric: &numeric,
-            text: &text,
-        }
-        .fingerprint();
-        let mut rollups = Vec::with_capacity(rows.len());
-        for r in &rows {
-            let mut def = RollupDef {
-                name: r.name.clone(),
-                input: r.source.clone(),
-                bucket: r.bucket.clone(),
-                outputs: None,
-                group_by: None,
-                refresh: refresh_of(&r.refresh)?,
-                keep: None,
-            };
-            // A policy's tier reports its retention in the policy's tiers.
-            if let (Some(p), Some(n)) = (&policy, tier_number(&def)) {
-                def.keep = p.tier_keep(n)?;
-            }
-            rollups.push(def);
-        }
-        let time = schema.time_fields();
-        let time_field = time
-            .iter()
-            .find(|t| t.time_key)
-            .or(time.first())
-            .map(|t| t.name.clone())
-            .ok_or_else(|| StudioError::Unsupported {
-                what: format!("a lifecycle of {collection}: it has no timestamp column"),
-            })?;
-        Ok(Lifecycle {
-            collection: collection.to_string(),
-            time_field,
-            partition,
-            raw_keep: match &policy {
-                Some(p) => p.raw_keep()?,
-                None => Retention::Forever,
-            },
-            policy: policy.map(|p| p.name),
-            archive: None,
-            rollups,
-            late: None,
-            numeric_fields: numeric,
-            group_fields: text,
-            revision,
-        })
+        let (c, database) = self.ts_client()?;
+        lifecycle(&c, &database, collection).await
     }
 }
 

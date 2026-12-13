@@ -15,6 +15,7 @@ use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::service::live;
 use crate::services::nodedb::timeseries::chart::ChartQuery;
+use crate::services::nodedb::timeseries::explore::schema;
 use crate::services::timeseries_data::TimeseriesData;
 
 pub(super) const H: i64 = 3_600;
@@ -229,8 +230,8 @@ async fn live_timeseries_an_empty_range_is_empty_and_a_wide_one_is_refused() {
 async fn live_timeseries_the_silently_wrong_shapes_fail_the_decoder() {
     let svc = live().await;
     seed(&svc, C).await;
-    let schema = svc.ts_schema(C).await.expect("schema");
     let client = svc.client(None).expect("a session");
+    let schema = schema(&client, C).await.expect("schema");
     let chart = ChartQuery::new(&schema, &query(C, Measure::of(Aggregate::Avg, "v"), None))
         .expect("closed");
     let range = [

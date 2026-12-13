@@ -1,8 +1,9 @@
 //! The catalog the Timeseries pages read and the chart read, over NodeDB
-//! 0.7.0.
+//! 0.7.0. Each read runs on one client from start to end.
 
 use std::collections::BTreeMap;
 
+use nodedb_client::NativeClient;
 use nodedb_client::traits::NodeDb;
 use nodedb_types::NdbDateTime;
 
@@ -14,6 +15,7 @@ use crate::models::timeseries::{
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::quoted;
 use crate::services::nodedb::timeseries::chart::{Bucketed, ChartQuery, Schema};
 
@@ -96,37 +98,40 @@ pub(in crate::services::nodedb) fn series_of(
     series
 }
 
+/// The columns of `collection`, from its `DESCRIBE`. Quoted, a name the
+/// catalog listed reads as written.
+pub(in crate::services::nodedb) async fn schema(
+    c: &NativeClient,
+    collection: &str,
+) -> Result<Schema, StudioError> {
+    let describe = table(
+        c,
+        &format!("DESCRIBE {}", quoted(collection, "collection")?),
+    )
+    .await?;
+    Schema::from_describe(collection, &describe)
+}
+
+/// The server's clock, epoch seconds.
+pub(in crate::services::nodedb) async fn server_now(c: &NativeClient) -> Result<i64, StudioError> {
+    let t = table(c, "SELECT now()").await?;
+    let text = decode_rows(&t, &["now()"], |r| Ok(r.field("now()")?.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| StudioError::MalformedRows {
+            reason: "SELECT now() returned no row".to_string(),
+        })?;
+    NdbDateTime::parse(&text)
+        .map(|t| t.unix_secs())
+        .ok_or_else(|| StudioError::MalformedRows {
+            reason: format!("SELECT now() returned `{text}`, not a time"),
+        })
+}
+
 impl NodeDbConnectionService {
-    /// The columns of `collection`, from its `DESCRIBE`. Quoted, a name the
-    /// catalog listed reads as written.
-    pub(in crate::services::nodedb) async fn ts_schema(
-        &self,
-        collection: &str,
-    ) -> Result<Schema, StudioError> {
-        let describe = self
-            .table(&format!("DESCRIBE {}", quoted(collection, "collection")?))
-            .await?;
-        Schema::from_describe(collection, &describe)
-    }
-
-    /// The server's clock, epoch seconds.
-    pub(in crate::services::nodedb) async fn server_now(&self) -> Result<i64, StudioError> {
-        let t = self.table("SELECT now()").await?;
-        let text = decode_rows(&t, &["now()"], |r| Ok(r.field("now()")?.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| StudioError::MalformedRows {
-                reason: "SELECT now() returned no row".to_string(),
-            })?;
-        NdbDateTime::parse(&text)
-            .map(|t| t.unix_secs())
-            .ok_or_else(|| StudioError::MalformedRows {
-                reason: format!("SELECT now() returned `{text}`, not a time"),
-            })
-    }
-
     pub(in crate::services::nodedb) async fn ts_sources(&self) -> Result<TimeCatalog, StudioError> {
-        let listed = self.table("SHOW COLLECTIONS").await?;
+        let c = self.client(None)?;
+        let listed = table(&c, "SHOW COLLECTIONS").await?;
         let names = decode_rows(&listed, &["name", "partition_strategy"], |r| {
             Ok((
                 r.field("name")?.to_string(),
@@ -148,7 +153,7 @@ impl NodeDbConnectionService {
                     unsupported: Some(Unsupported::NotTimeseries),
                 }
             } else {
-                let schema = self.ts_schema(&name).await?;
+                let schema = schema(&c, &name).await?;
                 TimeSource {
                     collection: name,
                     profile: schema.profile(),
@@ -162,7 +167,7 @@ impl NodeDbConnectionService {
             sources.push(source);
         }
         Ok(TimeCatalog {
-            observed_at: self.server_now().await?,
+            observed_at: server_now(&c).await?,
             sources,
         })
     }
@@ -171,10 +176,10 @@ impl NodeDbConnectionService {
         &self,
         q: &ExploreQuery,
     ) -> Result<ExploreResult, StudioError> {
-        let chart = ChartQuery::new(&self.ts_schema(&q.collection).await?, q)?;
-        let now = self.server_now().await?;
-        let client = self.client(None)?;
-        let result = client.execute_sql(&chart.sql(), &chart.params()).await?;
+        let c = self.client(None)?;
+        let chart = ChartQuery::new(&schema(&c, &q.collection).await?, q)?;
+        let now = server_now(&c).await?;
+        let result = c.execute_sql(&chart.sql(), &chart.params()).await?;
         let rows = chart.decode(&result)?;
         let matched: u64 = rows.iter().map(|r| r.rows).sum();
         Ok(ExploreResult {

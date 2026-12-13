@@ -1,9 +1,13 @@
-//! Lifecycle changes on NodeDB 0.6.2: review, apply, and refresh.
+//! Lifecycle changes on NodeDB 0.7.0: review, apply, and refresh.
 //!
-//! The server keeps no revision, applies one statement at a time, and
-//! accepts some statements it does not carry out. So an apply reads the
-//! lifecycle again and refuses when it moved since the review, sends each
-//! change alone, and reads each one back before the next.
+//! The server keeps no revision and applies one statement at a time. So an
+//! apply reads the lifecycle again and refuses when it moved since the
+//! review, sends each change alone, and reads each one back before the
+//! next. A change holds the write guard from start to end and runs on one
+//! client: a BEGIN, a connect and a database switch are refused until it
+//! ends.
+
+use nodedb_client::NativeClient;
 
 use crate::models::format::{date_minute, thousands};
 use crate::models::timeseries::ddl;
@@ -12,7 +16,10 @@ use crate::models::timeseries::review::review;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::explorer::records::table;
 use crate::services::nodedb::sql::ident;
+use crate::services::nodedb::timeseries::explore::server_now;
+use crate::services::nodedb::timeseries::life::lifecycle;
 
 fn refused(reason: impl Into<String>) -> StudioError {
     StudioError::Refused {
@@ -101,40 +108,50 @@ fn no_late_policy() -> StudioError {
     }
 }
 
-impl NodeDbConnectionService {
-    async fn ts_partitions(&self, collection: &str) -> Result<Vec<Partition>, StudioError> {
-        let c = ident(collection, "collection")?;
-        let t = self.table(&format!("SHOW PARTITIONS FOR {c}")).await?;
-        decode_rows(&t, &["max_ts", "rows"], |r| {
-            let int = |name: &str| {
-                let text = r.field(name)?;
-                text.parse::<i64>().map_err(|_| StudioError::MalformedRows {
-                    reason: format!("a partition's {name} is `{text}`"),
-                })
-            };
-            let rows = u64::try_from(int("rows")?).map_err(|_| StudioError::MalformedRows {
-                reason: "a partition has fewer than no rows".to_string(),
-            })?;
-            Ok((int("max_ts")?.div_euclid(1_000), rows))
-        })
-    }
+async fn partitions(c: &NativeClient, collection: &str) -> Result<Vec<Partition>, StudioError> {
+    let name = ident(collection, "collection")?;
+    let t = table(c, &format!("SHOW PARTITIONS FOR {name}")).await?;
+    decode_rows(&t, &["max_ts", "rows"], |r| {
+        let int = |name: &str| {
+            let text = r.field(name)?;
+            text.parse::<i64>().map_err(|_| StudioError::MalformedRows {
+                reason: format!("a partition's {name} is `{text}`"),
+            })
+        };
+        let rows = u64::try_from(int("rows")?).map_err(|_| StudioError::MalformedRows {
+            reason: "a partition has fewer than no rows".to_string(),
+        })?;
+        Ok((int("max_ts")?.div_euclid(1_000), rows))
+    })
+}
 
+async fn review_on(
+    c: &NativeClient,
+    database: &str,
+    collection: &str,
+    changes: &[LifecycleChange],
+) -> Result<ChangeReview, StudioError> {
+    if changes
+        .iter()
+        .any(|c| matches!(c, LifecycleChange::LatePolicy(_)))
+    {
+        return Err(no_late_policy());
+    }
+    let l = lifecycle(c, database, collection).await?;
+    let parts = partitions(c, collection).await?;
+    let now = server_now(c).await?;
+    let expiry = |cutoff: i64| expiry_line(&parts, cutoff);
+    Ok(review(&l, changes, &expiry, now))
+}
+
+impl NodeDbConnectionService {
     pub(in crate::services::nodedb) async fn ts_review(
         &self,
         collection: &str,
         changes: &[LifecycleChange],
     ) -> Result<ChangeReview, StudioError> {
-        if changes
-            .iter()
-            .any(|c| matches!(c, LifecycleChange::LatePolicy(_)))
-        {
-            return Err(no_late_policy());
-        }
-        let l = self.ts_lifecycle(collection).await?;
-        let parts = self.ts_partitions(collection).await?;
-        let now = self.server_now().await?;
-        let expiry = |cutoff: i64| expiry_line(&parts, cutoff);
-        Ok(review(&l, changes, &expiry, now))
+        let (c, database) = self.ts_client()?;
+        review_on(&c, &database, collection, changes).await
     }
 
     pub(in crate::services::nodedb) async fn ts_apply(
@@ -143,43 +160,46 @@ impl NodeDbConnectionService {
         changes: &[LifecycleChange],
         reviewed: u64,
     ) -> Result<Receipt, StudioError> {
-        let r = self.ts_review(collection, changes).await?;
-        if r.revision != reviewed {
-            return Err(refused(format!(
-                "The lifecycle of {collection} changed since the review, or the connection moved to another database. Nothing was applied: read the review again."
-            )));
-        }
-        if !r.blocked.is_empty() {
-            return Err(refused(r.blocked.join(" ")));
-        }
-        let statements = changes
-            .iter()
-            .map(|c| statement(collection, c))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut done: Vec<String> = Vec::new();
-        for (change, sql) in changes.iter().zip(&statements) {
-            let client = self.client(None)?;
-            // Checked right before the send: DDL runs on the pool and would
-            // escape an open transaction's rollback.
-            self.outside_tx()?;
-            if let Err(e) = client.query(sql).await {
-                return Err(partial(&done, change, e));
-            }
-            let now = self.ts_lifecycle(collection).await?;
-            if !landed(&now, change) {
+        // DDL runs on the pool: an open transaction's ROLLBACK would not
+        // undo it.
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (c, database) = self.ts_client()?;
+            let r = review_on(&c, &database, collection, changes).await?;
+            if r.revision != reviewed {
                 return Err(refused(format!(
-                    "{}The server accepted `{sql}` but does not report the change. Read the lifecycle again to see what it holds.",
-                    applied_prefix(&done)
+                    "The lifecycle of {collection} changed since the review, or the connection moved to another database. Nothing was applied: read the review again."
                 )));
             }
-            done.push(title(change));
-        }
-        let after = self.ts_lifecycle(collection).await?;
-        Ok(Receipt {
-            operation: None,
-            applied: done.len(),
-            revision: after.revision,
+            if !r.blocked.is_empty() {
+                return Err(refused(r.blocked.join(" ")));
+            }
+            let statements = changes
+                .iter()
+                .map(|c| statement(collection, c))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut done: Vec<String> = Vec::new();
+            for (change, sql) in changes.iter().zip(&statements) {
+                if let Err(e) = c.query(sql).await {
+                    return Err(partial(&done, change, e));
+                }
+                let now = lifecycle(&c, &database, collection).await?;
+                if !landed(&now, change) {
+                    return Err(refused(format!(
+                        "{}The server accepted `{sql}` but does not report the change. Read the lifecycle again to see what it holds.",
+                        applied_prefix(&done)
+                    )));
+                }
+                done.push(title(change));
+            }
+            let after = lifecycle(&c, &database, collection).await?;
+            Ok(Receipt {
+                operation: None,
+                applied: done.len(),
+                revision: after.revision,
+            })
         })
+        .await
     }
 
     pub(in crate::services::nodedb) async fn ts_refresh(
@@ -187,26 +207,30 @@ impl NodeDbConnectionService {
         collection: &str,
         rollup: &str,
     ) -> Result<Receipt, StudioError> {
-        let l = self.ts_lifecycle(collection).await?;
-        let r = l.rollup(rollup).ok_or_else(|| {
-            refused(format!(
-                "{collection} has no rollup named {rollup} now. Refresh the list."
-            ))
-        })?;
-        if let Some(p) = r.policy() {
-            return Err(refused(format!(
-                "{rollup} belongs to the retention policy {p}: the server refreshes it, not a person."
-            )));
-        }
-        let sql = ddl::refresh_rollup(ident(rollup, "rollup")?);
-        let client = self.client(None)?;
-        self.outside_tx()?;
-        client.query(&sql).await?;
-        Ok(Receipt {
-            operation: None,
-            applied: 1,
-            revision: l.revision,
+        let _write = self.outside_tx()?;
+        self.limited(async {
+            let (c, database) = self.ts_client()?;
+            let l = lifecycle(&c, &database, collection).await?;
+            let r = l.rollup(rollup).ok_or_else(|| {
+                refused(format!(
+                    "{collection} has no rollup named {rollup} now. Refresh the list."
+                ))
+            })?;
+            if let Some(p) = r.policy() {
+                return Err(refused(format!(
+                    "{rollup} belongs to the retention policy {p}: the server refreshes it, not a person."
+                )));
+            }
+            // Synchronous on 0.7.0: the answer comes once the fold is done.
+            c.query(&ddl::refresh_rollup(ident(rollup, "rollup")?))
+                .await?;
+            Ok(Receipt {
+                operation: None,
+                applied: 1,
+                revision: l.revision,
+            })
         })
+        .await
     }
 }
 
@@ -218,7 +242,7 @@ fn applied_prefix(done: &[String]) -> String {
     }
 }
 
-/// The error of a change that failed after `done` were applied. NodeDB 0.6.2
+/// The error of a change that failed after `done` were applied. NodeDB 0.7.0
 /// applies one statement at a time, so the earlier ones stay.
 fn partial(
     done: &[String],
@@ -247,6 +271,38 @@ mod tests {
     use super::*;
     use crate::models::timeseries::lifecycle::tests::lifecycle;
     use crate::models::timeseries::lifecycle::{Retention, RetentionDraft, RollupDraft};
+
+    /// A lifecycle change ends at its limit with its outcome unknown, and
+    /// holds the write guard until then: a BEGIN or a switch is refused.
+    #[tokio::test]
+    async fn every_lifecycle_write_ends_at_its_limit() {
+        use crate::services::timeseries_data::TimeseriesData;
+        use std::time::Duration;
+        let (_server, svc) = crate::services::nodedb::service::silent();
+        let drop = [LifecycleChange::DropRollup("r".into())];
+        let held = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            svc.writes.get()
+        };
+        let (answer, held) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), svc.apply_lifecycle("c", &drop, 1)),
+            held
+        );
+        assert_eq!(held, 1, "the guard is held while the change runs");
+        let answer = answer.expect("ends at its limit");
+        assert!(
+            matches!(&answer, Err(e) if e.to_string().contains("can have run")),
+            "{answer:?}"
+        );
+        let refresh = tokio::time::timeout(Duration::from_secs(5), svc.refresh_rollup("c", "r"))
+            .await
+            .expect("ends at its limit");
+        assert!(
+            matches!(&refresh, Err(e) if e.to_string().contains("can have run")),
+            "{refresh:?}"
+        );
+        assert_eq!(svc.writes.get(), 0);
+    }
 
     #[test]
     fn expiry_counts_whole_partitions_past_the_cutoff() {
