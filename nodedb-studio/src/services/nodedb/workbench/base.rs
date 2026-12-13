@@ -1112,13 +1112,47 @@ mod tests {
             .map(|_| ());
         assert!(again(&refused), "{refused:?}");
         // 0.7.0 repeats an unquoted password in its error: Studio withholds it.
-        let typed = format!("ALTER USER {user} SET PASSWORD hunter9secret");
-        let refused = svc.console_run(Protocol::Sql, "", &typed).await;
-        let shown = format!("{refused:?}").to_lowercase();
-        assert!(refused.is_err() && !shown.contains("hunter9"), "{shown}");
+        // A comment first sends the text to the planner, whose error repeats
+        // it too: Studio refuses that form before it is sent.
+        for typed in [
+            format!("ALTER USER {user} SET PASSWORD hunter9secret"),
+            format!("-- rotate\nALTER USER {user} SET PASSWORD 'hunter9secret'"),
+            format!("ALTER USER\n{user} SET PASSWORD 'hunter9secret'"),
+        ] {
+            let refused = svc.console_run(Protocol::Sql, "", &typed).await;
+            let shown = format!("{refused:?}").to_lowercase();
+            assert!(refused.is_err() && !shown.contains("hunter9"), "{shown}");
+        }
         // The password is the one set at creation.
         let (_, session) = live_as(user, "maskpass1").await;
         assert_eq!(session.user, user);
+    }
+
+    /// The forms Studio sends reach the server's user parser and run.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    async fn live_console_runs_the_user_statements_studio_sends() {
+        use crate::services::nodedb::service::live_as;
+
+        let svc = live().await;
+        let user = "studio_probe_w_route";
+        let run = |sql: String| {
+            let svc = &svc;
+            async move { svc.console_run(Protocol::Sql, "", &sql).await }
+        };
+        let _ = run(format!("DROP USER IF EXISTS {user}")).await;
+        for sql in [
+            format!("CREATE USER {user} WITH PASSWORD 'routepass1' ROLE readonly"),
+            format!("ALTER USER {user} SET PASSWORD 'routepass2'"),
+            format!("  alter user {user} set password 'routepass3';"),
+        ] {
+            run(sql).await.expect("runs");
+        }
+        let (_, session) = live_as(user, "routepass3").await;
+        assert_eq!(session.user, user);
+        run(format!("DROP USER IF EXISTS {user}"))
+            .await
+            .expect("drops");
     }
 
     #[tokio::test]

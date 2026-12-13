@@ -14,6 +14,14 @@ use crate::services::nodedb::workbench::sql::{comment_len, statements};
 /// What a redacted statement keeps in place of its secret part.
 const REDACTED: &str = " <redacted>";
 
+/// How a statement must open to reach 0.7.0's user or credential parser.
+/// The server trims the text, upper-cases it and matches these
+/// (`nodedb/src/control/server/native/dispatch/sql.rs:95`,
+/// `nodedb-sql/src/ddl_ast/parse/dispatch.rs:22-26`, `user_auth.rs:16-20`,
+/// `credential.rs:33`). Any other form reaches the SQL planner, whose
+/// error repeats the statement's words.
+const ROUTED: [&str; 3] = ["CREATE USER ", "ALTER USER ", "CREATE CREDENTIAL "];
+
 /// The first `n` words and quoted names of `stmt`, upper-cased, each with
 /// the byte offset where it ends. Whitespace and comments between them are
 /// skipped, and the list stops at anything else. Every delimiter is ASCII,
@@ -113,12 +121,23 @@ pub(in crate::services::nodedb) fn no_plan() -> StudioError {
 }
 
 /// Refuses `sql` when it holds `EXPLAIN` of a statement that bears a
-/// secret, or such a statement as history keeps it: the server would get
-/// `<redacted>` in place of the secret.
+/// secret, such a statement in a form the server reads as plain SQL, or
+/// such a statement as history keeps it: the server would get `<redacted>`
+/// in place of the secret.
 pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), StudioError> {
     for (stmt, _, explain) in secret_statements(sql) {
         if explain {
             return Err(no_plan());
+        }
+        let upper = stmt.trim_start().to_uppercase();
+        if !ROUTED.iter().any(|p| upper.starts_with(p)) {
+            return Err(StudioError::Refused {
+                reason: "Put CREATE USER, ALTER USER or CREATE CREDENTIAL first, with no \
+                         comment before it, and one space after each of its first words, \
+                         as in `ALTER USER bob SET PASSWORD '...'`. NodeDB reads any other \
+                         form as plain SQL, and its error would repeat the secret."
+                    .to_string(),
+            });
         }
         if stmt.contains(REDACTED.trim_start()) {
             return Err(StudioError::Refused {
@@ -134,11 +153,13 @@ pub(in crate::services::nodedb) fn check_secrets(sql: &str) -> Result<(), Studio
 /// The server's `error` for `sql`. For a statement that bears a secret, a
 /// parse error is replaced by a `Rejected` that names only the redacted
 /// statement. 0.7.0 repeats a token of a statement it cannot parse
-/// (`found 'hunter2'`), and every parse error arrives as `BAD_REQUEST`
-/// (SQLSTATE 42601). Its other errors for these statements quote no secret:
-/// `already exists`, a denied permission, an unknown role.
+/// (`found 'hunter2'`). The user parser's errors arrive as `BAD_REQUEST`
+/// (SQLSTATE 42601), the planner's as `PLAN_ERROR`. Its other errors for
+/// these statements quote no secret: `already exists`, a denied
+/// permission, an unknown role.
 pub(in crate::services::nodedb) fn withheld(sql: &str, error: NodeDbError) -> StudioError {
-    if error.code() != ErrorCode::BAD_REQUEST || !bears_secret(sql) {
+    let echoes = [ErrorCode::BAD_REQUEST, ErrorCode::PLAN_ERROR];
+    if !echoes.contains(&error.code()) || !bears_secret(sql) {
         return StudioError::from(error);
     }
     StudioError::Rejected {
@@ -205,9 +226,46 @@ mod tests {
                 false,
             ),
             (
+                "alter user \"Bob\" set password E'a\\'b'",
+                "alter user \"Bob\" <redacted>",
+                false,
+            ),
+            // Forms the server reads as plain SQL: its error would repeat
+            // the password.
+            (
                 "/* c */ alter user \"Bob\" set password E'a\\'b'",
                 "/* c */ alter user \"Bob\" <redacted>",
-                false,
+                true,
+            ),
+            (
+                "-- rotate bob\nALTER USER bob SET PASSWORD 'S3cret!'",
+                "-- rotate bob\nALTER USER bob <redacted>",
+                true,
+            ),
+            (
+                "ALTER USER\nbob SET PASSWORD 'S3cret!'",
+                "ALTER USER\nbob <redacted>",
+                true,
+            ),
+            (
+                "ALTER\tUSER bob SET PASSWORD 'S3cret!'",
+                "ALTER\tUSER bob <redacted>",
+                true,
+            ),
+            (
+                "CREATE  USER bob WITH PASSWORD 'S3cret!'",
+                "CREATE  USER bob <redacted>",
+                true,
+            ),
+            (
+                "CREATE CREDENTIAL\tc (TYPE 'bearer', TOKEN 'S3cret!')",
+                "CREATE CREDENTIAL\tc <redacted>",
+                true,
+            ),
+            (
+                "SELECT 1; -- note\nCREATE USER bob WITH PASSWORD 'S3cret!'",
+                "SELECT 1; -- note\nCREATE USER bob <redacted>",
+                true,
             ),
             (
                 "SELECT 1; ALTER USER bob SET PASSWORD 'x';\nSELECT 'password'",
@@ -236,6 +294,11 @@ mod tests {
             assert_eq!(bears_secret(typed), kept.contains("<redacted>"), "{typed}");
             assert_eq!(check_secrets(typed).is_err(), refused, "{typed}");
         }
+        let first = check_secrets("-- rotate bob\nALTER USER bob SET PASSWORD 'S3cret!'");
+        assert!(
+            matches!(&first, Err(StudioError::Refused { reason }) if reason.contains("first")),
+            "{first:?}"
+        );
         // No secret part: kept whole, but still never saved.
         assert_eq!(redacted("CREATE USER bob"), "CREATE USER bob");
         assert!(bears_secret("CREATE USER bob"));
@@ -257,6 +320,16 @@ mod tests {
         ];
         for (sql, echo) in echoes {
             let shown = withheld(sql, error(ErrorCode::BAD_REQUEST, echo)).to_string();
+            assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
+            assert!(shown.contains("<redacted>"), "{shown}");
+        }
+        // The planner's error, for a form the user parser never saw.
+        let echoes = [(
+            "ALTER USER bob SET PASSWORD 'hunter6secret'",
+            "sql parse error: Expected: end of statement, found: 'hunter6secret'",
+        )];
+        for (sql, echo) in echoes {
+            let shown = withheld(sql, error(ErrorCode::PLAN_ERROR, echo)).to_string();
             assert!(!shown.to_lowercase().contains("hunter6"), "{shown}");
             assert!(shown.contains("<redacted>"), "{shown}");
         }
