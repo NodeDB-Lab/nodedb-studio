@@ -226,6 +226,7 @@ mod tests {
     use crate::models::feeds::FeedSession;
     use crate::services::MockConnectionService;
     use crate::services::feed_data::FeedData;
+    use crate::state::connection::ScopeEpoch;
 
     #[derive(Props, Clone)]
     struct Root {
@@ -242,6 +243,7 @@ mod tests {
     /// The app root with one studio in it, which `Signal<bool>` unmounts.
     #[allow(non_snake_case)]
     fn App(props: Root) -> Element {
+        use_hook(|| dioxus::core::provide_root_context(ScopeEpoch(Signal::new(0))));
         use_context_provider(|| props.backend.clone());
         let events = EventsUi::provide();
         let open = use_context_provider(|| Signal::new(true));
@@ -254,10 +256,58 @@ mod tests {
         }
     }
 
+    /// A studio's end makes its stamps stale, as `Studio` does.
     #[component]
     fn Studio() -> Element {
+        let mut epoch = use_hook(|| consume_context::<ScopeEpoch>().0);
+        use_drop(move || *epoch.write() += 1);
         use_tail_cleanup();
         rsx! {}
+    }
+
+    /// The studio closes while a new tail waits for the old one to stop.
+    /// The new tail opens after that, and its own task closes it.
+    #[tokio::test]
+    async fn a_tail_that_opens_after_its_studio_closed_is_closed() {
+        let mock = Rc::new(MockConnectionService::delayed(Duration::from_millis(50)));
+        let old = mock
+            .open_feed_session("feed_01", TailStart::Now)
+            .await
+            .expect("opens");
+        let new_first = mock.read_feed_events(&old, 1).await.expect("reads");
+        let backend: Rc<dyn Backend> = mock.clone();
+        let mut dom = VirtualDom::new_with_props(
+            App,
+            Root {
+                backend: backend.clone(),
+                session: old.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let ui = dom
+            .in_scope(ScopeId::APP, consume_context::<EventsUi>)
+            .feeds;
+        dom.in_runtime(|| {
+            spawn_forever(start_tail(ui, backend, "feed_01".into(), TailStart::Oldest));
+        });
+        // The task stops the old tail and waits on its close.
+        let _ = tokio::time::timeout(Duration::from_millis(10), dom.wait_for_work()).await;
+        assert!(ui.peek().tail.session.is_none(), "the old tail stopped");
+        let mut open = dom.in_scope(ScopeId::APP, consume_context::<Signal<bool>>);
+        dom.in_runtime(|| open.set(false));
+        dom.render_immediate(&mut NoOpMutations);
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut NoOpMutations);
+            }
+        })
+        .await;
+
+        // A tail open from the oldest change reads a retained event first.
+        // After its close, the first event is a new one again.
+        let read = mock.read_feed_events(&old, 1).await.expect("reads");
+        assert_eq!(read, new_first, "the late tail stayed open");
     }
 
     #[tokio::test]
