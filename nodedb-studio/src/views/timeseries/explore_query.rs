@@ -83,7 +83,7 @@ pub fn QueryBody(
             match tab {
                 QueryTab::Sql => rsx! {
                     SqlBlock { sql, class: "ts-sql" }
-                    if changed {
+                    if changed && shown.is_some() {
                         div { class: "ts-draft-note", role: "status",
                             "This SQL is the draft. The chart still shows the last run. Press Run to update it."
                         }
