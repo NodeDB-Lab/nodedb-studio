@@ -81,6 +81,7 @@ pub fn LifecycleTab() -> Element {
         .filter(|c| timeseries.contains(c))
         .or_else(|| timeseries.first().cloned());
 
+    let epoch = use_memo(move || life.read().epoch);
     let mut lifecycle_read = {
         let backend = backend.clone();
         use_resource(use_reactive!(|collection| {
@@ -89,7 +90,7 @@ pub fn LifecycleTab() -> Element {
                 conn(),
                 active.read().as_ref().map(|c| c.current_database.clone()),
             );
-            let _epoch = life.read().epoch;
+            let _epoch = epoch();
             async move {
                 match collection {
                     Some(c) => Some(backend.lifecycle(&c).await),
@@ -120,7 +121,7 @@ pub fn LifecycleTab() -> Element {
         let backend = backend.clone();
         use_resource(use_reactive!(|collection, tier_name| {
             let backend = backend.clone();
-            let _epoch = life.read().epoch;
+            let _epoch = epoch();
             async move {
                 match (collection, tier_name, with_runs) {
                     (Some(c), Some(t), true) => {
@@ -136,7 +137,7 @@ pub fn LifecycleTab() -> Element {
         let backend = backend.clone();
         use_resource(move || {
             let backend = backend.clone();
-            let _epoch = life.read().epoch;
+            let _epoch = epoch();
             async move {
                 if with_backfill {
                     backend.backfill_runs(None).await.unwrap_or_default()

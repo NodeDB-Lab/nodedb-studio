@@ -26,7 +26,7 @@ use crate::services::nodedb::saved::Persist;
 use crate::services::nodedb::workbench::conn::StmtConn;
 use crate::services::nodedb::workbench::tx::Tx;
 use crate::state::connections_registry::SavedConnection;
-use crate::state::dashboards::Dashboards;
+use crate::state::library::{Library, Owner};
 use crate::state::staged_changes::StagedChanges;
 use crate::state::workbench_records::WorkbenchRecords;
 
@@ -47,12 +47,11 @@ pub struct NodeDbConnectionService {
     /// A save or a write of the list is in flight.
     pub(super) writing: Cell<bool>,
     pub(super) session: RefCell<Option<Session>>,
-    /// Studio's own records, saved queries and console history, by saved
-    /// connection name, tenant, and signed-in user. A reconnect keeps them.
-    // ponytail: memory only, so a restart starts empty, and a renamed
-    // connection starts a new library. Persist it with `state::persist`
-    // when saved queries must survive a restart.
-    libraries: RefCell<HashMap<LibraryKey, WorkbenchRecords>>,
+    /// The console history, by owner. A reconnect keeps it, a restart does not.
+    history: RefCell<HashMap<Owner, WorkbenchRecords>>,
+    /// Saved queries and dashboards of a service without a disk. With one,
+    /// `library.json` is the only copy (`read_shelf`, `change_shelf`).
+    pub(super) library: RefCell<Library>,
     /// Explorer writes in flight (`explorer::records::WriteGuard`).
     pub(super) writes: Cell<u32>,
     /// Workbench statements and plans in flight (`running_statement`).
@@ -60,10 +59,6 @@ pub struct NodeDbConnectionService {
     /// How long a write or a plan waits for its answer. Unset is
     /// `STATEMENT_LIMIT`. Tests shorten it.
     pub(super) answer_limit: Cell<Option<Duration>>,
-    /// Studio's own dashboards, by saved connection name, tenant, and
-    /// signed-in user, each filed under its database.
-    // ponytail: memory only, like `libraries`.
-    pub(super) dashboards: RefCell<HashMap<LibraryKey, Dashboards>>,
     /// Studio's open tails on change feeds, by `FeedSession::id`. Each
     /// keeps its own client, so it outlives a database pick or a connect.
     pub(super) tails: RefCell<HashMap<u64, Tail>>,
@@ -72,12 +67,9 @@ pub struct NodeDbConnectionService {
     /// lock, not by the order Studio sends them.
     pub(super) closing: RefCell<HashSet<String>>,
     /// The Designer's staged changes.
-    // ponytail: memory only, like `libraries`.
+    // ponytail: memory only, so a restart starts empty.
     pub(super) designs: RefCell<HashMap<DesignKey, StagedChanges>>,
 }
-
-/// Whose records a library holds: saved connection, tenant, user.
-pub(super) type LibraryKey = (String, String, String);
 
 /// The last statement `run_query` executed, kept so a page change reads the
 /// buffered rows and never executes the statement a second time.
@@ -100,8 +92,9 @@ pub(super) fn next_id() -> u64 {
 pub(super) struct Session {
     /// Tells this session from the one a reconnect replaces it with.
     pub id: u64,
-    /// The saved connection it opened. Blank outside `connect`.
-    pub connection: String,
+    /// The saved connection it opened, by the time it was made. Zero outside
+    /// `connect`.
+    pub connection: i64,
     /// The user the server signed in.
     pub user: String,
     /// The user's tenant, as `SHOW SESSION` reports it. Blank outside
@@ -130,7 +123,7 @@ impl Session {
     pub fn new(config: PoolConfig, database: String, server_version: String, user: &str) -> Self {
         Self {
             id: next_id(),
-            connection: String::new(),
+            connection: 0,
             user: user.to_string(),
             tenant_id: String::new(),
             config,
@@ -152,6 +145,15 @@ impl Session {
     /// Forget `client`, whichever database holds it. Another client stays.
     pub fn drop_this_client(&mut self, client: &Rc<NativeClient>) {
         self.clients.retain(|_, c| !Rc::ptr_eq(c, client));
+    }
+
+    /// Whose records Studio keeps for this session.
+    pub fn owner(&self) -> Owner {
+        Owner {
+            connection: self.connection,
+            tenant: self.tenant_id.clone(),
+            user: self.user.clone(),
+        }
     }
 
     /// `database`, or the session's database when blank.
@@ -279,21 +281,20 @@ impl NodeDbConnectionService {
         Ok(to_table(&client.query(sql).await?))
     }
 
-    /// Run `f` on Studio's own records for the session's connection,
-    /// tenant, and user. Each user owns the queries they save.
+    /// Run `f` on the console history of the session's connection, tenant,
+    /// and user.
     pub(super) fn local<T>(
         &self,
         f: impl FnOnce(&mut WorkbenchRecords) -> Result<T, StudioError>,
     ) -> Result<T, StudioError> {
-        let key = {
+        let owner = {
             let session = self.session.borrow();
-            let s = session.as_ref().ok_or(StudioError::NotConnected)?;
-            (s.connection.clone(), s.tenant_id.clone(), s.user.clone())
+            session.as_ref().ok_or(StudioError::NotConnected)?.owner()
         };
-        let mut libraries = self.libraries.borrow_mut();
-        f(libraries
-            .entry(key)
-            .or_insert_with_key(|(_, _, user)| WorkbenchRecords::empty(user, now_epoch)))
+        let mut history = self.history.borrow_mut();
+        f(history
+            .entry(owner)
+            .or_insert_with_key(|o| WorkbenchRecords::empty(&o.user, now_epoch)))
     }
 }
 

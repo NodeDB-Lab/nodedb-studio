@@ -100,7 +100,14 @@ cannot be parsed is never overwritten: the list errors until the user fixes it.
 macOS asks for the login keychain password after every rebuild, because an
 unsigned build gets a new signature each time. Use a throwaway login there.
 `NodeDbConnectionService::default()` has no disk and no keychain, and the tests
-use it. `PersistMode::Off` also gives the memory-only service.
+use it. `PersistMode::Off` also gives the memory-only service, and is what a test
+gets when it names no mode.
+
+Saved queries and dashboards live in `library.json` in the same directory, filed
+by connection, tenant and user (`services/nodedb/library.rs`). Read them
+through `read_shelf` and change them through `change_shelf`, which locks the file.
+The console history is never written. Files a user already has must keep reading:
+`library_v1.json` is the first format, and a test reads it.
 
 The live tests are `#[ignore]` and need a NodeDB 0.7.0 server:
 

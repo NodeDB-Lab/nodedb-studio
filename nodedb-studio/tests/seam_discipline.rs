@@ -543,3 +543,33 @@ fn no_two_sheets_style_one_bare_class() {
         shared.join("\n")
     );
 }
+
+/// A resource that reads a whole UI signal for its epoch runs again on every
+/// write to that signal: each key typed in a search field sent the read
+/// again and drew the list, and the field, anew. A memo of the epoch wakes
+/// the resource only when the epoch moves.
+#[test]
+fn a_resource_reads_its_epoch_through_a_memo() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for root in SCANNED_ROOTS {
+        collect_rs_files(&manifest_dir.join(root), &mut files);
+    }
+    let mut found: Vec<String> = Vec::new();
+    for file in &files {
+        let text = fs::read_to_string(file).expect("a source file reads");
+        for (n, line) in text.lines().enumerate() {
+            let code = code_part(line);
+            // `epoch.0.read()` is fine: that signal holds the epoch alone.
+            if code.contains("let _epoch") && code.contains(".read().") {
+                found.push(format!("{}:{} : {}", file.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "read the epoch with `use_memo(move || ui.read().epoch)` outside the resource, \
+         and call the memo inside it:\n{}",
+        found.join("\n")
+    );
+}

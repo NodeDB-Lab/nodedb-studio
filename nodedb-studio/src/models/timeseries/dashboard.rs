@@ -5,15 +5,16 @@
 //! Panels inherit the dashboard's range and filters; the dashboard's own
 //! range and filters are what a panel's query is overridden with.
 
+use serde::{Deserialize, Serialize};
+
 use crate::models::records::Filter;
 use crate::models::timeseries::{ChartKind, ExploreQuery, TimeSpan};
 
 /// Where saved dashboards and queries live.
-// ponytail: memory only. Change this text in the commit that writes them to disk.
-pub const SAVED_LOCATION: &str = "In Studio, until you quit it";
+pub const SAVED_LOCATION: &str = "In Studio, on this computer";
 
 /// How often a view re-runs its queries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Refresh {
     #[default]
     Off,
@@ -55,7 +56,7 @@ impl Refresh {
 }
 
 /// One panel: a title, a query, and how to draw it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PanelDef {
     /// Unique within the dashboard. Stable across edits and moves.
     pub id: String,
@@ -72,7 +73,7 @@ pub const MIN_PANEL_HEIGHT: u32 = 160;
 pub const MAX_PANEL_HEIGHT: u32 = 720;
 
 /// A saved or unsaved dashboard document.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dashboard {
     /// `None` until the first save gives the document an identity.
     pub id: Option<String>,

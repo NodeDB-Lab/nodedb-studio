@@ -23,13 +23,13 @@ use crate::services::nodedb::connection::identity_of;
 use crate::services::nodedb::designer::apply::{held, refused, wraps};
 use crate::services::nodedb::designer::catalog::{read, revision};
 use crate::services::nodedb::designer::check::{check, warnings};
-use crate::services::nodedb::service::LibraryKey;
+use crate::state::library::Owner;
 use crate::state::staged_changes::StagedChanges;
 
 /// Whose staged changes, on which server address, in which database. A
 /// saved connection can be pointed at another server under the same name,
 /// so the address is part of it.
-pub(in crate::services::nodedb) type DesignKey = (LibraryKey, String, String);
+pub(in crate::services::nodedb) type DesignKey = (Owner, String, String);
 
 /// Where one call works. Every step of the call uses this, whatever happens
 /// to the session meanwhile.
@@ -52,11 +52,7 @@ impl NodeDbConnectionService {
         let session = self.session.borrow();
         let s = session.as_ref().ok_or(StudioError::NotConnected)?;
         Ok(Scope {
-            key: (
-                (s.connection.clone(), s.tenant_id.clone(), s.user.clone()),
-                s.config.addr.clone(),
-                s.database.clone(),
-            ),
+            key: (s.owner(), s.config.addr.clone(), s.database.clone()),
             client,
             config: PoolConfig {
                 database: Some(s.database.clone()),
@@ -225,10 +221,7 @@ mod tests {
                 |s| s.tenant_id = "9".into(),
                 |s| s.tenant_id = String::new(),
             ),
-            (
-                |s| s.connection = "x".into(),
-                |s| s.connection = String::new(),
-            ),
+            (|s| s.connection = 7, |s| s.connection = 0),
             (
                 |s| s.config.addr.push('1'),
                 |s| {
@@ -283,7 +276,11 @@ mod tests {
     fn the_revision_covers_the_catalog_the_staged_set_and_whose_it_is() {
         let key = |db: &str| -> DesignKey {
             (
-                ("c".into(), "1".into(), "alice".into()),
+                Owner {
+                    connection: 1,
+                    tenant: "1".into(),
+                    user: "alice".into(),
+                },
                 "host:1".into(),
                 db.into(),
             )

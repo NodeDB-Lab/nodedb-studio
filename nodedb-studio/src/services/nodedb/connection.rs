@@ -255,7 +255,7 @@ impl ConnectionService for NodeDbConnectionService {
         let mut session = Session::new(config, database.clone(), seen.version, &user);
         // Studio's own records belong to the saved connection and the
         // tenant, so a reconnect finds them.
-        session.connection = name.to_string();
+        session.connection = entry.created;
         session.tenant_id = tenant_id;
         // The disk wait comes first: no await may sit between the session
         // swap and the return, or the old screen drives the new server.

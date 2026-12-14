@@ -37,15 +37,19 @@ impl TimeseriesData for NodeDbConnectionService {
     }
 
     async fn dashboards(&self) -> Result<Vec<DashboardSummary>, StudioError> {
-        self.dash(|d, db| Ok(d.list(db)))
+        self.read_shelf(|s, db| Ok(s.dashboards.list(db))).await
     }
 
     async fn dashboard(&self, id: &str) -> Result<Dashboard, StudioError> {
-        self.dash(|d, db| d.get(db, id))
+        let id = id.to_string();
+        self.read_shelf(move |s, db| s.dashboards.get(db, &id))
+            .await
     }
 
     async fn save_dashboard(&self, doc: &Dashboard) -> Result<Dashboard, StudioError> {
-        self.dash(|d, db| d.save(db, doc))
+        let doc = doc.clone();
+        self.change_shelf(move |s, db| s.dashboards.save(db, &doc))
+            .await
     }
 
     async fn save_dashboard_as(
@@ -53,7 +57,9 @@ impl TimeseriesData for NodeDbConnectionService {
         name: &str,
         doc: &Dashboard,
     ) -> Result<Dashboard, StudioError> {
-        self.dash(|d, db| d.save_as(db, name, doc))
+        let (name, doc) = (name.to_string(), doc.clone());
+        self.change_shelf(move |s, db| s.dashboards.save_as(db, &name, &doc))
+            .await
     }
 
     async fn rename_dashboard(
@@ -62,15 +68,21 @@ impl TimeseriesData for NodeDbConnectionService {
         revision: u64,
         name: &str,
     ) -> Result<Dashboard, StudioError> {
-        self.dash(|d, db| d.rename(db, id, revision, name))
+        let (id, name) = (id.to_string(), name.to_string());
+        self.change_shelf(move |s, db| s.dashboards.rename(db, &id, revision, &name))
+            .await
     }
 
     async fn duplicate_dashboard(&self, id: &str) -> Result<Dashboard, StudioError> {
-        self.dash(|d, db| d.duplicate(db, id))
+        let id = id.to_string();
+        self.change_shelf(move |s, db| s.dashboards.duplicate(db, &id))
+            .await
     }
 
     async fn delete_dashboard(&self, id: &str) -> Result<(), StudioError> {
-        self.dash(|d, db| d.delete(db, id))
+        let id = id.to_string();
+        self.change_shelf(move |s, db| s.dashboards.delete(db, &id))
+            .await
     }
 
     async fn lifecycle(&self, collection: &str) -> Result<Lifecycle, StudioError> {

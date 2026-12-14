@@ -65,11 +65,12 @@ pub fn BackfillTab() -> Element {
 
     let ui = ui_signal.read().clone();
     let target = ui.spec.target.clone();
+    let epoch = use_memo(move || ui_signal.read().epoch);
     let history_read = {
         let backend = backend.clone();
         use_resource(use_reactive!(|target| {
             let backend = backend.clone();
-            let _epoch = ui_signal.read().epoch;
+            let _epoch = epoch();
             async move { backend.backfill_runs(Some(&target)).await }
         }))
     };

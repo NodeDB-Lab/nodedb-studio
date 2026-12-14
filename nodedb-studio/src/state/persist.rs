@@ -1,7 +1,8 @@
-//! On-disk storage for personal Studio state: preferences and workspace
-//! layout. Never database state, never credentials.
+//! On-disk storage for personal Studio state: preferences, workspace layout,
+//! connections, saved queries and dashboards. Never database state, never
+//! credentials.
 //!
-//! `connections.json` is the one file read strictly: see `Store::read_in`.
+//! `connections.json` and `library.json` are read strictly: see `Store::read_in`.
 //!
 //! Files live in the per-user config directory:
 //! - Linux: `$XDG_CONFIG_HOME/nodedb-studio`, else `~/.config/nodedb-studio`
@@ -25,6 +26,12 @@ const APP_DIR: &str = "nodedb-studio";
 pub enum PersistMode {
     On,
     Off,
+}
+
+impl PersistMode {
+    /// What a run gets when nobody names a mode. A test that forgets to name
+    /// one must not reach the files and the keychain of the person running it.
+    pub const DEFAULT: Self = if cfg!(test) { Self::Off } else { Self::On };
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +75,9 @@ pub const PREFERENCES: Store = Store {
 pub const CONNECTIONS: Store = Store {
     name: "connections.json",
 };
+pub const LIBRARY: Store = Store {
+    name: "library.json",
+};
 
 pub(crate) fn config_dir() -> Result<PathBuf, PersistError> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
@@ -94,6 +104,16 @@ impl Store {
     /// could not read.
     pub fn read_in<T: DeserializeOwned>(self, dir: &Path) -> Result<Option<T>, PersistError> {
         read_from(&dir.join(self.name))
+    }
+
+    /// Holds the file for a read and the write that follows, until the
+    /// answer is dropped: another thread or another Studio window waits.
+    pub fn lock_in(self, dir: &Path) -> Result<std::fs::File, PersistError> {
+        let path = dir.join(self.name).with_extension("lock");
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::File::create(&path))
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|source| PersistError::Write { path, source })
     }
 
     /// Writes the value to `dir` before returning, so the caller learns of
@@ -179,6 +199,10 @@ fn write_to(path: &Path, json: &str) -> Result<(), PersistError> {
     // Flush the bytes before the rename: a power loss must not leave an
     // empty file under the final name.
     let mut file = std::fs::File::create(&tmp).map_err(write_err)?;
+    // Saved SQL and server names are for this user only.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .map_err(write_err)?;
     std::io::Write::write_all(&mut file, json.as_bytes()).map_err(write_err)?;
     file.sync_all().map_err(write_err)?;
     drop(file);
