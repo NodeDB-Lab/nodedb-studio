@@ -210,10 +210,13 @@ fn ExploreBody(query: ExploreQuery, source: TimeSource, ui: ExploreUi) -> Elemen
                     actions: rsx! { StatusText { status, changed } },
                     match (&shown, status) {
                         (None, ExploreStatus::Running) => rsx! { div { class: "ts-state", "Running…" } },
+                        (None, ExploreStatus::Error) => rsx! {
+                            StaleBanner { status, error: ui.error.clone(), at: None, on_retry: { let rerun = rerun.clone(); move |_| rerun() } }
+                        },
                         (None, _) => rsx! { div { class: "ts-state", "Press Run to draw the chart." } },
                         (Some(r), _) => rsx! {
                             if status == ExploreStatus::Error || status == ExploreStatus::Cancelled {
-                                StaleBanner { status, error: ui.error.clone(), at: r.observed_at, on_retry: { let rerun = rerun.clone(); move |_| rerun() } }
+                                StaleBanner { status, error: ui.error.clone(), at: Some(r.observed_at), on_retry: { let rerun = rerun.clone(); move |_| rerun() } }
                             }
                             TsChart {
                                 result: r.clone(),
@@ -336,26 +339,68 @@ fn StatusText(status: ExploreStatus, changed: bool) -> Element {
     }
 }
 
+/// What a failed or cancelled run says. `at` is the time of the result still
+/// on screen, or `None` when no run gave one yet.
+fn stale_text(status: ExploreStatus, error: Option<&str>, at: Option<i64>) -> String {
+    let shows = at
+        .map(|at| {
+            let when = crate::models::format::date_minute(at, 0);
+            format!(" The chart shows the result from {when} UTC.")
+        })
+        .unwrap_or_default();
+    match (status, error) {
+        (ExploreStatus::Error, Some(e)) => format!("The last run failed: {e}{shows}"),
+        _ => format!("Cancelled.{shows}"),
+    }
+}
+
 /// A failed or cancelled run leaves the last result up, marked.
 #[component]
 fn StaleBanner(
     status: ExploreStatus,
     error: Option<String>,
-    at: i64,
+    at: Option<i64>,
     on_retry: EventHandler<()>,
 ) -> Element {
-    let when = crate::models::format::date_minute(at, 0);
-    let text = match (status, error) {
-        (ExploreStatus::Error, Some(e)) => {
-            format!("The last run failed: {e} The chart shows the result from {when} UTC.")
-        }
-        _ => format!("Cancelled. The chart shows the last result, from {when} UTC."),
-    };
+    let text = stale_text(status, error.as_deref(), at);
     rsx! {
         div { class: "callout warn ts-stale", role: "alert",
             Ico { icon: Icon::TriangleAlert, size: 16 }
             span { class: "notice-text", "{text}" }
             button { class: "btn sm", onclick: move |_| on_retry.call(()), "Run again" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::router::RouterContext;
+
+    use super::*;
+    use crate::app::scope_tests::{CONNECTION, connect, in_studio, mount, settle};
+
+    /// With no chart yet, the reason is the only thing the person can act on.
+    #[tokio::test]
+    async fn a_first_run_that_fails_says_why() {
+        let mut dom = mount();
+        connect(&mut dom, CONNECTION, false).await;
+        settle(&mut dom).await;
+        let mut ex = in_studio::<TimeseriesUi>(&dom).expect("a studio").explore;
+        let nav: RouterContext = in_studio(&dom).expect("a router");
+        dom.in_scope(ScopeId::APP, || {
+            nav.push(Route::Timeseries {
+                tab: TimeseriesTab::Explore,
+            })
+        });
+        settle(&mut dom).await;
+        dom.in_runtime(|| {
+            let mut w = ex.write();
+            w.shown = None;
+            w.error = Some("the server said no.".to_string());
+        });
+        settle(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("The last run failed: the server said no."));
+        assert!(!html.contains("The chart still shows the last run"));
     }
 }
