@@ -64,6 +64,9 @@ pub struct MockConnectionService {
     /// Principals, roles, policies, the audit trail, snapshots, config, and
     /// credentials, with the changes applied to them.
     pub(super) admin: Rc<RefCell<mock::AdminStore>>,
+    /// Users, orgs, RBAC, SSO, SCIM, DLQ, audit, metrics, and RLS preview
+    /// fixtures for the optional `nodedb-auth` service.
+    pub(super) auth: Rc<RefCell<mock::AuthStore>>,
 }
 
 impl Default for MockConnectionService {
@@ -95,6 +98,7 @@ impl MockConnectionService {
             cluster: Rc::new(RefCell::new(mock::ClusterStore::seeded())),
             sync: Rc::new(RefCell::new(mock::SyncStore::seeded())),
             admin: Rc::new(RefCell::new(mock::AdminStore::seeded())),
+            auth: Rc::new(RefCell::new(mock::AuthStore::seeded())),
         }
     }
 

@@ -105,6 +105,12 @@ pub struct ConnectionDraft {
     /// Store the password or token in the OS keychain.
     pub keychain: bool,
     pub tls: TlsConfig,
+    /// Optional `nodedb-auth` base URL (e.g. `https://auth.example.com`).
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    /// Optional internal `nodedb-auth` Prometheus metrics URL.
+    #[serde(default)]
+    pub auth_metrics_url: Option<String>,
 }
 
 /// Why a host field cannot be a host. `user:pw@host` and a URL carry a
@@ -128,6 +134,32 @@ pub fn url_leak(text: &str) -> Option<&'static str> {
         .then_some("This is not a place for a URL. The file that holds it keeps no password.")
 }
 
+/// Why an auth server URL cannot be saved: blank is allowed, otherwise it must
+/// be `http://` or `https://` with no whitespace and no embedded userinfo.
+pub fn auth_url_leak(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return Some("Enter an http:// or https:// URL.");
+    };
+    if trimmed.contains(char::is_whitespace) {
+        return Some("A URL cannot contain spaces.");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('@') {
+        return Some("Do not include credentials in the URL. Enter tokens in their own fields.");
+    }
+    if authority.is_empty() {
+        return Some("Enter a host in the URL.");
+    }
+    None
+}
+
 impl ConnectionDraft {
     /// Why the draft cannot be saved: a field holds what could be a secret
     /// typed in the wrong place. The saved file holds none.
@@ -145,10 +177,15 @@ impl ConnectionDraft {
         let plain = [&self.name, &self.database, &self.username]
             .into_iter()
             .find_map(|t| url_leak(t));
+        let auth_urls = [&self.auth_url, &self.auth_metrics_url]
+            .into_iter()
+            .flatten()
+            .find_map(|u| auth_url_leak(u));
         target
             .or(plain)
             .or_else(|| host_leak(&self.tls.server_name))
             .or_else(|| tls.into_iter().find_map(|t| pem_leak(t)))
+            .or(auth_urls)
     }
 }
 

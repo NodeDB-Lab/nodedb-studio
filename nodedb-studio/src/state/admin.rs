@@ -424,6 +424,10 @@ pub struct AdminUi {
     pub backups: Signal<BackupsUi>,
     pub config: Signal<ConfigUi>,
     pub credentials: Signal<CredUi>,
+    pub auth_users: Signal<crate::state::auth_admin::AuthUsersUi>,
+    pub auth_orgs: Signal<crate::state::auth_admin::AuthOrgsUi>,
+    pub auth_ops: Signal<crate::state::auth_admin::AuthOpsUi>,
+    pub auth_rls: Signal<crate::state::auth_admin::AuthRlsUi>,
 }
 
 /// What a screenshot scene sets. `None` resets a tab to its default.
@@ -436,6 +440,10 @@ pub struct AdminSeed {
     pub backups: Option<BackupsUi>,
     pub config: Option<ConfigUi>,
     pub credentials: Option<CredUi>,
+    pub auth_users: Option<crate::state::auth_admin::AuthUsersUi>,
+    pub auth_orgs: Option<crate::state::auth_admin::AuthOrgsUi>,
+    pub auth_ops: Option<crate::state::auth_admin::AuthOpsUi>,
+    pub auth_rls: Option<crate::state::auth_admin::AuthRlsUi>,
 }
 
 impl AdminUi {
@@ -448,6 +456,10 @@ impl AdminUi {
             backups: Signal::new(BackupsUi::default()),
             config: Signal::new(ConfigUi::default()),
             credentials: Signal::new(CredUi::default()),
+            auth_users: Signal::new(crate::state::auth_admin::AuthUsersUi::default()),
+            auth_orgs: Signal::new(crate::state::auth_admin::AuthOrgsUi::default()),
+            auth_ops: Signal::new(crate::state::auth_admin::AuthOpsUi::default()),
+            auth_rls: Signal::new(crate::state::auth_admin::AuthRlsUi::default()),
         })
     }
 
@@ -460,6 +472,10 @@ impl AdminUi {
         self.backups.set(seed.backups.unwrap_or_default());
         self.config.set(seed.config.unwrap_or_default());
         self.credentials.set(seed.credentials.unwrap_or_default());
+        self.auth_users.set(seed.auth_users.unwrap_or_default());
+        self.auth_orgs.set(seed.auth_orgs.unwrap_or_default());
+        self.auth_ops.set(seed.auth_ops.unwrap_or_default());
+        self.auth_rls.set(seed.auth_rls.unwrap_or_default());
     }
 }
 

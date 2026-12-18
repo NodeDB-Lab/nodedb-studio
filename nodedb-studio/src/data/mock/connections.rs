@@ -37,6 +37,7 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         graph_caps: crate::state::caps::graph::GraphCaps::all(),
         spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
         designer_caps: crate::state::caps::designer::DesignerCaps::all(),
+        auth_service: true,
     }
 }
 
@@ -59,6 +60,8 @@ pub fn connections() -> Vec<SavedConnection> {
             username: String::new(),
             keychain: false,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
             status: ConnStatus::Available,
             last_used: epoch(2026, 6, 10, 14, 20, 0),
             created: epoch(2026, 3, 2, 9, 40, 0),
@@ -99,6 +102,8 @@ pub fn connections() -> Vec<SavedConnection> {
                 ca_file: "/etc/ssl/certs/staging-ca.pem".into(),
                 ..TlsConfig::default()
             },
+            auth_url: Some("https://auth.staging.example".into()),
+            auth_metrics_url: Some("http://127.0.0.1:9090".into()),
             status: ConnStatus::Available,
             last_used: epoch(2026, 6, 13, 13, 21, 0),
             created: epoch(2026, 5, 1, 10, 12, 0),
@@ -137,6 +142,8 @@ pub fn connections() -> Vec<SavedConnection> {
                 required: true,
                 ..TlsConfig::default()
             },
+            auth_url: None,
+            auth_metrics_url: None,
             status: ConnStatus::NotConnected,
             last_used: epoch(2026, 6, 10, 9, 15, 0),
             created: epoch(2026, 4, 18, 9, 2, 0),
@@ -174,6 +181,8 @@ pub fn connections() -> Vec<SavedConnection> {
                 required: true,
                 ..TlsConfig::default()
             },
+            auth_url: None,
+            auth_metrics_url: None,
             status: ConnStatus::Offline,
             last_used: epoch(2026, 6, 8, 16, 40, 0),
             created: epoch(2026, 5, 20, 8, 0, 0),
@@ -225,6 +234,8 @@ pub fn saved_from_draft(draft: &ConnectionDraft, now: i64) -> SavedConnection {
         username: draft.username.clone(),
         keychain: draft.keychain,
         tls: draft.tls.clone(),
+        auth_url: draft.auth_url.clone(),
+        auth_metrics_url: draft.auth_metrics_url.clone(),
         status: ConnStatus::NotConnected,
         last_used: now,
         created: now,

@@ -111,6 +111,8 @@ mod tests {
             username: "alice".into(),
             keychain: false,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
         }
     }
 

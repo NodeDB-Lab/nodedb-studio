@@ -50,6 +50,22 @@ pub(super) fn secret_key(
     sonic_rs::to_string(&(kind, user, host.trim().to_lowercase(), port, tls)).ok()
 }
 
+/// Keychain account kind for the `nodedb-auth` operator bearer token.
+pub(super) const AUTH_OPERATOR_KIND: &str = "auth_operator_token";
+/// Keychain account kind for the `nodedb-auth` session bearer token.
+pub(super) const AUTH_SESSION_KIND: &str = "auth_session_token";
+
+/// Keychain account string for an optional `nodedb-auth` token bound to
+/// `auth_url`. Never written to `connections.json`.
+pub(super) fn auth_secret_key(kind: &str, auth_url: Option<&str>) -> Option<String> {
+    let url = auth_url?.trim().trim_end_matches('/').to_lowercase();
+    if url.is_empty() {
+        return None;
+    }
+    let tls = url.starts_with("https://");
+    sonic_rs::to_string(&(kind, "", url, 0u16, tls)).ok()
+}
+
 /// The key of a saved entry, as a connect without a typed user name uses it.
 fn entry_key(entry: &SavedConnection) -> Option<String> {
     secret_key(
@@ -434,6 +450,8 @@ fn apply(
                 created,
                 observation: None,
                 profile: None,
+                auth_url: draft.auth_url.clone(),
+                auth_metrics_url: draft.auth_metrics_url.clone(),
             };
             list.push(entry.clone());
             Ok(entry)
@@ -542,10 +560,12 @@ impl NodeDbConnectionService {
             .as_ref()
             .and_then(|k| self.secrets.borrow().get(k).cloned());
         let secret = typed.map(str::to_string).or(remembered);
+        let auth_op = creds.auth_operator_token.filter(|s| !s.is_empty());
+        let auth_sess = creds.auth_session_token.filter(|s| !s.is_empty());
         let mut warning = None;
         if let Some(persist) = &self.persist {
             let save = Save {
-                draft,
+                draft: draft.clone(),
                 replacing: replacing.clone(),
                 secret: secret.clone(),
                 now,
@@ -560,6 +580,28 @@ impl NodeDbConnectionService {
                 replacing.as_deref().map(|o| (o, entry.name.as_str())),
             );
             entry = self.find(&entry.name).unwrap_or(entry);
+            // Store optional `nodedb-auth` tokens solely in OS keychain when enabled.
+            if entry.keychain {
+                for (kind, tok) in [
+                    (AUTH_OPERATOR_KIND, auth_op.clone()),
+                    (AUTH_SESSION_KIND, auth_sess.clone()),
+                ] {
+                    if let (Some(k), Some(t)) =
+                        (auth_secret_key(kind, entry.auth_url.as_deref()), tok)
+                    {
+                        let v = persist.vault.clone();
+                        blocking(move || v.set(&k, t.expose()))
+                            .await?
+                            .map_err(|e| {
+                                keychain_refused(
+                                    "The auth token was not saved. ",
+                                    &e,
+                                    "Unlock the keychain and save again.",
+                                )
+                            })?;
+                    }
+                }
+            }
         } else {
             entry = apply(
                 &mut self.saved.borrow_mut(),
@@ -575,6 +617,19 @@ impl NodeDbConnectionService {
                 secrets.remove(&key);
             } else if typed.is_some() {
                 secrets.insert(key, secret);
+            }
+        }
+        for (kind, tok) in [
+            (AUTH_OPERATOR_KIND, auth_op),
+            (AUTH_SESSION_KIND, auth_sess),
+        ] {
+            if let (Some(k), Some(t)) = (auth_secret_key(kind, entry.auth_url.as_deref()), tok) {
+                let mut auth_secrets = self.auth_secrets.borrow_mut();
+                if self.persist.is_some() && entry.keychain {
+                    auth_secrets.remove(&k);
+                } else {
+                    auth_secrets.insert(k, t);
+                }
             }
         }
         match warning {
@@ -652,6 +707,38 @@ impl NodeDbConnectionService {
         })
     }
 
+    /// Read an optional `nodedb-auth` token: typed, else this run's memory,
+    /// else OS keychain when `keychain` is checked.
+    pub(super) async fn auth_secret_for(
+        &self,
+        auth_url: Option<&str>,
+        kind: &str,
+        keychain: bool,
+        typed: Option<&Secret>,
+    ) -> Result<Option<Secret>, StudioError> {
+        if let Some(t) = typed.filter(|s| !s.is_empty()) {
+            return Ok(Some(t.clone()));
+        }
+        let Some(key) = auth_secret_key(kind, auth_url) else {
+            return Ok(None);
+        };
+        if let Some(remembered) = self.auth_secrets.borrow().get(&key).cloned() {
+            return Ok(Some(remembered));
+        }
+        let Some(persist) = self.persist.as_ref().filter(|_| keychain) else {
+            return Ok(None);
+        };
+        let vault = persist.vault.clone();
+        let raw = blocking(move || vault.get(&key)).await?.map_err(|e| {
+            keychain_refused(
+                "",
+                &e,
+                "Unlock the keychain and connect again, or re-enter the auth token.",
+            )
+        })?;
+        Ok(raw.map(Secret::new))
+    }
+
     /// Write what a connect saw of `name`. An error is logged: the
     /// connection is open whatever the disk says.
     pub(super) async fn persist_list(&self, name: &str) {
@@ -704,6 +791,8 @@ mod tests {
             username: user.into(),
             keychain,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
         }
     }
 
@@ -711,6 +800,7 @@ mod tests {
         Credentials {
             username: String::new(),
             password: Some(secret.into()),
+            ..Credentials::default()
         }
     }
 
@@ -844,6 +934,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(
             svc.secret_for(&a, &creds).await.expect("reads").as_deref(),
@@ -924,6 +1015,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(
             svc.secret_for(&renamed, &creds)
@@ -947,6 +1039,7 @@ mod tests {
         let bob = Credentials {
             username: "bob".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(svc.secret_for(&renamed, &bob).await.expect("reads"), None);
     }
@@ -960,6 +1053,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(
             svc.secret_for(&tls, &creds)
@@ -1136,6 +1230,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(
             svc.secret_for(&a, &creds).await.expect("reads").as_deref(),
@@ -1364,6 +1459,7 @@ mod tests {
         let creds = Credentials {
             username: "u".into(),
             password: None,
+            ..Credentials::default()
         };
         let secret = again.secret_for(&copy, &creds).await.expect("reads");
         assert_eq!(secret.as_deref(), Some("pw"));
@@ -1383,6 +1479,7 @@ mod tests {
         let creds = |p: Option<&str>| Credentials {
             username: "alice".into(),
             password: p.map(Into::into),
+            ..Credentials::default()
         };
         assert_eq!(
             svc.secret_for(&a, &creds(Some("now")))
@@ -1513,6 +1610,7 @@ mod tests {
         let creds = Credentials {
             username: user.clone(),
             password: None,
+            ..Credentials::default()
         };
         again
             .connect("probe", &creds)

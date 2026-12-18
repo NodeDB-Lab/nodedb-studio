@@ -9,6 +9,7 @@ use crate::models::admin::config::{ConfigProposal, ConfigView};
 use crate::models::admin::credential::{CredentialList, CredentialTest};
 use crate::models::admin::policy::{PolicySet, PolicyTestResult};
 use crate::models::array_data::{ArraySchema, SliceResult};
+use crate::models::auth::{AuthMetricsSummary, ImpersonationGrant};
 use crate::models::cluster::ClusterMembers;
 use crate::models::cluster::activity::ActivityLog;
 use crate::models::cluster::monitor::Telemetry;
@@ -185,7 +186,15 @@ impl IsEmpty for Option<SubjectAccess> {
     }
 }
 
+/// No active impersonation grant is a loaded absence.
+impl IsEmpty for Option<ImpersonationGrant> {
+    fn is_empty(&self) -> bool {
+        self.is_none()
+    }
+}
+
 never_empty!(
+    AuthMetricsSummary,
     SubjectAccess,
     AuditEvent,
     AuditFacets,

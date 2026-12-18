@@ -4,6 +4,7 @@
 
 pub mod admin_data;
 pub mod async_state;
+pub mod auth_data;
 pub mod backend;
 pub mod cluster_data;
 pub mod connection_service;

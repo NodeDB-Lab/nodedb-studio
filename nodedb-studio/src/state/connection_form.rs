@@ -5,9 +5,10 @@
 //! or token only while the dialog is open: the dialog resets the form when it
 //! closes, and no type here derives `Debug` over the secret.
 
+use crate::models::admin::password::Secret;
 use crate::models::connections::{
     AuthMethod, ConnectionDraft, ConnectionKind, ConnectionTarget, ConnectionTest,
-    DEFAULT_ORIGIN_PORT, TlsConfig, host_leak, pem_leak, url_leak,
+    DEFAULT_ORIGIN_PORT, TlsConfig, auth_url_leak, host_leak, pem_leak, url_leak,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 
@@ -32,6 +33,8 @@ pub enum Field {
     Secret,
     Database,
     ServerName,
+    AuthUrl,
+    AuthMetricsUrl,
 }
 
 /// One check that failed, with the line shown under the field.
@@ -74,6 +77,16 @@ pub struct ConnectionForm {
     pub client_key: String,
     /// Whether the optional client-certificate fields show.
     pub client_cert_open: bool,
+    /// Optional `nodedb-auth` base URL.
+    pub auth_url: String,
+    /// Optional internal `nodedb-auth` Prometheus metrics URL.
+    pub auth_metrics_url: String,
+    /// Optional operator bearer token (`/v1/operator/*`). Redacted in `Debug`.
+    pub auth_operator_token: Secret,
+    /// Optional session bearer token (`/v1/org/*`, `/v1/me/*`). Redacted in `Debug`.
+    pub auth_session_token: Secret,
+    /// Whether the optional Auth Server section is expanded.
+    pub auth_section_open: bool,
     pub test: TestState,
     /// A save is in flight. It lives here, not in a dialog signal, because
     /// the save task outlives the dialog and a closed dialog's signals are gone.
@@ -117,6 +130,11 @@ impl ConnectionForm {
             client_cert: String::new(),
             client_key: String::new(),
             client_cert_open: false,
+            auth_url: String::new(),
+            auth_metrics_url: String::new(),
+            auth_operator_token: Secret::default(),
+            auth_session_token: Secret::default(),
+            auth_section_open: false,
             test: TestState::Idle,
             busy: false,
             attempted: false,
@@ -138,6 +156,9 @@ impl ConnectionForm {
             client_cert: saved.tls.client_cert.clone(),
             client_key: saved.tls.client_key.clone(),
             client_cert_open: !saved.tls.client_cert.is_empty(),
+            auth_url: saved.auth_url.clone().unwrap_or_default(),
+            auth_metrics_url: saved.auth_metrics_url.clone().unwrap_or_default(),
+            auth_section_open: saved.auth_url.is_some() || saved.auth_metrics_url.is_some(),
             ..Self::blank()
         };
         match &saved.target {
@@ -208,6 +229,12 @@ impl ConnectionForm {
                     && let Some(m) = host_leak(&self.server_name)
                 {
                     fail(Field::ServerName, m);
+                }
+                if let Some(m) = auth_url_leak(&self.auth_url) {
+                    fail(Field::AuthUrl, m);
+                }
+                if let Some(m) = auth_url_leak(&self.auth_metrics_url) {
+                    fail(Field::AuthMetricsUrl, m);
                 }
                 match self.auth {
                     AuthMethod::UserPassword => {
@@ -286,6 +313,14 @@ impl ConnectionForm {
                 AuthMethod::SystemCredentials => false,
             },
             tls,
+            auth_url: (!self.auth_url.trim().is_empty())
+                .then(|| self.auth_url.trim().trim_end_matches('/').to_string()),
+            auth_metrics_url: (!self.auth_metrics_url.trim().is_empty()).then(|| {
+                self.auth_metrics_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string()
+            }),
         })
     }
 
@@ -295,6 +330,10 @@ impl ConnectionForm {
         Credentials {
             username: self.username.trim().to_string(),
             password: (!self.secret.is_empty()).then(|| self.secret.clone()),
+            auth_operator_token: (!self.auth_operator_token.is_empty())
+                .then(|| self.auth_operator_token.clone()),
+            auth_session_token: (!self.auth_session_token.is_empty())
+                .then(|| self.auth_session_token.clone()),
         }
     }
 }

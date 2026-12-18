@@ -133,3 +133,27 @@ pub fn credentials() -> AdminSeed {
         ..AdminSeed::default()
     }
 }
+
+pub fn auth_users() -> AdminSeed {
+    AdminSeed::default()
+}
+
+pub fn auth_orgs() -> AdminSeed {
+    AdminSeed::default()
+}
+
+pub fn auth_ops() -> AdminSeed {
+    AdminSeed::default()
+}
+
+pub fn auth_rls_preview() -> AdminSeed {
+    AdminSeed {
+        auth_rls: Some(crate::state::auth_admin::AuthRlsUi {
+            user_id: "usr_hana".into(),
+            org_id: "org_acme".into(),
+            collection: "orders".into(),
+            ..crate::state::auth_admin::AuthRlsUi::default()
+        }),
+        ..AdminSeed::default()
+    }
+}

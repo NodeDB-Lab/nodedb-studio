@@ -1,6 +1,7 @@
 //! The mock backend, one file per domain trait.
 
 pub mod admin;
+pub mod auth;
 pub mod cluster;
 pub mod connection;
 pub mod designer;

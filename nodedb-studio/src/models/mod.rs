@@ -3,6 +3,7 @@
 
 pub mod admin;
 pub mod array_data;
+pub mod auth;
 pub mod cluster;
 pub mod collection;
 pub mod connections;

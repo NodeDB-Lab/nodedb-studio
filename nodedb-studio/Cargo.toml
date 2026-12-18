@@ -24,6 +24,7 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
 keyring = { workspace = true }
+reqwest = { workspace = true }
 
 [features]
 # Builds the scene runner that captures every screen to PNG

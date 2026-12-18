@@ -340,3 +340,86 @@ pub fn TlsFields(errors: Vec<FieldError>) -> Element {
         }
     }
 }
+
+/// Optional `nodedb-auth` service configuration (URLs + keyring-only bearer tokens).
+#[component]
+pub fn AuthServerFields(errors: Vec<FieldError>) -> Element {
+    let mut form = use_context::<Signal<ConnectionForm>>();
+    let f = form.read().clone();
+    let editing = f.editing.is_some();
+    let token_placeholder = if editing {
+        "Unchanged"
+    } else {
+        "Optional bearer token"
+    };
+    rsx! {
+        div { class: "fgrid-row auth-row",
+            h3 { class: "form-section inline", "Auth Server (nodedb-auth)" }
+            button {
+                class: "disclosure",
+                r#type: "button",
+                "aria-expanded": "{f.auth_section_open}",
+                onclick: move |_| {
+                    let open = !form.peek().auth_section_open;
+                    form.write().auth_section_open = open;
+                },
+                Ico {
+                    icon: if f.auth_section_open { Icon::ChevronDown } else { Icon::ChevronRight },
+                    size: 16,
+                }
+                if f.auth_section_open { "Hide Auth Server" } else { "Configure (optional)" }
+            }
+        }
+        if f.auth_section_open {
+            FormRow { label: "Auth URL", error: message(&errors, Field::AuthUrl),
+                input {
+                    class: if message(&errors, Field::AuthUrl).is_some() { "input invalid mono" } else { "input mono" },
+                    value: "{f.auth_url}",
+                    placeholder: "https://auth.example.com",
+                    autocomplete: "off",
+                    "aria-label": "Auth URL",
+                    oninput: move |e| { let v = e.value(); edit(&mut form, |f| f.auth_url = v) },
+                }
+            }
+            FormRow { label: "Metrics URL", error: message(&errors, Field::AuthMetricsUrl),
+                input {
+                    class: if message(&errors, Field::AuthMetricsUrl).is_some() { "input invalid mono" } else { "input mono" },
+                    value: "{f.auth_metrics_url}",
+                    placeholder: "http://127.0.0.1:9090 (optional internal listener)",
+                    autocomplete: "off",
+                    "aria-label": "Auth Metrics URL",
+                    oninput: move |e| { let v = e.value(); edit(&mut form, |f| f.auth_metrics_url = v) },
+                }
+            }
+            FormRow { label: "Operator token", error: None,
+                input {
+                    class: "input mono",
+                    r#type: "password",
+                    value: "{f.auth_operator_token.expose()}",
+                    placeholder: "{token_placeholder}",
+                    autocomplete: "off",
+                    "aria-label": "Auth Operator Token",
+                    oninput: move |e| {
+                        let v = crate::models::admin::password::Secret::new(e.value());
+                        edit(&mut form, |f| f.auth_operator_token = v);
+                    },
+                }
+            }
+            FormRow { label: "Session token", error: None,
+                input {
+                    class: "input mono",
+                    r#type: "password",
+                    value: "{f.auth_session_token.expose()}",
+                    placeholder: "{token_placeholder}",
+                    autocomplete: "off",
+                    "aria-label": "Auth Session Token",
+                    oninput: move |e| {
+                        let v = crate::models::admin::password::Secret::new(e.value());
+                        edit(&mut form, |f| f.auth_session_token = v);
+                    },
+                }
+            }
+            p { class: "form-note", "Tokens are stored only in the OS keychain and never written to connections.json. Operator token authorizes /v1/operator/*; session token authorizes /v1/org/* and /v1/me/*." }
+        }
+    }
+}

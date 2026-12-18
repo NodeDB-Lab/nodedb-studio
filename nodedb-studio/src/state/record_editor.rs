@@ -88,6 +88,7 @@ impl From<&StudioError> for EditorError {
             | StudioError::NoTransaction
             | StudioError::TransactionOpen
             | StudioError::ReadOnlyTransaction
+            | StudioError::AuthService { .. }
             | StudioError::Unsupported { .. }
             | StudioError::Refused { .. } => EditorError::Failed(e.to_string()),
         }

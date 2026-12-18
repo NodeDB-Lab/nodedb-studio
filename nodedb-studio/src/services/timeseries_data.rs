@@ -243,6 +243,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         svc.connect("Local development", &creds)
             .await

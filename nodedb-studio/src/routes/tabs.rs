@@ -153,6 +153,10 @@ tab_set! {
         Backups => "backups", "Backups";
         Config => "config", "Config";
         Credentials => "credentials", "Credentials";
+        AuthUsers => "auth-users", "Users & Sessions";
+        AuthOrgs => "auth-orgs", "Orgs & RBAC";
+        AuthOps => "auth-ops", "Ops & Delivery";
+        AuthRlsPreview => "auth-rls-preview", "RLS Preview";
     }
 }
 

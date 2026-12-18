@@ -206,6 +206,50 @@ const ADMIN_CREDENTIALS: &[PanelSpec] = &[
     panel("edit", "Edit credential", "Show the selected credential"),
 ];
 
+const ADMIN_AUTH_USERS: &[PanelSpec] = &[
+    panel("users", "Users", "Show auth users"),
+    panel(
+        "actions",
+        "Actions",
+        "Show ban, impersonate, and session controls",
+    ),
+];
+
+const ADMIN_AUTH_ORGS: &[PanelSpec] = &[
+    panel(
+        "orgs",
+        "Organizations",
+        "Show auth organizations and domain",
+    ),
+    panel(
+        "rbac",
+        "RBAC & SSO",
+        "Show members, roles, SSO, and SCIM tokens",
+    ),
+];
+
+const ADMIN_AUTH_OPS: &[PanelSpec] = &[
+    panel(
+        "dlq",
+        "DLQ & Audit",
+        "Show dead-letter queues and audit log",
+    ),
+    panel(
+        "health",
+        "Keys & Metrics",
+        "Show key rewrap and metrics summary",
+    ),
+];
+
+const ADMIN_AUTH_RLS_PREVIEW: &[PanelSpec] = &[
+    panel("claims", "Claims", "Show exact $auth.* claim JSON"),
+    panel(
+        "rows",
+        "Preview rows",
+        "Show live impersonated preview rows",
+    ),
+];
+
 const EVENTS_FEEDS: &[PanelSpec] = &[
     panel("feeds", "Change feeds", "Show the feed list"),
     panel("events", "Recent events", "Show the selected feed's events"),
@@ -432,6 +476,10 @@ impl Surface {
             Surface::Admin(AdminTab::Backups) => ADMIN_BACKUPS,
             Surface::Admin(AdminTab::Config) => ADMIN_CONFIG,
             Surface::Admin(AdminTab::Credentials) => ADMIN_CREDENTIALS,
+            Surface::Admin(AdminTab::AuthUsers) => ADMIN_AUTH_USERS,
+            Surface::Admin(AdminTab::AuthOrgs) => ADMIN_AUTH_ORGS,
+            Surface::Admin(AdminTab::AuthOps) => ADMIN_AUTH_OPS,
+            Surface::Admin(AdminTab::AuthRlsPreview) => ADMIN_AUTH_RLS_PREVIEW,
         }
     }
 }
