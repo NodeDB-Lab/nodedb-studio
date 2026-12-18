@@ -98,6 +98,7 @@ mod tests {
         let creds = Credentials {
             username: "tester".into(),
             password: None,
+            ..Credentials::default()
         };
         svc.connect(name, &creds).await.expect("saved connection");
         svc

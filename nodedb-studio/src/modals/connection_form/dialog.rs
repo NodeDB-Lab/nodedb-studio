@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 use crate::components::connector::{Connector, use_connector};
 use crate::components::modal::Modal;
 use crate::modals::connection_form::fields::{
-    AuthFields, LiteFields, NameAndTarget, OriginFields, TlsFields,
+    AuthFields, AuthServerFields, LiteFields, NameAndTarget, OriginFields, TlsFields,
 };
 use crate::modals::connection_form::test_result::TestOutcome;
 use crate::models::connections::{ConnectionDraft, ConnectionKind};
@@ -49,6 +49,8 @@ fn connect_credentials(typed: Credentials, saved: &SavedConnection) -> Credentia
     Credentials {
         username,
         password: typed.password,
+        auth_operator_token: typed.auth_operator_token,
+        auth_session_token: typed.auth_session_token,
     }
 }
 
@@ -139,6 +141,7 @@ pub fn ConnectionDialog() -> Element {
                         OriginFields { errors: errors.clone() }
                         AuthFields { errors: errors.clone() }
                         TlsFields { errors: errors.clone() }
+                        AuthServerFields { errors: errors.clone() }
                     },
                     ConnectionKind::Lite => rsx! { LiteFields { errors: errors.clone() } },
                 }
@@ -290,6 +293,7 @@ mod tests {
         let typed = Credentials {
             username: "hana".into(),
             password: Some("pw".into()),
+            ..Credentials::default()
         };
         let out = connect_credentials(typed, &saved);
         assert_eq!(out.username, "hana");

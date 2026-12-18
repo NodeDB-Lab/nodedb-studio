@@ -6,6 +6,7 @@
 //! trait on the mock + stub — additive, never a reshape of existing methods.
 
 use crate::services::admin_data::AdminData;
+use crate::services::auth_data::AuthData;
 use crate::services::cluster_data::ClusterData;
 use crate::services::connection_service::ConnectionService;
 use crate::services::designer_data::DesignerData;
@@ -33,6 +34,7 @@ pub trait Backend:
     + JobData
     + ExplorerData
     + AdminData
+    + AuthData
     + ClusterData
     + WorkbenchData
     + SyncData
@@ -55,6 +57,7 @@ impl<T> Backend for T where
         + JobData
         + ExplorerData
         + AdminData
+        + AuthData
         + ClusterData
         + WorkbenchData
         + SyncData

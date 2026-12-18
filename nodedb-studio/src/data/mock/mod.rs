@@ -2,6 +2,7 @@
 //! surface.
 
 mod admin;
+mod auth;
 mod cluster;
 mod connections;
 mod designer;
@@ -17,6 +18,7 @@ mod vector;
 mod workbench;
 
 pub use admin::AdminStore;
+pub use auth::AuthStore;
 pub use cluster::{ClusterStore, cluster_members, telemetry};
 pub use connections::{
     connection_activity, connections, nav_badges, notifications, recent_items, saved_from_draft,

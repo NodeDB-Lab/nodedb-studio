@@ -15,6 +15,8 @@ use nodedb_client::QueryResult;
 use nodedb_client::native::pool::PoolConfig;
 use nodedb_types::protocol::AuthMethod as WireAuth;
 
+use crate::models::admin::password::Secret;
+use crate::models::auth::ImpersonationGrant;
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::models::format::now_epoch;
 use crate::services::decode::Table;
@@ -39,6 +41,12 @@ pub struct NodeDbConnectionService {
     /// The password or token of this run, by keychain account
     /// (`saved::secret_key`). One a save filed in the keychain is not here.
     pub(super) secrets: RefCell<HashMap<String, String>>,
+    /// Run-only `nodedb-auth` bearer tokens by `saved::auth_secret_key`.
+    pub(super) auth_secrets: RefCell<HashMap<String, Secret>>,
+    /// Reusable HTTP client for optional `nodedb-auth` calls.
+    pub(super) auth_http: reqwest::Client,
+    /// Active impersonation grant (ephemeral, redacted in `Debug`).
+    pub(super) impersonation: RefCell<Option<ImpersonationGrant>>,
     /// The file and the keychain. `None` is memory only: the tests and the
     /// mock-free default.
     pub(super) persist: Option<Persist>,
@@ -117,6 +125,14 @@ pub(super) struct Session {
     pub reset: HashSet<String>,
     /// The open transaction, on its database's statement connection.
     pub tx: Option<Tx>,
+    /// Optional `nodedb-auth` base URL for this connection.
+    pub auth_url: Option<String>,
+    /// Optional internal `nodedb-auth` Prometheus metrics URL.
+    pub auth_metrics_url: Option<String>,
+    /// Optional operator bearer token (`/v1/operator/*`).
+    pub auth_operator_token: Option<Secret>,
+    /// Optional session bearer token (`/v1/org/*`, `/v1/me/*`).
+    pub auth_session_token: Option<Secret>,
 }
 
 impl Session {
@@ -134,6 +150,10 @@ impl Session {
             conns: HashMap::new(),
             reset: HashSet::new(),
             tx: None,
+            auth_url: None,
+            auth_metrics_url: None,
+            auth_operator_token: None,
+            auth_session_token: None,
         }
     }
 
@@ -354,6 +374,7 @@ pub(super) async fn live_as(
     let creds = Credentials {
         username: username.to_string(),
         password: Some(password.to_string()),
+        ..Credentials::default()
     };
     let draft = ConnectionDraft {
         name: "probe".into(),
@@ -366,6 +387,8 @@ pub(super) async fn live_as(
         username: creds.username.clone(),
         keychain: false,
         tls: TlsConfig::default(),
+        auth_url: None,
+        auth_metrics_url: None,
     };
     let svc = NodeDbConnectionService::default();
     svc.save_connection(draft, creds.clone(), None)
@@ -412,6 +435,8 @@ mod tests {
             username: "alice".into(),
             keychain: false,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
         }
     }
 
@@ -419,6 +444,7 @@ mod tests {
         Credentials {
             username: "alice".into(),
             password: Some("pw".into()),
+            ..Credentials::default()
         }
     }
 

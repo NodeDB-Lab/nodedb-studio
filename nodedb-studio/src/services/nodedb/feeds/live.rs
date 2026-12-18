@@ -118,6 +118,7 @@ fn creds() -> Credentials {
     Credentials {
         username: var("NODEDB_PROBE_USER"),
         password: Some(var("NODEDB_PROBE_PASSWORD")),
+        ..Credentials::default()
     }
 }
 

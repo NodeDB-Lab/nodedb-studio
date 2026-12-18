@@ -8,6 +8,10 @@ use crate::routes::tabs::AdminTab;
 use crate::state::gates::{admin_tab, admin_tabs, use_caps};
 use crate::views::admin::access::AccessTab;
 use crate::views::admin::audit::AuditTab;
+use crate::views::admin::auth_ops::AuthOpsTab;
+use crate::views::admin::auth_orgs::AuthOrgsTab;
+use crate::views::admin::auth_rls_preview::AuthRlsPreviewTab;
+use crate::views::admin::auth_users::AuthUsersTab;
 use crate::views::admin::backups::BackupsTab;
 use crate::views::admin::config::ConfigTab;
 use crate::views::admin::credentials::CredentialsTab;
@@ -30,6 +34,10 @@ pub fn AdminPage(tab: AdminTab) -> Element {
             AdminTab::Backups => rsx! { BackupsTab {} },
             AdminTab::Config => rsx! { ConfigTab {} },
             AdminTab::Credentials => rsx! { CredentialsTab {} },
+            AdminTab::AuthUsers => rsx! { AuthUsersTab {} },
+            AdminTab::AuthOrgs => rsx! { AuthOrgsTab {} },
+            AdminTab::AuthOps => rsx! { AuthOpsTab {} },
+            AdminTab::AuthRlsPreview => rsx! { AuthRlsPreviewTab {} },
         }
     }
 }

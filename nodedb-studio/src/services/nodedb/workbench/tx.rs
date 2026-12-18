@@ -495,6 +495,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert!(matches!(
             svc.connect("anything", &creds).await,
@@ -547,6 +548,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         let saving = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("save is still running"));
         let write = svc.writing();
@@ -580,6 +582,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         let running = |r: &Result<(), StudioError>| matches!(r, Err(StudioError::Refused { reason }) if reason.contains("statement is still running"));
         let query = QueryRequest {
@@ -988,6 +991,7 @@ mod tests {
             let creds = Credentials {
                 username: std::env::var("NODEDB_PROBE_USER").expect("set NODEDB_PROBE_USER"),
                 password: None,
+                ..Credentials::default()
             };
             // A connect would drop the transaction unseen: the user must end
             // it first, and nothing changes meanwhile.

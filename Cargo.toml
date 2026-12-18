@@ -47,6 +47,9 @@ sonic-rs = "0.5"
 thiserror = "2.0"
 tracing = "0.1"
 
+# HTTP client for the optional `nodedb-auth` service.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
 [profile.dev]
 debug = "line-tables-only"
 # Strip symbol tables from dev/test binaries to keep target/ small. This

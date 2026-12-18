@@ -124,6 +124,13 @@ pub enum StudioError {
     /// A write inside a read-only transaction.
     #[error("the transaction is read-only: roll it back and begin a read-write one to write")]
     ReadOnlyTransaction,
+    /// An error returned by the `nodedb-auth` HTTP API.
+    #[error("auth service error ({status} {code}): {message}")]
+    AuthService {
+        status: u16,
+        code: String,
+        message: String,
+    },
 }
 
 impl StudioError {
@@ -164,6 +171,7 @@ impl StudioError {
             | StudioError::NoTransaction
             | StudioError::TransactionOpen
             | StudioError::ReadOnlyTransaction => false,
+            StudioError::AuthService { status, .. } => *status == 429 || *status >= 500,
             StudioError::Connection(e)
             | StudioError::Auth(e)
             | StudioError::NotFound(e)

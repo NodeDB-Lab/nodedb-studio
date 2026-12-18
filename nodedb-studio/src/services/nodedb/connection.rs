@@ -18,7 +18,7 @@ use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::client::NativeClient;
-use crate::services::nodedb::saved::secret_key;
+use crate::services::nodedb::saved::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, secret_key};
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
@@ -174,6 +174,26 @@ impl ConnectionService for NodeDbConnectionService {
             .cloned()
             .ok_or(StudioError::NotConnected)?;
         let secret = self.secret_for(&entry, creds).await?;
+        let auth_op_token = self
+            .auth_secret_for(
+                entry.auth_url.as_deref(),
+                AUTH_OPERATOR_KIND,
+                entry.keychain,
+                creds.auth_operator_token.as_ref(),
+            )
+            .await?;
+        let auth_sess_token = self
+            .auth_secret_for(
+                entry.auth_url.as_deref(),
+                AUTH_SESSION_KIND,
+                entry.keychain,
+                creds.auth_session_token.as_ref(),
+            )
+            .await?;
+        let auth_service = entry
+            .auth_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
         // The keychain can wait on the user: the checks above run again.
         if self.tx_open() {
             return Err(StudioError::TransactionOpen);
@@ -257,6 +277,10 @@ impl ConnectionService for NodeDbConnectionService {
         // tenant, so a reconnect finds them.
         session.connection = entry.created;
         session.tenant_id = tenant_id;
+        session.auth_url = entry.auth_url.clone();
+        session.auth_metrics_url = entry.auth_metrics_url.clone();
+        session.auth_operator_token = auth_op_token;
+        session.auth_session_token = auth_sess_token;
         // The disk wait comes first: no await may sit between the session
         // swap and the return, or the old screen drives the new server.
         self.persist_list(name).await;
@@ -267,6 +291,7 @@ impl ConnectionService for NodeDbConnectionService {
         }
         self.idle()?;
         *self.session.borrow_mut() = Some(session);
+        *self.impersonation.borrow_mut() = None;
         Ok(ActiveConnection {
             name: name.to_string(),
             sub,
@@ -311,6 +336,7 @@ impl ConnectionService for NodeDbConnectionService {
                 graph_caps: crate::state::caps::graph::GraphCaps::nodedb_0_7(),
                 spatial_caps: crate::state::caps::spatial::SpatialCaps::nodedb_0_7(),
                 designer_caps: crate::state::caps::designer::DesignerCaps::nodedb_0_7(),
+                auth_service,
             },
             current_database: database,
         })
@@ -374,6 +400,8 @@ impl ConnectionService for NodeDbConnectionService {
                 username: source.username.clone(),
                 keychain: source.keychain,
                 tls: source.tls.clone(),
+                auth_url: source.auth_url.clone(),
+                auth_metrics_url: source.auth_metrics_url.clone(),
             }
         };
         // The copy opens with the same keychain item: its key is the server

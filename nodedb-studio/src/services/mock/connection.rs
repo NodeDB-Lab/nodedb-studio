@@ -325,6 +325,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         // `staging-cluster` is a connectable Online mock connection (data/mock/connections.rs).
         let session = svc.connect("staging-cluster", &creds).await;
@@ -341,6 +342,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         svc.begin_transaction(TxAccess::ReadWrite)
             .await
@@ -359,6 +361,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert!(matches!(
             svc.connect("does-not-exist", &creds).await,
@@ -372,6 +375,7 @@ mod tests {
         let creds = Credentials {
             username: "   ".into(),
             password: None,
+            ..Credentials::default()
         };
         let out = svc.connect("local-dev", &creds).await;
         assert!(
@@ -390,6 +394,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert!(svc.connect(&name, &creds).await.is_ok());
     }
@@ -400,6 +405,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         let err = svc
             .connect("staging-cluster", &creds)
@@ -414,6 +420,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert!(svc.connect("staging-cluster", &creds).await.is_ok());
     }
@@ -427,6 +434,7 @@ mod tests {
         let creds = Credentials {
             username: "   ".into(),
             password: None,
+            ..Credentials::default()
         };
         let out = svc.connect("staging-cluster", &creds).await;
         assert!(
@@ -537,6 +545,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         svc.connect(name, &creds)
             .await
@@ -653,6 +662,7 @@ mod tests {
         Credentials {
             username: "alice".into(),
             password: Some("never-printed".into()),
+            ..Credentials::default()
         }
     }
 
@@ -671,6 +681,8 @@ mod tests {
                 required: true,
                 ..Default::default()
             },
+            auth_url: None,
+            auth_metrics_url: None,
         }
     }
 

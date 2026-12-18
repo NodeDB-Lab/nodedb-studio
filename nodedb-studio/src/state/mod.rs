@@ -4,6 +4,7 @@
 //! global statics.
 
 pub mod admin;
+pub mod auth_admin;
 pub mod caps;
 pub mod cluster;
 pub mod connection;

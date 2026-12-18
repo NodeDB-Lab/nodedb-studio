@@ -367,11 +367,12 @@ mod tests {
         let mut caps = all_caps();
         assert_eq!(
             text(caps),
-            "Access, row policies, audit, backups, config, and credentials"
+            "Access, row policies, audit, backups, config, credentials, users & sessions, orgs & rbac, ops & delivery, and rls preview"
         );
         caps.backups = false;
         caps.config = false;
         caps.credentials = false;
+        caps.auth_service = false;
         assert_eq!(text(caps), "Access, row policies, and audit");
     }
 

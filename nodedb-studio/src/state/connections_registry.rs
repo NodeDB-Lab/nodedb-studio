@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::admin::password::Secret;
 use crate::models::connections::{
     AuthMethod, ConnStatus, ConnectionDraft, ConnectionKind, ConnectionTarget, Observation,
     TlsConfig,
@@ -40,6 +41,12 @@ pub struct SavedConnection {
     pub username: String,
     pub keychain: bool,
     pub tls: TlsConfig,
+    /// Optional `nodedb-auth` base URL. Never carries credentials.
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    /// Optional internal `nodedb-auth` Prometheus metrics URL.
+    #[serde(default)]
+    pub auth_metrics_url: Option<String>,
     pub status: ConnStatus,
     /// Seconds since the epoch.
     pub last_used: i64,
@@ -112,6 +119,8 @@ impl SavedConnection {
         Credentials {
             username,
             password: None,
+            auth_operator_token: None,
+            auth_session_token: None,
         }
     }
 
@@ -126,6 +135,8 @@ impl SavedConnection {
         self.username = draft.username.clone();
         self.keychain = draft.keychain;
         self.tls = draft.tls.clone();
+        self.auth_url = draft.auth_url.clone();
+        self.auth_metrics_url = draft.auth_metrics_url.clone();
     }
 
     /// The text the account menu copies: where and as whom, never a secret.
@@ -174,6 +185,10 @@ pub struct Credentials {
     pub username: String,
     /// A password or a token, by the connection's auth method.
     pub password: Option<String>,
+    /// Optional `nodedb-auth` operator bearer token (`/v1/operator/*`).
+    pub auth_operator_token: Option<Secret>,
+    /// Optional `nodedb-auth` session bearer token (`/v1/org/*`, `/v1/me/*`).
+    pub auth_session_token: Option<Secret>,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -181,6 +196,8 @@ impl std::fmt::Debug for Credentials {
         f.debug_struct("Credentials")
             .field("username", &self.username)
             .field("password", &"<redacted>")
+            .field("auth_operator_token", &"<redacted>")
+            .field("auth_session_token", &"<redacted>")
             .finish()
     }
 }
@@ -216,6 +233,8 @@ mod tests {
             username: String::new(),
             keychain: true,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
             status: ConnStatus::NotConnected,
             last_used: epoch(2026, 6, 1, 0, 0, 0),
             created: epoch(2026, 5, 1, 0, 0, 0),
@@ -255,6 +274,7 @@ mod tests {
                 graph_caps: crate::state::caps::graph::GraphCaps::all(),
                 spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
                 designer_caps: crate::state::caps::designer::DesignerCaps::all(),
+                auth_service: true,
             },
             databases: vec!["analytics".into(), "commerce".into()],
             default_database: "analytics".into(),
@@ -320,6 +340,8 @@ mod tests {
             username: String::new(),
             keychain: false,
             tls: TlsConfig::default(),
+            auth_url: None,
+            auth_metrics_url: None,
         };
         c.apply_draft(&draft);
         assert_eq!(c.name, "renamed");
@@ -359,6 +381,7 @@ mod tests {
         let creds = Credentials {
             username: "alice".into(),
             password: Some("hunter2".into()),
+            ..Credentials::default()
         };
         let printed = format!("{creds:?}");
         assert!(!printed.contains("hunter2"), "password leaked: {printed}");
@@ -370,10 +393,12 @@ mod tests {
         let with_password = Credentials {
             username: "alice".into(),
             password: Some("hunter2".into()),
+            ..Credentials::default()
         };
         let without_password = Credentials {
             username: "alice".into(),
             password: None,
+            ..Credentials::default()
         };
         assert_eq!(
             format!("{with_password:?}"),

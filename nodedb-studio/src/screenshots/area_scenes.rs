@@ -313,5 +313,25 @@ pub fn admin() -> Vec<Scene> {
             AdminTab::Credentials,
             admin_scenes::credentials(),
         ),
+        at_tab(
+            "admin-auth-users",
+            AdminTab::AuthUsers,
+            admin_scenes::auth_users(),
+        ),
+        at_tab(
+            "admin-auth-orgs",
+            AdminTab::AuthOrgs,
+            admin_scenes::auth_orgs(),
+        ),
+        at_tab(
+            "admin-auth-ops",
+            AdminTab::AuthOps,
+            admin_scenes::auth_ops(),
+        ),
+        at_tab(
+            "admin-auth-rls-preview",
+            AdminTab::AuthRlsPreview,
+            admin_scenes::auth_rls_preview(),
+        ),
     ]
 }

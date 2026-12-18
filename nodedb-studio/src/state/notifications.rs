@@ -149,6 +149,7 @@ mod tests {
             graph_caps: crate::state::caps::graph::GraphCaps::all(),
             spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
             designer_caps: crate::state::caps::designer::DesignerCaps::all(),
+            auth_service: false,
         }
     }
 
