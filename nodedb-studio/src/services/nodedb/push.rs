@@ -4,6 +4,7 @@
 //! credentials never enter history or logs.
 
 use async_trait::async_trait;
+use nodedb_types::Value;
 
 use crate::models::push::{
     FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushRequest, TestPushResult,
@@ -13,7 +14,7 @@ use crate::services::decode::Table;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::client::NativeClient;
-use crate::services::nodedb::sql::literal;
+use crate::services::nodedb::service::to_table;
 use crate::services::push_data::PushData;
 
 /// Probe whether the connected server supports FCM push administration.
@@ -76,6 +77,13 @@ fn decode_provider(table: &Table) -> FcmProviderView {
     }
 }
 
+impl NodeDbConnectionService {
+    async fn table_params(&self, sql: &str, params: &[Value]) -> Result<Table, StudioError> {
+        let client = self.client(None)?;
+        Ok(to_table(&client.execute_sql(sql, params).await?))
+    }
+}
+
 #[async_trait(?Send)]
 impl PushData for NodeDbConnectionService {
     async fn get_fcm_provider(&self) -> Result<FcmProviderView, StudioError> {
@@ -87,12 +95,18 @@ impl PushData for NodeDbConnectionService {
         &self,
         service_account_json: String,
     ) -> Result<FcmProviderView, StudioError> {
-        let sql = format!(
-            "CREATE OR REPLACE PUSH PROVIDER fcm WITH (service_account_json = {})",
-            literal(&service_account_json)
-        );
-        self.table(&sql).await?;
-        self.get_fcm_provider().await
+        let params = [Value::String(service_account_json)];
+        let table = self
+            .table_params(
+                "CREATE OR REPLACE PUSH PROVIDER fcm WITH (service_account_json = $1)",
+                &params,
+            )
+            .await?;
+        if table.rows.is_empty() || col_idx(&table, "project_id").is_none() {
+            self.get_fcm_provider().await
+        } else {
+            Ok(decode_provider(&table))
+        }
     }
 
     async fn delete_fcm_provider(&self) -> Result<(), StudioError> {
@@ -101,19 +115,25 @@ impl PushData for NodeDbConnectionService {
     }
 
     async fn send_test_push(&self, req: TestPushRequest) -> Result<TestPushResult, StudioError> {
+        let mut params = Vec::with_capacity(4);
         let target_clause = match req.target {
-            TestPushTarget::User(u) => format!("USER {}", literal(&u)),
-            TestPushTarget::Token(t) => format!("TOKEN {}", literal(&t)),
+            TestPushTarget::User(u) => {
+                params.push(Value::String(u));
+                "USER $1"
+            }
+            TestPushTarget::Token(t) => {
+                params.push(Value::String(t));
+                "TOKEN $1"
+            }
         };
-        let mut sql = format!(
-            "TEST PUSH TO {target_clause} TITLE {} BODY {}",
-            literal(&req.title),
-            literal(&req.body)
-        );
-        if let Some(data) = req.data_json.as_deref().filter(|s| !s.trim().is_empty()) {
-            sql.push_str(&format!(" DATA {}", literal(data)));
+        params.push(Value::String(req.title));
+        params.push(Value::String(req.body));
+        let mut sql = format!("TEST PUSH TO {target_clause} TITLE $2 BODY $3");
+        if let Some(data) = req.data_json.filter(|s| !s.trim().is_empty()) {
+            params.push(Value::String(data));
+            sql.push_str(" DATA $4");
         }
-        let table = self.table(&sql).await?;
+        let table = self.table_params(&sql, &params).await?;
         let Some(row) = table.rows.first() else {
             return Ok(TestPushResult {
                 status: "sent".into(),
@@ -133,12 +153,14 @@ impl PushData for NodeDbConnectionService {
         user_id: Option<String>,
         limit: u32,
     ) -> Result<Vec<PushDeviceRow>, StudioError> {
-        let mut sql = String::from("SHOW PUSH DEVICES");
-        if let Some(u) = user_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            sql.push_str(&format!(" WHERE user_id = {}", literal(u.trim())));
-        }
-        sql.push_str(&format!(" LIMIT {limit}"));
-        let table = self.table(&sql).await?;
+        let table = if let Some(u) = user_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let sql = format!("SHOW PUSH DEVICES WHERE user_id = $1 LIMIT {limit}");
+            let params = [Value::String(u.to_string())];
+            self.table_params(&sql, &params).await?
+        } else {
+            let sql = format!("SHOW PUSH DEVICES LIMIT {limit}");
+            self.table(&sql).await?
+        };
         Ok(table
             .rows
             .iter()
@@ -158,12 +180,14 @@ impl PushData for NodeDbConnectionService {
         status: Option<String>,
         limit: u32,
     ) -> Result<Vec<PushDeliveryRow>, StudioError> {
-        let mut sql = String::from("SHOW PUSH DELIVERIES");
-        if let Some(s) = status.as_deref().filter(|s| !s.trim().is_empty()) {
-            sql.push_str(&format!(" WHERE status = {}", literal(s.trim())));
-        }
-        sql.push_str(&format!(" LIMIT {limit}"));
-        let table = self.table(&sql).await?;
+        let table = if let Some(s) = status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let sql = format!("SHOW PUSH DELIVERIES WHERE status = $1 LIMIT {limit}");
+            let params = [Value::String(s.to_string())];
+            self.table_params(&sql, &params).await?
+        } else {
+            let sql = format!("SHOW PUSH DELIVERIES LIMIT {limit}");
+            self.table(&sql).await?
+        };
         Ok(table
             .rows
             .iter()
