@@ -9,8 +9,8 @@ use dioxus::prelude::*;
 use crate::models::push::{FcmProviderView, TestPushRequest, TestPushResult, TestPushTarget};
 use crate::services::backend::Backend;
 use crate::views::admin::push_tables::{
-    DeliveriesTable, DevicesTable, MAX_LIMIT, PAGE_SIZE, commit_filter_now, opt_filter,
-    use_debounced_filter,
+    DeliveriesTable, DevicesTable, MAX_LIMIT, PAGE_SIZE, commit_filter_now, format_epoch_ms,
+    opt_filter, use_debounced_filter,
 };
 
 const MAX_SA_JSON_BYTES: u64 = 64 * 1024;
@@ -163,10 +163,18 @@ pub fn PushTab() -> Element {
             let next_gen = *sa_pick_gen.peek() + 1;
             sa_pick_gen.set(next_gen);
             let payload = std::mem::take(&mut *sa_json.write());
-            if payload.trim().is_empty() {
+            let trimmed = payload.trim();
+            if trimmed.is_empty() {
                 notice.set(Some((
                     false,
                     "Paste or load a Service Account JSON document.".into(),
+                )));
+                return;
+            }
+            if trimmed.len() as u64 > MAX_SA_JSON_BYTES {
+                notice.set(Some((
+                    false,
+                    "Service Account JSON exceeds 64 KiB limit.".into(),
                 )));
                 return;
             }
@@ -309,7 +317,7 @@ pub fn PushTab() -> Element {
 
     let p = provider.read().clone();
     let (badge_label, badge_class) = if p.last_error.is_some() {
-        ("Auth error", "badge err")
+        ("Provider error", "badge err")
     } else if p.configured {
         ("Configured", "badge ok")
     } else {
@@ -329,7 +337,7 @@ pub fn PushTab() -> Element {
             section { class: "card",
                 div { class: "card-head",
                     h3 { "FCM Provider" }
-                    span { class: "{badge_class}", "{badge_label}" }
+                    span { class: "{badge_class}", title: p.last_error.as_deref().unwrap_or(""), "{badge_label}" }
                 }
                 if p.configured {
                     div { class: "meta-grid",
@@ -338,7 +346,7 @@ pub fn PushTab() -> Element {
                         span { class: "label", "Client email" }
                         code { "{p.client_email}" }
                         span { class: "label", "Last OK" }
-                        span { {p.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| ms.to_string())} }
+                        span { {p.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| format_epoch_ms(&ms.to_string()))} }
                         if let Some(err) = p.last_error.as_deref() {
                             span { class: "label", "Last error" }
                             span { class: "err-text", "{err}" }
