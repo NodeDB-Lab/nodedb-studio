@@ -26,6 +26,7 @@ pub mod policies;
 pub mod policy_editor;
 pub mod policy_test;
 pub mod push;
+pub mod push_tables;
 pub mod tasks;
 
 pub use page::AdminPage;

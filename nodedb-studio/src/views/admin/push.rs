@@ -6,11 +6,14 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
-use crate::models::push::{
-    FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushRequest, TestPushResult,
-    TestPushTarget,
-};
+use crate::models::push::{FcmProviderView, TestPushRequest, TestPushResult, TestPushTarget};
 use crate::services::backend::Backend;
+use crate::views::admin::push_tables::{
+    DeliveriesTable, DevicesTable, MAX_LIMIT, PAGE_SIZE, commit_filter_now, opt_filter,
+    use_debounced_filter,
+};
+
+const MAX_SA_JSON_BYTES: u64 = 1_048_576;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PushSubTab {
@@ -23,14 +26,17 @@ pub fn PushTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
 
     let mut provider = use_signal(FcmProviderView::default);
-    let mut devices = use_signal(Vec::<PushDeviceRow>::new);
-    let mut deliveries = use_signal(Vec::<PushDeliveryRow>::new);
-    let mut epoch = use_signal(|| 0u64);
+    let mut provider_err = use_signal(|| Option::<String>::None);
+    let mut provider_epoch = use_signal(|| 0u64);
+    let mut provider_req_id = use_signal(|| 0u64);
+    let devices_epoch = use_signal(|| 0u64);
+    let mut deliveries_epoch = use_signal(|| 0u64);
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| Option::<(bool, String)>::None);
 
     // Ephemeral local signal: never persisted in AdminUi, history, or logs.
     let mut sa_json = use_signal(String::new);
+    let mut sa_pick_gen = use_signal(|| 0u64);
 
     let mut target_mode = use_signal(|| "user");
     let mut target_value = use_signal(String::new);
@@ -41,44 +47,120 @@ pub fn PushTab() -> Element {
 
     let mut sub_tab = use_signal(|| PushSubTab::Devices);
     let mut device_user_filter = use_signal(String::new);
-    let mut delivery_status_filter = use_signal(String::new);
+    let device_query = use_signal(String::new);
+    let mut device_limit = use_signal(|| PAGE_SIZE);
+    let device_filter_gen = use_debounced_filter(device_user_filter, device_query, device_limit);
 
-    use_effect({
+    let mut delivery_status_filter = use_signal(String::new);
+    let delivery_query = use_signal(String::new);
+    let mut delivery_limit = use_signal(|| PAGE_SIZE);
+    let delivery_filter_gen =
+        use_debounced_filter(delivery_status_filter, delivery_query, delivery_limit);
+
+    // Provider: loaded once on mount and after test push (save/delete update directly).
+    let _provider_res = use_resource({
         let backend = backend.clone();
         move || {
-            let _ = *epoch.read();
-            let user_filter = {
-                let s = device_user_filter.read().trim().to_string();
-                (!s.is_empty()).then_some(s)
-            };
-            let status_filter = {
-                let s = delivery_status_filter.read().trim().to_string();
-                (!s.is_empty()).then_some(s)
-            };
+            let _ep = provider_epoch();
+            let req = *provider_req_id.peek() + 1;
+            provider_req_id.set(req);
             let backend = backend.clone();
-            spawn_forever(async move {
-                if let Ok(p) = backend.get_fcm_provider().await {
-                    provider.set(p);
+            async move {
+                let res = backend.get_fcm_provider().await;
+                if *provider_req_id.peek() == req {
+                    match &res {
+                        Ok(p) => {
+                            provider.set(p.clone());
+                            provider_err.set(None);
+                        }
+                        Err(e) => {
+                            provider_err.set(Some(format!("Failed to load FCM provider: {e}")));
+                        }
+                    }
                 }
-                if let Ok(rows) = backend.list_push_devices(user_filter, 100).await {
-                    devices.set(rows);
-                }
-                if let Ok(rows) = backend.list_push_deliveries(status_filter, 100).await {
-                    deliveries.set(rows);
-                }
-            });
+                res
+            }
         }
     });
+
+    // Devices: fetched automatically when committed filter, limit, or epoch changes.
+    let devices_res = use_resource({
+        let backend = backend.clone();
+        move || {
+            let _ep = devices_epoch();
+            let user_filter = opt_filter(&device_query.read());
+            let limit = *device_limit.read();
+            let backend = backend.clone();
+            async move { backend.list_push_devices(user_filter, limit).await }
+        }
+    });
+
+    // Deliveries: fetched automatically when committed filter, limit, or epoch changes.
+    let deliveries_res = use_resource({
+        let backend = backend.clone();
+        move || {
+            let _ep = deliveries_epoch();
+            let status_filter = opt_filter(&delivery_query.read());
+            let limit = *delivery_limit.read();
+            let backend = backend.clone();
+            async move { backend.list_push_deliveries(status_filter, limit).await }
+        }
+    });
+
+    let device_rows = match devices_res.read().as_ref() {
+        Some(Ok(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let delivery_rows = match deliveries_res.read().as_ref() {
+        Some(Ok(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let load_error = provider_err
+        .read()
+        .clone()
+        .or_else(|| match devices_res.read().as_ref() {
+            Some(Err(e)) => Some(format!("Failed to load push devices: {e}")),
+            _ => None,
+        })
+        .or_else(|| match deliveries_res.read().as_ref() {
+            Some(Err(e)) => Some(format!("Failed to load push deliveries: {e}")),
+            _ => None,
+        });
+
+    let on_pick_sa_file = move |evt: FormEvent| {
+        let Some(file) = evt.files().into_iter().next() else {
+            return;
+        };
+        if file.size() > MAX_SA_JSON_BYTES {
+            notice.set(Some((
+                false,
+                "Service Account JSON file exceeds 1 MiB limit.".into(),
+            )));
+            return;
+        }
+        let pick_gen = *sa_pick_gen.peek() + 1;
+        sa_pick_gen.set(pick_gen);
+        spawn_forever(async move {
+            match file.read_string().await {
+                Ok(text) if *sa_pick_gen.peek() == pick_gen => sa_json.set(text),
+                Err(e) if *sa_pick_gen.peek() == pick_gen => {
+                    notice.set(Some((false, format!("Failed to read JSON file: {e}"))));
+                }
+                _ => {}
+            }
+        });
+    };
 
     let on_save_provider = {
         let backend = backend.clone();
         move |_| {
-            let payload = sa_json.read().clone();
-            sa_json.set(String::new());
+            let next_gen = *sa_pick_gen.peek() + 1;
+            sa_pick_gen.set(next_gen);
+            let payload = std::mem::take(&mut *sa_json.write());
             if payload.trim().is_empty() {
                 notice.set(Some((
                     false,
-                    "Paste a Service Account JSON document.".into(),
+                    "Paste or load a Service Account JSON document.".into(),
                 )));
                 return;
             }
@@ -87,10 +169,11 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.put_fcm_provider(payload).await {
                     Ok(view) => {
+                        let req = *provider_req_id.peek() + 1;
+                        provider_req_id.set(req);
                         provider.set(view);
+                        provider_err.set(None);
                         notice.set(Some((true, "FCM provider saved and verified.".into())));
-                        let next = *epoch.read() + 1;
-                        epoch.set(next);
                     }
                     Err(e) => notice.set(Some((false, e.to_string()))),
                 }
@@ -107,10 +190,11 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.delete_fcm_provider().await {
                     Ok(()) => {
+                        let req = *provider_req_id.peek() + 1;
+                        provider_req_id.set(req);
                         provider.set(FcmProviderView::default());
+                        provider_err.set(None);
                         notice.set(Some((true, "FCM provider removed.".into())));
-                        let next = *epoch.read() + 1;
-                        epoch.set(next);
                     }
                     Err(e) => notice.set(Some((false, e.to_string()))),
                 }
@@ -132,15 +216,11 @@ pub fn PushTab() -> Element {
             } else {
                 TestPushTarget::User(target_str)
             };
-            let data = {
-                let s = data_json.read().trim().to_string();
-                (!s.is_empty()).then_some(s)
-            };
             let req = TestPushRequest {
                 target,
                 title: title.read().trim().to_string(),
                 body: body.read().trim().to_string(),
-                data_json: data,
+                data_json: opt_filter(&data_json.read()),
             };
             let backend = backend.clone();
             busy.set(true);
@@ -148,8 +228,10 @@ pub fn PushTab() -> Element {
                 match backend.send_test_push(req).await {
                     Ok(res) => {
                         test_result.set(Some(res));
-                        let next = *epoch.read() + 1;
-                        epoch.set(next);
+                        let next_p = *provider_epoch.peek() + 1;
+                        provider_epoch.set(next_p);
+                        let next_d = *deliveries_epoch.peek() + 1;
+                        deliveries_epoch.set(next_d);
                     }
                     Err(e) => notice.set(Some((false, e.to_string()))),
                 }
@@ -167,8 +249,8 @@ pub fn PushTab() -> Element {
                 match backend.replay_push_dlq(Some(100)).await {
                     Ok(n) => {
                         notice.set(Some((true, format!("Requeued {n} DLQ deliveries."))));
-                        let next = *epoch.read() + 1;
-                        epoch.set(next);
+                        let next = *deliveries_epoch.peek() + 1;
+                        deliveries_epoch.set(next);
                     }
                     Err(e) => notice.set(Some((false, e.to_string()))),
                 }
@@ -178,25 +260,21 @@ pub fn PushTab() -> Element {
     };
 
     let p = provider.read().clone();
-    let badge_label = if p.last_error.is_some() {
-        "Auth error"
+    let (badge_label, badge_class) = if p.last_error.is_some() {
+        ("Auth error", "badge err")
     } else if p.configured {
-        "Configured"
+        ("Configured", "badge ok")
     } else {
-        "Not configured"
-    };
-    let badge_class = if p.last_error.is_some() {
-        "badge err"
-    } else if p.configured {
-        "badge ok"
-    } else {
-        "badge"
+        ("Not configured", "badge")
     };
 
     rsx! {
         div { class: "admin-page",
             if let Some((ok, msg)) = notice.read().clone() {
                 div { class: if ok { "notice ok" } else { "notice err" }, "{msg}" }
+            }
+            if let Some(err) = load_error {
+                div { class: "notice err", "{err}" }
             }
 
             // Card 1: FCM Provider
@@ -212,9 +290,7 @@ pub fn PushTab() -> Element {
                         span { class: "label", "Client email" }
                         code { "{p.client_email}" }
                         span { class: "label", "Last OK" }
-                        span {
-                            {p.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| ms.to_string())}
-                        }
+                        span { {p.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| ms.to_string())} }
                         if let Some(err) = p.last_error.as_deref() {
                             span { class: "label", "Last error" }
                             span { class: "err-text", "{err}" }
@@ -229,6 +305,15 @@ pub fn PushTab() -> Element {
                     oninput: move |e| sa_json.set(e.value()),
                 }
                 div { class: "actions",
+                    label { class: "btn",
+                        "Load JSON file…"
+                        input {
+                            r#type: "file",
+                            accept: ".json,application/json",
+                            style: "display: none;",
+                            onchange: on_pick_sa_file,
+                        }
+                    }
                     button {
                         class: "btn primary",
                         disabled: *busy.read(),
@@ -295,12 +380,8 @@ pub fn PushTab() -> Element {
                     div {
                         class: if res.error_code.is_some() { "notice err" } else { "notice ok" },
                         span { "Status: {res.status}" }
-                        if let Some(id) = &res.fcm_message_id {
-                            code { " · {id}" }
-                        }
-                        if let Some(err) = &res.error_code {
-                            code { " · {err}" }
-                        }
+                        if let Some(id) = &res.fcm_message_id { code { " · {id}" } }
+                        if let Some(err) = &res.error_code { code { " · {err}" } }
                     }
                 }
             }
@@ -324,10 +405,11 @@ pub fn PushTab() -> Element {
                         input {
                             placeholder: "Filter by user_id",
                             value: "{device_user_filter}",
-                            oninput: move |e| {
-                                device_user_filter.set(e.value());
-                                let next = *epoch.read() + 1;
-                                epoch.set(next);
+                            oninput: move |e| device_user_filter.set(e.value()),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    commit_filter_now(device_user_filter, device_query, device_limit, device_filter_gen, devices_epoch);
+                                }
                             },
                         }
                     } else {
@@ -335,84 +417,35 @@ pub fn PushTab() -> Element {
                             input {
                                 placeholder: "Filter by status",
                                 value: "{delivery_status_filter}",
-                                oninput: move |e| {
-                                    delivery_status_filter.set(e.value());
-                                    let next = *epoch.read() + 1;
-                                    epoch.set(next);
+                                oninput: move |e| delivery_status_filter.set(e.value()),
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Enter {
+                                        commit_filter_now(delivery_status_filter, delivery_query, delivery_limit, delivery_filter_gen, deliveries_epoch);
+                                    }
                                 },
                             }
-                            button {
-                                class: "btn",
-                                disabled: *busy.read(),
-                                onclick: on_replay_dlq,
-                                "Replay DLQ"
-                            }
+                            button { class: "btn", disabled: *busy.read(), onclick: on_replay_dlq, "Replay DLQ" }
                         }
                     }
                 }
 
                 if *sub_tab.read() == PushSubTab::Devices {
-                    table { class: "data-table",
-                        thead {
-                            tr {
-                                th { "User" }
-                                th { "Device" }
-                                th { "Platform" }
-                                th { "Token" }
-                                th { "Status" }
-                                th { "Updated" }
-                            }
-                        }
-                        tbody {
-                            for row in devices.read().iter() {
-                                tr {
-                                    td { "{row.user_id}" }
-                                    td { code { "{row.device_id}" } }
-                                    td { "{row.platform}" }
-                                    td { code { "…{row.token_suffix}" } }
-                                    td {
-                                        span {
-                                            class: if row.invalidated_at.is_some() { "badge err" } else { "badge ok" },
-                                            if row.invalidated_at.is_some() { "Unregistered" } else { "Active" }
-                                        }
-                                    }
-                                    td { "{row.updated_at}" }
-                                }
-                            }
-                        }
+                    DevicesTable {
+                        rows: device_rows,
+                        limit: *device_limit.read(),
+                        on_load_more: move |_| {
+                            let next = (*device_limit.peek() + PAGE_SIZE).min(MAX_LIMIT);
+                            device_limit.set(next);
+                        },
                     }
                 } else {
-                    table { class: "data-table",
-                        thead {
-                            tr {
-                                th { "Outbox ID" }
-                                th { "Target" }
-                                th { "Status" }
-                                th { "Attempts" }
-                                th { "Message / Error" }
-                                th { "Updated" }
-                            }
-                        }
-                        tbody {
-                            for row in deliveries.read().iter() {
-                                tr {
-                                    td { code { "{row.outbox_id}" } }
-                                    td { "{row.target_key}" }
-                                    td { span { class: "badge", "{row.status}" } }
-                                    td { "{row.attempts}" }
-                                    td {
-                                        if let Some(id) = row.fcm_message_id.as_deref() {
-                                            code { "{id}" }
-                                        } else if let Some(err) = row.error_code.as_deref() {
-                                            code { class: "err-text", "{err}" }
-                                        } else {
-                                            span { "—" }
-                                        }
-                                    }
-                                    td { "{row.updated_at}" }
-                                }
-                            }
-                        }
+                    DeliveriesTable {
+                        rows: delivery_rows,
+                        limit: *delivery_limit.read(),
+                        on_load_more: move |_| {
+                            let next = (*delivery_limit.peek() + PAGE_SIZE).min(MAX_LIMIT);
+                            delivery_limit.set(next);
+                        },
                     }
                 }
             }
