@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 
+use crate::models::admin::password::Secret;
 use crate::models::push::{
     FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushRequest, TestPushResult,
 };
@@ -25,7 +26,7 @@ impl PushData for MockConnectionService {
 
     async fn put_fcm_provider(
         &self,
-        _service_account_json: String,
+        _service_account_json: Secret,
     ) -> Result<FcmProviderView, StudioError> {
         self.get_fcm_provider().await
     }

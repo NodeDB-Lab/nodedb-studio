@@ -112,6 +112,7 @@ pub(super) fn DevicesTable(
             tbody {
                 for row in rows.iter() {
                     tr {
+                        key: "{row.user_id}:{row.device_id}",
                         td { "{row.user_id}" }
                         td { code { "{row.device_id}" } }
                         td { "{row.platform}" }
@@ -162,6 +163,7 @@ pub(super) fn DeliveriesTable(
             tbody {
                 for row in rows.iter() {
                     tr {
+                        key: "{row.outbox_id}",
                         td { code { "{row.outbox_id}" } }
                         td { "{row.target_key}" }
                         td { span { class: "badge", "{row.status}" } }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
+use crate::models::admin::password::Secret;
 use crate::models::push::{FcmProviderView, TestPushRequest, TestPushResult, TestPushTarget};
 use crate::services::backend::Backend;
 use crate::views::admin::push_tables::{
@@ -115,17 +116,15 @@ pub fn PushTab() -> Element {
         Some(Ok(rows)) => rows.clone(),
         _ => Vec::new(),
     };
-    let load_error = provider_err
-        .read()
-        .clone()
-        .or_else(|| match devices_res.read().as_ref() {
-            Some(Err(e)) => Some(format!("Failed to load push devices: {e}")),
-            _ => None,
-        })
-        .or_else(|| match deliveries_res.read().as_ref() {
-            Some(Err(e)) => Some(format!("Failed to load push deliveries: {e}")),
-            _ => None,
-        });
+    let provider_error = provider_err.read().clone();
+    let devices_error = match devices_res.read().as_ref() {
+        Some(Err(e)) => Some(format!("Failed to load push devices: {e}")),
+        _ => None,
+    };
+    let deliveries_error = match deliveries_res.read().as_ref() {
+        Some(Err(e)) => Some(format!("Failed to load push deliveries: {e}")),
+        _ => None,
+    };
 
     let on_pick_sa_file = move |evt: FormEvent| {
         let Some(file) = evt.files().into_iter().next() else {
@@ -178,7 +177,7 @@ pub fn PushTab() -> Element {
                 )));
                 return;
             }
-            let payload = trimmed.to_string();
+            let payload = Secret::new(trimmed.to_string());
             let backend = backend.clone();
             busy.set(true);
             spawn_forever(async move {
@@ -323,15 +322,15 @@ pub fn PushTab() -> Element {
             if let Some((ok, msg)) = notice.read().clone() {
                 div { class: if ok { "notice ok" } else { "notice err" }, "{msg}" }
             }
-            if let Some(err) = load_error {
-                div { class: "notice err", "{err}" }
-            }
 
             // Card 1: FCM Provider
             section { class: "card",
                 div { class: "card-head",
                     h3 { "FCM Provider" }
                     ProviderStatusBadge { provider: p.clone() }
+                }
+                if let Some(err) = provider_error {
+                    div { class: "notice err", "{err}" }
                 }
                 ProviderMetaGrid { provider: p.clone() }
                 textarea {
@@ -462,6 +461,9 @@ pub fn PushTab() -> Element {
                 }
 
                 if *sub_tab.read() == PushSubTab::Devices {
+                    if let Some(err) = devices_error {
+                        div { class: "notice err", "{err}" }
+                    }
                     DevicesTable {
                         rows: device_rows,
                         limit: *device_limit.read(),
@@ -471,6 +473,9 @@ pub fn PushTab() -> Element {
                         },
                     }
                 } else {
+                    if let Some(err) = deliveries_error {
+                        div { class: "notice err", "{err}" }
+                    }
                     DeliveriesTable {
                         rows: delivery_rows,
                         limit: *delivery_limit.read(),

@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use nodedb_types::Value;
 
+use crate::models::admin::password::Secret;
 use crate::models::push::{
     FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushRequest, TestPushResult,
     TestPushTarget,
@@ -20,8 +21,9 @@ use crate::services::push_data::PushData;
 /// Probe whether the connected server supports FCM push administration.
 ///
 /// Returns `true` only when `SHOW PUSH PROVIDERS` returns provider columns
-/// (`project_id` or `provider`) or fails with `PermissionDenied`. Returns
-/// `false` on older servers' `["setting"]` fallback or unknown-statement errors.
+/// (`project_id` or `provider`). Returns `false` on older servers' `["setting"]`
+/// fallback, unknown-statement errors, or `AUTHORIZATION_DENIED` (matching
+/// `SHOW CLUSTER` superuser gating).
 pub(super) async fn probe_push(client: &NativeClient) -> bool {
     match client.query("SHOW PUSH PROVIDERS").await {
         Ok(result) => {
@@ -34,7 +36,7 @@ pub(super) async fn probe_push(client: &NativeClient) -> bool {
                     .any(|c| c == "project_id" || c == "provider")
             }
         }
-        Err(e) => e.code() == nodedb_types::error::ErrorCode::AUTHORIZATION_DENIED,
+        Err(_) => false,
     }
 }
 
@@ -93,9 +95,9 @@ impl PushData for NodeDbConnectionService {
 
     async fn put_fcm_provider(
         &self,
-        service_account_json: String,
+        service_account_json: Secret,
     ) -> Result<FcmProviderView, StudioError> {
-        let params = [Value::String(service_account_json)];
+        let params = [Value::String(service_account_json.expose().to_string())];
         let table = self
             .table_params(
                 "CREATE OR REPLACE PUSH PROVIDER fcm WITH (service_account_json = $1)",
@@ -135,10 +137,8 @@ impl PushData for NodeDbConnectionService {
         }
         let table = self.table_params(&sql, &params).await?;
         let Some(row) = table.rows.first() else {
-            return Ok(TestPushResult {
-                status: "sent".into(),
-                fcm_message_id: None,
-                error_code: None,
+            return Err(StudioError::MalformedRows {
+                reason: "TEST PUSH returned an empty response".into(),
             });
         };
         Ok(TestPushResult {
@@ -211,16 +211,16 @@ impl PushData for NodeDbConnectionService {
             None => String::from("REQUEUE PUSH DLQ"),
         };
         let table = self.table(&sql).await?;
-        let count = table
-            .rows
-            .first()
-            .map(|row| {
-                cell(&table, row, "requeued")
-                    .parse::<u64>()
-                    .or_else(|_| cell(&table, row, "count").parse::<u64>())
-                    .unwrap_or(0)
+        let Some(row) = table.rows.first() else {
+            return Err(StudioError::MalformedRows {
+                reason: "REQUEUE PUSH DLQ returned no rows".into(),
+            });
+        };
+        cell(&table, row, "requeued")
+            .parse::<u64>()
+            .or_else(|_| cell(&table, row, "count").parse::<u64>())
+            .map_err(|_| StudioError::MalformedRows {
+                reason: "REQUEUE PUSH DLQ returned an unparseable requeued/count value".into(),
             })
-            .unwrap_or(0);
-        Ok(count)
     }
 }
