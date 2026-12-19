@@ -11,7 +11,8 @@ pub use ops::{
 };
 pub use orgs::{
     AuthDomainRow, AuthMemberRow, AuthMintedScimToken, AuthOrgRow, AuthRoleRow, AuthScimToken,
-    AuthSsoConnection, CreateRoleRequest, CreateScimTokenRequest,
+    AuthSsoConnection, CreateOidcConnectionRequest, CreateRoleRequest, CreateSamlConnectionRequest,
+    CreateScimTokenRequest,
 };
 pub use rls::{RlsPreviewClaims, RlsPreviewRequest, RlsPreviewResult, RlsPreviewRow};
 pub use users::{AuthUserRow, BanUserRequest, ImpersonateRequest, ImpersonationGrant};

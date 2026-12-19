@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use crate::models::auth::{
     AuthAuditEntry, AuthAuditQuery, AuthDlqEntry, AuthDlqReplayResult, AuthDomainRow,
     AuthKeyRewrapResult, AuthMemberRow, AuthMetricsSummary, AuthMintedScimToken, AuthOrgRow,
-    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest, CreateRoleRequest,
+    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest,
+    CreateOidcConnectionRequest, CreateRoleRequest, CreateSamlConnectionRequest,
     CreateScimTokenRequest, DlqChannel, ImpersonateRequest, ImpersonationGrant, RlsPreviewRequest,
     RlsPreviewResult,
 };
@@ -61,6 +62,20 @@ pub trait AuthData {
     async fn verify_domain(&self) -> Result<AuthDomainRow, StudioError>;
 
     async fn list_sso(&self) -> Result<Vec<AuthSsoConnection>, StudioError>;
+
+    async fn create_saml_connection(
+        &self,
+        req: &CreateSamlConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError>;
+
+    async fn delete_saml_connection(&self, id: &str) -> Result<(), StudioError>;
+
+    async fn create_oidc_connection(
+        &self,
+        req: &CreateOidcConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError>;
+
+    async fn delete_oidc_connection(&self, slug: &str) -> Result<(), StudioError>;
 
     async fn list_scim_tokens(&self) -> Result<Vec<AuthScimToken>, StudioError>;
 

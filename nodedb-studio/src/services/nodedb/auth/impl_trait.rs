@@ -9,14 +9,15 @@ use nodedb_types::protocol::AuthMethod as WireAuth;
 use crate::models::auth::{
     AuthAuditEntry, AuthAuditQuery, AuthDlqEntry, AuthDlqReplayResult, AuthDomainRow,
     AuthKeyRewrapResult, AuthMemberRow, AuthMetricsSummary, AuthMintedScimToken, AuthOrgRow,
-    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest, CreateRoleRequest,
+    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest,
+    CreateOidcConnectionRequest, CreateRoleRequest, CreateSamlConnectionRequest,
     CreateScimTokenRequest, DlqChannel, ImpersonateRequest, ImpersonationGrant, RlsPreviewClaims,
     RlsPreviewRequest, RlsPreviewResult, RlsPreviewRow,
 };
 use crate::services::auth_data::AuthData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::auth::AuthApiClient;
+use crate::services::nodedb::auth::{AuthApiClient, jwt};
 use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::sql::ident;
 
@@ -134,6 +135,28 @@ impl AuthData for NodeDbConnectionService {
         self.auth_api()?.list_sso().await
     }
 
+    async fn create_saml_connection(
+        &self,
+        req: &CreateSamlConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError> {
+        self.auth_api()?.create_saml_connection(req).await
+    }
+
+    async fn delete_saml_connection(&self, id: &str) -> Result<(), StudioError> {
+        self.auth_api()?.delete_saml_connection(id).await
+    }
+
+    async fn create_oidc_connection(
+        &self,
+        req: &CreateOidcConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError> {
+        self.auth_api()?.create_oidc_connection(req).await
+    }
+
+    async fn delete_oidc_connection(&self, slug: &str) -> Result<(), StudioError> {
+        self.auth_api()?.delete_oidc_connection(slug).await
+    }
+
     async fn list_scim_tokens(&self) -> Result<Vec<AuthScimToken>, StudioError> {
         self.auth_api()?.list_scim_tokens().await
     }
@@ -182,10 +205,13 @@ impl AuthData for NodeDbConnectionService {
 
     async fn preview_rls(&self, req: &RlsPreviewRequest) -> Result<RlsPreviewResult, StudioError> {
         let api = self.auth_api()?;
-        let users = api.search_users(None, None, Some(200)).await?;
-        let user = users.into_iter().find(|u| u.id == req.user_id);
+        let user = api.find_user_by_id_or_email(&req.user_id).await?;
+        let target_user_id = user
+            .as_ref()
+            .map(|u| u.id.as_str())
+            .unwrap_or(req.user_id.trim());
         let members = api.org_members().await.unwrap_or_default();
-        let member = members.into_iter().find(|m| m.user_id == req.user_id);
+        let member = members.into_iter().find(|m| m.user_id == target_user_id);
         let all_roles = api.list_roles().await.unwrap_or_default();
 
         let roles = member.map(|m| m.roles).unwrap_or_default();
@@ -202,7 +228,7 @@ impl AuthData for NodeDbConnectionService {
 
         let org_ids = req.org_id.iter().cloned().collect();
         let claims = RlsPreviewClaims {
-            id: Some(req.user_id.clone()),
+            id: Some(target_user_id.to_string()),
             username: user
                 .as_ref()
                 .and_then(|u| u.email.clone().or_else(|| u.name.clone())),
@@ -214,12 +240,15 @@ impl AuthData for NodeDbConnectionService {
             roles,
             groups: Vec::new(),
             permissions,
+            scopes: Vec::new(),
             status: user.as_ref().map(|u| u.status.clone()),
             auth_method: Some("OidcBearer".to_string()),
             auth_time: None,
             session_id: None,
             database_id: None,
             risk_score: None,
+            impersonated_by: None,
+            act: None,
             metadata: BTreeMap::new(),
         };
         let none_fields = claims
@@ -252,13 +281,24 @@ impl AuthData for NodeDbConnectionService {
         let grant = api
             .impersonate_user(
                 &ImpersonateRequest {
-                    user_id: req.user_id.clone(),
+                    user_id: target_user_id.to_string(),
                     reason: reason.to_string(),
                     ttl_secs: Some(60),
                 },
                 req.user_id.clone(),
             )
             .await?;
+        let (claims, claims_json, none_fields) =
+            match jwt::decode_jwt_payload(grant.access_token.expose()) {
+                Ok(payload) => {
+                    let real = jwt::claims_from_jwt_payload(&payload, claims);
+                    let missing = real.none_fields().into_iter().map(str::to_string).collect();
+                    let pretty = sonic_rs::to_string_pretty(&payload)
+                        .unwrap_or_else(|_| real.to_pretty_json());
+                    (real, pretty, missing)
+                }
+                Err(_) => (claims, claims_json, none_fields),
+            };
         let preview_cfg = PoolConfig {
             auth: WireAuth::OidcBearer {
                 token: grant.access_token.expose().to_string(),

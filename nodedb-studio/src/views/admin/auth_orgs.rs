@@ -16,6 +16,7 @@ use crate::services::backend::Backend;
 use crate::state::admin::AdminUi;
 use crate::state::events::feeds::Notice;
 use crate::state::workspace::Surface;
+use crate::views::admin::auth_orgs_sso::AuthOrgsSsoSection;
 use crate::views::events::common::{NoticeLine, StatusText};
 
 const SURFACE: Surface = Surface::Admin(AdminTab::AuthOrgs);
@@ -371,27 +372,7 @@ pub fn AuthOrgsTab() -> Element {
                         }
                     }
                 }
-                div { class: "ad-section",
-                    h4 { "SAML / OIDC SSO ({sso.len()})" }
-                    table { class: "data-table",
-                        thead { tr { th { "Protocol" } th { "Label" } th { "Issuer" } th { "State" } } }
-                        tbody {
-                            for conn in sso {
-                                {
-                                    let state_label = if conn.enabled { "enabled" } else { "disabled" };
-                                    rsx! {
-                                        tr { key: "{conn.protocol}:{conn.id}",
-                                            td { class: "mono", "{conn.protocol}" }
-                                            td { "{conn.label}" }
-                                            td { class: "mono", "{conn.issuer}" }
-                                            td { "{state_label}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                AuthOrgsSsoSection { sso, ui }
                 div { class: "ad-section",
                     h4 { "SCIM Tokens ({scim_tokens.len()})" }
                     div { class: "ad-toolbar",

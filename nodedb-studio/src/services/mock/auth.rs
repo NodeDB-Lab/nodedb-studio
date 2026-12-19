@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use crate::models::auth::{
     AuthAuditEntry, AuthAuditQuery, AuthDlqEntry, AuthDlqReplayResult, AuthDomainRow,
     AuthKeyRewrapResult, AuthMemberRow, AuthMetricsSummary, AuthMintedScimToken, AuthOrgRow,
-    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest, CreateRoleRequest,
+    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest,
+    CreateOidcConnectionRequest, CreateRoleRequest, CreateSamlConnectionRequest,
     CreateScimTokenRequest, DlqChannel, ImpersonateRequest, ImpersonationGrant, RlsPreviewRequest,
     RlsPreviewResult,
 };
@@ -118,6 +119,36 @@ impl AuthData for MockConnectionService {
 
     async fn list_sso(&self) -> Result<Vec<AuthSsoConnection>, StudioError> {
         Ok(self.auth.borrow().sso.clone())
+    }
+
+    async fn create_saml_connection(
+        &self,
+        req: &CreateSamlConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError> {
+        Ok(self.auth.borrow_mut().create_saml_connection(req))
+    }
+
+    async fn delete_saml_connection(&self, id: &str) -> Result<(), StudioError> {
+        self.auth
+            .borrow_mut()
+            .sso
+            .retain(|c| !(c.protocol == "saml" && c.id == id));
+        Ok(())
+    }
+
+    async fn create_oidc_connection(
+        &self,
+        req: &CreateOidcConnectionRequest,
+    ) -> Result<AuthSsoConnection, StudioError> {
+        Ok(self.auth.borrow_mut().create_oidc_connection(req))
+    }
+
+    async fn delete_oidc_connection(&self, slug: &str) -> Result<(), StudioError> {
+        self.auth
+            .borrow_mut()
+            .sso
+            .retain(|c| !(c.protocol == "oidc" && c.id == slug));
+        Ok(())
     }
 
     async fn list_scim_tokens(&self) -> Result<Vec<AuthScimToken>, StudioError> {

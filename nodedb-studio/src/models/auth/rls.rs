@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Exact 17 `$auth.*` claim fields resolved by NodeDB's `auth_context.rs`.
+/// Exact 20 `$auth.*` claim fields (17 base fields plus `scopes`,
+/// `impersonated_by`, and `act`).
 ///
 /// Any `None` field evaluates to absent/deny-by-default in RLS predicates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,12 +20,18 @@ pub struct RlsPreviewClaims {
     pub roles: Vec<String>,
     pub groups: Vec<String>,
     pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
     pub status: Option<String>,
     pub auth_method: Option<String>,
     pub auth_time: Option<i64>,
     pub session_id: Option<String>,
     pub database_id: Option<u64>,
     pub risk_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impersonated_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<String>,
     pub metadata: BTreeMap<String, String>,
 }
 

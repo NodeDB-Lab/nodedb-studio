@@ -67,6 +67,48 @@ pub struct AuthSsoConnection {
     pub enabled: bool,
 }
 
+/// Input to `POST /v1/org/sso/saml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateSamlConnectionRequest {
+    pub name: String,
+    pub idp_entity_id: String,
+    pub idp_sso_url: String,
+    pub idp_certificates_pem: Vec<String>,
+    pub attribute_email: Option<String>,
+    pub attribute_name: Option<String>,
+    pub enabled: bool,
+}
+
+/// Input to `POST /v1/org/sso/oidc`.
+///
+/// `client_secret` is redacted unconditionally in `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CreateOidcConnectionRequest {
+    pub slug: String,
+    pub display_name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub scopes: Vec<String>,
+    pub use_discovery: bool,
+    pub enabled: bool,
+}
+
+impl fmt::Debug for CreateOidcConnectionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateOidcConnectionRequest")
+            .field("slug", &self.slug)
+            .field("display_name", &self.display_name)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("scopes", &self.scopes)
+            .field("use_discovery", &self.use_discovery)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
 /// Redacted SCIM bearer token metadata from `GET /v1/org/scim-tokens`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthScimToken {

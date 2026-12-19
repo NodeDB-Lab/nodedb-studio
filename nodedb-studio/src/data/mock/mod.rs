@@ -3,6 +3,7 @@
 
 mod admin;
 mod auth;
+mod auth_seed;
 mod cluster;
 mod connections;
 mod designer;

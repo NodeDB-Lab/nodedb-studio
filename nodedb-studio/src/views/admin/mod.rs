@@ -10,6 +10,7 @@ pub mod audit;
 pub mod audit_details;
 pub mod auth_ops;
 pub mod auth_orgs;
+pub mod auth_orgs_sso;
 pub mod auth_rls_preview;
 pub mod auth_users;
 pub mod backup_details;

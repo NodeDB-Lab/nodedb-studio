@@ -12,33 +12,33 @@ use serde::de::DeserializeOwned;
 use crate::models::admin::password::Secret;
 use crate::models::auth::{
     AuthAuditEntry, AuthAuditQuery, AuthDlqEntry, AuthDlqReplayResult, AuthDomainRow,
-    AuthKeyRewrapResult, AuthMemberRow, AuthMetricsSummary, AuthMintedScimToken, AuthOrgRow,
-    AuthRoleRow, AuthScimToken, AuthSsoConnection, AuthUserRow, BanUserRequest, CreateRoleRequest,
-    CreateScimTokenRequest, DlqChannel, ImpersonateRequest, ImpersonationGrant,
+    AuthKeyRewrapResult, AuthMemberRow, AuthMintedScimToken, AuthOrgRow, AuthRoleRow,
+    AuthScimToken, AuthUserRow, BanUserRequest, CreateRoleRequest, CreateScimTokenRequest,
+    DlqChannel, ImpersonateRequest, ImpersonationGrant,
 };
 use crate::services::error::StudioError;
+use crate::services::nodedb::auth::client_sso::encode_path_segment;
 use crate::services::nodedb::auth::dto::{
     BanBody, BanRespWire, CreateRoleBody, CreateScimTokenBody, DomainWire, ErrorBody,
-    ImpersonateBody, ImpersonateRespWire, MembersBody, MintedScimTokenWire, OidcListBody, OrgsBody,
-    RolesBody, SamlListBody, ScimTokensBody, UsersBody,
+    ImpersonateBody, ImpersonateRespWire, MembersBody, MintedScimTokenWire, OrgsBody, RolesBody,
+    ScimTokensBody, UsersBody,
 };
 use crate::services::nodedb::auth::dto_ops::{
     AuditListBody, DlqListBody, DlqReplayWire, RewrapReportWire,
 };
-use crate::services::nodedb::auth::metrics;
 
 /// Which credential domain an endpoint belongs to.
 #[derive(Clone, Copy)]
-enum AuthDomain {
+pub(super) enum AuthDomain {
     Operator,
     Session,
 }
 
 /// Thin async client around `reqwest::Client` using `sonic_rs` for all JSON.
 pub struct AuthApiClient {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     base_url: String,
-    metrics_url: Option<String>,
+    pub(super) metrics_url: Option<String>,
     operator_token: Option<Secret>,
     session_token: Option<Secret>,
 }
@@ -100,7 +100,7 @@ impl AuthApiClient {
         Err(map_http_error(status.as_u16(), &bytes))
     }
 
-    async fn get_json<T: DeserializeOwned>(
+    pub(super) async fn get_json<T: DeserializeOwned>(
         &self,
         domain: AuthDomain,
         path: &str,
@@ -116,7 +116,7 @@ impl AuthApiClient {
         Self::decode_or_err(resp).await
     }
 
-    async fn post_json<B: Serialize, T: DeserializeOwned>(
+    pub(super) async fn post_json<B: Serialize, T: DeserializeOwned>(
         &self,
         domain: AuthDomain,
         path: &str,
@@ -158,7 +158,11 @@ impl AuthApiClient {
         Self::decode_or_err(resp).await
     }
 
-    async fn delete_empty(&self, domain: AuthDomain, path: &str) -> Result<(), StudioError> {
+    pub(super) async fn delete_empty(
+        &self,
+        domain: AuthDomain,
+        path: &str,
+    ) -> Result<(), StudioError> {
         let token = self.bearer_for(domain)?;
         let url = format!("{}{path}", self.base_url);
         let resp = self
@@ -173,12 +177,13 @@ impl AuthApiClient {
 
     // ── Operator endpoints (`/v1/operator/*`) ─────────────────────────
 
-    pub async fn search_users(
+    pub async fn search_users_page(
         &self,
         email: Option<&str>,
         status: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<AuthUserRow>, StudioError> {
+        cursor: Option<&str>,
+    ) -> Result<(Vec<AuthUserRow>, Option<String>), StudioError> {
         let mut q = Vec::new();
         if let Some(e) = email.filter(|s| !s.trim().is_empty()) {
             q.push(("email", e.trim().to_string()));
@@ -189,10 +194,59 @@ impl AuthApiClient {
         if let Some(l) = limit {
             q.push(("limit", l.to_string()));
         }
+        if let Some(c) = cursor.filter(|s| !s.trim().is_empty()) {
+            q.push(("cursor", c.trim().to_string()));
+        }
         let body: UsersBody = self
             .get_json(AuthDomain::Operator, "/v1/operator/users", &q)
             .await?;
-        Ok(body.users.into_iter().map(Into::into).collect())
+        Ok((
+            body.users.into_iter().map(Into::into).collect(),
+            body.next_cursor,
+        ))
+    }
+
+    pub async fn search_users(
+        &self,
+        email: Option<&str>,
+        status: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<AuthUserRow>, StudioError> {
+        let (users, _) = self.search_users_page(email, status, limit, None).await?;
+        Ok(users)
+    }
+
+    /// Finds a user by exact `id` or `email` without truncating at the first page.
+    pub async fn find_user_by_id_or_email(
+        &self,
+        user_id_or_email: &str,
+    ) -> Result<Option<AuthUserRow>, StudioError> {
+        let target = user_id_or_email.trim();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        if target.contains('@') {
+            let (users, _) = self
+                .search_users_page(Some(target), None, Some(10), None)
+                .await?;
+            return Ok(users
+                .into_iter()
+                .find(|u| u.id == target || u.email.as_deref() == Some(target)));
+        }
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let (users, next_cursor) = self
+                .search_users_page(None, None, Some(200), cursor.as_deref())
+                .await?;
+            if let Some(found) = users.into_iter().find(|u| u.id == target) {
+                return Ok(Some(found));
+            }
+            match next_cursor {
+                Some(next) if !next.is_empty() => cursor = Some(next),
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     pub async fn ban_user(&self, req: &BanUserRequest) -> Result<AuthUserRow, StudioError> {
@@ -352,7 +406,6 @@ impl AuthApiClient {
                 "/v1/org/roles",
                 &CreateRoleBody {
                     name: req.name.trim(),
-                    description: req.description.as_deref(),
                     permissions: &req.permissions,
                 },
             )
@@ -371,19 +424,6 @@ impl AuthApiClient {
             .post_empty(AuthDomain::Session, "/v1/org/domain/verify")
             .await?;
         Ok(body.into())
-    }
-
-    pub async fn list_sso(&self) -> Result<Vec<AuthSsoConnection>, StudioError> {
-        let saml: SamlListBody = self
-            .get_json(AuthDomain::Session, "/v1/org/sso/saml", &[])
-            .await?;
-        let oidc: OidcListBody = self
-            .get_json(AuthDomain::Session, "/v1/org/sso/oidc", &[])
-            .await?;
-        let mut out: Vec<AuthSsoConnection> =
-            saml.connections.into_iter().map(|s| s.into_row()).collect();
-        out.extend(oidc.providers.into_iter().map(|o| o.into_row()));
-        Ok(out)
     }
 
     pub async fn list_scim_tokens(&self) -> Result<Vec<AuthScimToken>, StudioError> {
@@ -416,64 +456,9 @@ impl AuthApiClient {
         let path = format!("/v1/org/scim-tokens/{token_id}");
         self.delete_empty(AuthDomain::Session, &path).await
     }
-
-    // ── Internal Prometheus endpoint (`GET /metrics`) ─────────────────
-
-    pub async fn metrics_summary(&self) -> Result<AuthMetricsSummary, StudioError> {
-        let Some(base) = self.metrics_url.as_deref().filter(|s| !s.is_empty()) else {
-            return Err(StudioError::Refused {
-                reason: "No Auth Metrics URL is configured for this connection. Add the internal Prometheus listener URL in the Auth Server section.".to_string(),
-            });
-        };
-        let url = if base.ends_with("/metrics") {
-            base.to_string()
-        } else {
-            format!("{base}/metrics")
-        };
-        let resp = self.http.get(&url).send().await.map_err(transport_err)?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| StudioError::AuthService {
-            status: status.as_u16(),
-            code: "read_error".to_string(),
-            message: e.to_string(),
-        })?;
-        if !status.is_success() {
-            return Err(StudioError::AuthService {
-                status: status.as_u16(),
-                code: "metrics_error".to_string(),
-                message: text,
-            });
-        }
-        Ok(metrics::parse_summary(url, &text))
-    }
 }
 
-fn encode_path_segment(raw: &str, label: &str) -> Result<String, StudioError> {
-    let seg = raw.trim();
-    if seg.is_empty()
-        || seg == "."
-        || seg == ".."
-        || seg.contains(['/', '\\'])
-        || seg.chars().any(char::is_whitespace)
-    {
-        return Err(StudioError::Refused {
-            reason: format!(
-                "Invalid {label}: path segment cannot be empty, '.', '..', or contain slashes or spaces."
-            ),
-        });
-    }
-    let mut out = String::with_capacity(seg.len());
-    for b in seg.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    Ok(out)
-}
-
-fn transport_err(e: reqwest::Error) -> StudioError {
+pub(super) fn transport_err(e: reqwest::Error) -> StudioError {
     StudioError::AuthService {
         status: e.status().map(|s| s.as_u16()).unwrap_or(0),
         code: "transport_error".to_string(),

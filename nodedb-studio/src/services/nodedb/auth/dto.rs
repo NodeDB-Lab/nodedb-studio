@@ -24,6 +24,8 @@ pub(super) struct ErrorBody {
 pub(super) struct UsersBody {
     #[serde(default)]
     pub users: Vec<UserWire>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,7 +231,7 @@ pub(super) struct RoleWire {
     pub description: Option<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "is_builtin")]
     pub built_in: bool,
 }
 
@@ -248,8 +250,6 @@ impl From<RoleWire> for AuthRoleRow {
 #[derive(Debug, Serialize)]
 pub(super) struct CreateRoleBody<'a> {
     pub name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<&'a str>,
     pub permissions: &'a [String],
 }
 
@@ -287,10 +287,23 @@ pub(super) struct SamlWire {
     pub id: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub entity_id: String,
+    #[serde(default, alias = "entity_id")]
+    pub idp_entity_id: String,
     #[serde(default)]
     pub enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct CreateSamlBody<'a> {
+    pub name: &'a str,
+    pub enabled: bool,
+    pub idp_entity_id: &'a str,
+    pub idp_sso_url: &'a str,
+    pub idp_certificates_pem: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_email: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_name: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,12 +316,39 @@ pub(super) struct OidcListBody {
 pub(super) struct OidcWire {
     #[serde(default)]
     pub slug: String,
-    #[serde(default)]
-    pub name: String,
+    #[serde(default, alias = "name")]
+    pub display_name: String,
     #[serde(default)]
     pub issuer: String,
     #[serde(default)]
     pub enabled: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct CreateOidcBody<'a> {
+    pub slug: &'a str,
+    pub display_name: &'a str,
+    pub issuer: &'a str,
+    pub client_id: &'a str,
+    pub client_secret: &'a str,
+    pub scopes: &'a [String],
+    pub use_discovery: bool,
+    pub enabled: bool,
+}
+
+impl std::fmt::Debug for CreateOidcBody<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateOidcBody")
+            .field("slug", &self.slug)
+            .field("display_name", &self.display_name)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("scopes", &self.scopes)
+            .field("use_discovery", &self.use_discovery)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 impl SamlWire {
@@ -317,7 +357,7 @@ impl SamlWire {
             id: self.id,
             protocol: "saml".to_string(),
             label: self.name,
-            issuer: self.entity_id,
+            issuer: self.idp_entity_id,
             enabled: self.enabled,
         }
     }
@@ -328,10 +368,10 @@ impl OidcWire {
         AuthSsoConnection {
             id: self.slug.clone(),
             protocol: "oidc".to_string(),
-            label: if self.name.is_empty() {
+            label: if self.display_name.is_empty() {
                 self.slug
             } else {
-                self.name
+                self.display_name
             },
             issuer: self.issuer,
             enabled: self.enabled,
