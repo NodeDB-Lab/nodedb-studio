@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::models::push::{PushDeliveryRow, PushDeviceRow};
+use crate::models::push::{FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushResult};
 
 pub(super) const PAGE_SIZE: u32 = 50;
 pub(super) const MAX_LIMIT: u32 = 500;
@@ -187,6 +187,53 @@ pub(super) fn DeliveriesTable(
             } else if at_cap {
                 span { class: "ad-span", "Max {MAX_LIMIT} rows" }
             }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ProviderStatusBadge(provider: FcmProviderView) -> Element {
+    let (badge_label, badge_class) = if provider.last_error.is_some() {
+        ("Provider error", "badge err")
+    } else if provider.configured {
+        ("Configured", "badge ok")
+    } else {
+        ("Not configured", "badge")
+    };
+    rsx! {
+        span { class: "{badge_class}", title: provider.last_error.as_deref().unwrap_or(""), "{badge_label}" }
+    }
+}
+
+#[component]
+pub(super) fn ProviderMetaGrid(provider: FcmProviderView) -> Element {
+    if !provider.configured {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "meta-grid",
+            span { class: "label", "Project ID" }
+            code { "{provider.project_id}" }
+            span { class: "label", "Client email" }
+            code { "{provider.client_email}" }
+            span { class: "label", "Last OK" }
+            span { {provider.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| format_epoch_ms(&ms.to_string()))} }
+            if let Some(err) = provider.last_error.as_deref() {
+                span { class: "label", "Last error" }
+                span { class: "err-text", "{err}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn TestPushResultNotice(result: TestPushResult) -> Element {
+    rsx! {
+        div {
+            class: if result.error_code.is_some() { "notice err" } else { "notice ok" },
+            span { "Status: {result.status}" }
+            if let Some(id) = &result.fcm_message_id { code { " · {id}" } }
+            if let Some(err) = &result.error_code { code { " · {err}" } }
         }
     }
 }
