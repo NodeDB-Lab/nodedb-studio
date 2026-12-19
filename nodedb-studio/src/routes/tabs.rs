@@ -157,6 +157,7 @@ tab_set! {
         AuthOrgs => "auth-orgs", "Orgs & RBAC";
         AuthOps => "auth-ops", "Ops & Delivery";
         AuthRlsPreview => "auth-rls-preview", "RLS Preview";
+        Push => "push", "Push";
     }
 }
 

@@ -97,6 +97,9 @@ pub struct Capabilities {
     /// Whether an external `nodedb-auth` service URL is configured.
     #[serde(default = "yes")]
     pub auth_service: bool,
+    /// Whether the server supports FCM push administration (`SHOW PUSH PROVIDERS`).
+    #[serde(default = "yes")]
+    pub push: bool,
 }
 
 fn yes() -> bool {
@@ -322,6 +325,7 @@ mod tests {
             spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
             designer_caps: crate::state::caps::designer::DesignerCaps::all(),
             auth_service: false,
+            push: false,
         }
     }
 

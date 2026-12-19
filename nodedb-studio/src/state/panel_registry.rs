@@ -250,6 +250,21 @@ const ADMIN_AUTH_RLS_PREVIEW: &[PanelSpec] = &[
     ),
 ];
 
+const ADMIN_PUSH: &[PanelSpec] = &[
+    panel(
+        "provider",
+        "FCM provider",
+        "Configure and verify FCM credentials",
+    ),
+    panel("test", "Test push", "Send a test push notification"),
+    panel("devices", "Devices", "Inspect registered push devices"),
+    panel(
+        "deliveries",
+        "Deliveries",
+        "Inspect push delivery outbox and DLQ",
+    ),
+];
+
 const EVENTS_FEEDS: &[PanelSpec] = &[
     panel("feeds", "Change feeds", "Show the feed list"),
     panel("events", "Recent events", "Show the selected feed's events"),
@@ -480,6 +495,7 @@ impl Surface {
             Surface::Admin(AdminTab::AuthOrgs) => ADMIN_AUTH_ORGS,
             Surface::Admin(AdminTab::AuthOps) => ADMIN_AUTH_OPS,
             Surface::Admin(AdminTab::AuthRlsPreview) => ADMIN_AUTH_RLS_PREVIEW,
+            Surface::Admin(AdminTab::Push) => ADMIN_PUSH,
         }
     }
 }

@@ -16,6 +16,7 @@ use crate::views::admin::backups::BackupsTab;
 use crate::views::admin::config::ConfigTab;
 use crate::views::admin::credentials::CredentialsTab;
 use crate::views::admin::policies::PoliciesTab;
+use crate::views::admin::push::PushTab;
 
 #[component]
 pub fn AdminPage(tab: AdminTab) -> Element {
@@ -38,6 +39,7 @@ pub fn AdminPage(tab: AdminTab) -> Element {
             AdminTab::AuthOrgs => rsx! { AuthOrgsTab {} },
             AdminTab::AuthOps => rsx! { AuthOpsTab {} },
             AdminTab::AuthRlsPreview => rsx! { AuthRlsPreviewTab {} },
+            AdminTab::Push => rsx! { PushTab {} },
         }
     }
 }

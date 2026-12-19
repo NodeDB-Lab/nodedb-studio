@@ -79,6 +79,7 @@ pub fn admin_tabs(caps: Option<&Capabilities>) -> Vec<AdminTab> {
             | AdminTab::AuthOrgs
             | AdminTab::AuthOps
             | AdminTab::AuthRlsPreview => caps.is_none_or(|c| c.auth_service),
+            AdminTab::Push => caps.is_none_or(|c| c.push),
         })
         .collect()
 }
@@ -123,6 +124,7 @@ pub fn test_caps() -> Capabilities {
         spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
         designer_caps: crate::state::caps::designer::DesignerCaps::all(),
         auth_service: true,
+        push: true,
     }
 }
 
@@ -149,6 +151,7 @@ mod tests {
             credentials: false,
             explain_analyze: false,
             auth_service: false,
+            push: false,
             ..mock_caps()
         }
     }

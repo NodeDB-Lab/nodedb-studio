@@ -21,6 +21,7 @@ pub mod matview_data;
 pub mod mock;
 pub mod mock_behavior;
 pub mod nodedb;
+pub mod push_data;
 pub mod search_data;
 pub mod spatial_data;
 pub mod sync_data;

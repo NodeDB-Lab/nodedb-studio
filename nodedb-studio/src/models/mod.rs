@@ -19,6 +19,7 @@ pub mod json_text;
 pub mod listen;
 pub mod matviews;
 pub mod notification;
+pub mod push;
 pub mod records;
 pub mod schema;
 pub mod search;
