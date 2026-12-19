@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 
+use crate::models::admin::password::Secret;
 use crate::models::push::{
     FcmProviderView, PushDeliveryRow, PushDeviceRow, TestPushRequest, TestPushResult,
 };
@@ -14,7 +15,7 @@ pub trait PushData {
     async fn get_fcm_provider(&self) -> Result<FcmProviderView, StudioError>;
     async fn put_fcm_provider(
         &self,
-        service_account_json: String,
+        service_account_json: Secret,
     ) -> Result<FcmProviderView, StudioError>;
     async fn delete_fcm_provider(&self) -> Result<(), StudioError>;
     async fn send_test_push(&self, req: TestPushRequest) -> Result<TestPushResult, StudioError>;

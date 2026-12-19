@@ -21,6 +21,7 @@ pub mod library;
 pub mod notifications;
 pub mod palette;
 pub mod panel_registry;
+mod panel_registry_specs;
 pub mod persist;
 pub mod preferences;
 pub mod query;
