@@ -13,7 +13,7 @@ use crate::views::admin::push_tables::{
     use_debounced_filter,
 };
 
-const MAX_SA_JSON_BYTES: u64 = 1_048_576;
+const MAX_SA_JSON_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PushSubTab {
@@ -134,7 +134,7 @@ pub fn PushTab() -> Element {
         if file.size() > MAX_SA_JSON_BYTES {
             notice.set(Some((
                 false,
-                "Service Account JSON file exceeds 1 MiB limit.".into(),
+                "Service Account JSON file exceeds 64 KiB limit.".into(),
             )));
             return;
         }
@@ -142,9 +142,15 @@ pub fn PushTab() -> Element {
         sa_pick_gen.set(pick_gen);
         spawn_forever(async move {
             match file.read_string().await {
-                Ok(text) if *sa_pick_gen.peek() == pick_gen => sa_json.set(text),
-                Err(e) if *sa_pick_gen.peek() == pick_gen => {
-                    notice.set(Some((false, format!("Failed to read JSON file: {e}"))));
+                Ok(text) if sa_pick_gen.try_read().is_ok_and(|g| *g == pick_gen) => {
+                    if let Ok(mut s) = sa_json.try_write() {
+                        *s = text;
+                    }
+                }
+                Err(e) if sa_pick_gen.try_read().is_ok_and(|g| *g == pick_gen) => {
+                    if let Ok(mut n) = notice.try_write() {
+                        *n = Some((false, format!("Failed to read JSON file: {e}")));
+                    }
                 }
                 _ => {}
             }
@@ -169,15 +175,28 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.put_fcm_provider(payload).await {
                     Ok(view) => {
-                        let req = *provider_req_id.peek() + 1;
-                        provider_req_id.set(req);
-                        provider.set(view);
-                        provider_err.set(None);
-                        notice.set(Some((true, "FCM provider saved and verified.".into())));
+                        if let Ok(mut req) = provider_req_id.try_write() {
+                            *req += 1;
+                        }
+                        if let Ok(mut p) = provider.try_write() {
+                            *p = view;
+                        }
+                        if let Ok(mut pe) = provider_err.try_write() {
+                            *pe = None;
+                        }
+                        if let Ok(mut n) = notice.try_write() {
+                            *n = Some((true, "FCM provider saved and verified.".into()));
+                        }
                     }
-                    Err(e) => notice.set(Some((false, e.to_string()))),
+                    Err(e) => {
+                        if let Ok(mut n) = notice.try_write() {
+                            *n = Some((false, e.to_string()));
+                        }
+                    }
                 }
-                busy.set(false);
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
             });
         }
     };
@@ -190,15 +209,28 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.delete_fcm_provider().await {
                     Ok(()) => {
-                        let req = *provider_req_id.peek() + 1;
-                        provider_req_id.set(req);
-                        provider.set(FcmProviderView::default());
-                        provider_err.set(None);
-                        notice.set(Some((true, "FCM provider removed.".into())));
+                        if let Ok(mut req) = provider_req_id.try_write() {
+                            *req += 1;
+                        }
+                        if let Ok(mut p) = provider.try_write() {
+                            *p = FcmProviderView::default();
+                        }
+                        if let Ok(mut pe) = provider_err.try_write() {
+                            *pe = None;
+                        }
+                        if let Ok(mut n) = notice.try_write() {
+                            *n = Some((true, "FCM provider removed.".into()));
+                        }
                     }
-                    Err(e) => notice.set(Some((false, e.to_string()))),
+                    Err(e) => {
+                        if let Ok(mut n) = notice.try_write() {
+                            *n = Some((false, e.to_string()));
+                        }
+                    }
                 }
-                busy.set(false);
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
             });
         }
     };
@@ -227,15 +259,22 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.send_test_push(req).await {
                     Ok(res) => {
-                        test_result.set(Some(res));
-                        let next_p = *provider_epoch.peek() + 1;
-                        provider_epoch.set(next_p);
-                        let next_d = *deliveries_epoch.peek() + 1;
-                        deliveries_epoch.set(next_d);
+                        if let Ok(mut tr) = test_result.try_write() {
+                            *tr = Some(res);
+                        }
+                        if let Ok(mut ep) = provider_epoch.try_write() {
+                            *ep += 1;
+                        }
                     }
-                    Err(e) => notice.set(Some((false, e.to_string()))),
+                    Err(e) => {
+                        if let Ok(mut n) = notice.try_write() {
+                            *n = Some((false, e.to_string()));
+                        }
+                    }
                 }
-                busy.set(false);
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
             });
         }
     };
@@ -248,13 +287,22 @@ pub fn PushTab() -> Element {
             spawn_forever(async move {
                 match backend.replay_push_dlq(Some(100)).await {
                     Ok(n) => {
-                        notice.set(Some((true, format!("Requeued {n} DLQ deliveries."))));
-                        let next = *deliveries_epoch.peek() + 1;
-                        deliveries_epoch.set(next);
+                        if let Ok(mut nt) = notice.try_write() {
+                            *nt = Some((true, format!("Requeued {n} DLQ deliveries.")));
+                        }
+                        if let Ok(mut ep) = deliveries_epoch.try_write() {
+                            *ep += 1;
+                        }
                     }
-                    Err(e) => notice.set(Some((false, e.to_string()))),
+                    Err(e) => {
+                        if let Ok(mut nt) = notice.try_write() {
+                            *nt = Some((false, e.to_string()));
+                        }
+                    }
                 }
-                busy.set(false);
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
             });
         }
     };

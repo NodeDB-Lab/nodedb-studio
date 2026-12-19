@@ -53,7 +53,7 @@ impl PushData for MockConnectionService {
                 device_id: "ios-01".into(),
                 platform: "ios".into(),
                 token_suffix: "a9f2".into(),
-                updated_at: "2026-12-19T01:00:00Z".into(),
+                updated_at: "1766106000000".into(),
                 invalidated_at: None,
             },
             PushDeviceRow {
@@ -61,8 +61,8 @@ impl PushData for MockConnectionService {
                 device_id: "android-02".into(),
                 platform: "android".into(),
                 token_suffix: "7c1d".into(),
-                updated_at: "2026-12-18T22:15:00Z".into(),
-                invalidated_at: Some("2026-12-19T00:05:00Z".into()),
+                updated_at: "1766096100000".into(),
+                invalidated_at: Some("1766102700000".into()),
             },
         ];
         if let Some(filter) = user_id.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -87,18 +87,18 @@ impl PushData for MockConnectionService {
                 fcm_message_id: Some("projects/nodedb-demo-push/messages/101".into()),
                 error_code: None,
                 attempts: 1,
-                updated_at: "2026-12-19T01:02:00Z".into(),
+                updated_at: "1766106120000".into(),
             },
             PushDeliveryRow {
                 outbox_id: "ob-102".into(),
                 target_key: "user:bob".into(),
                 user_id: Some("bob".into()),
                 platform: Some("android".into()),
-                status: "dlq".into(),
+                status: "failed".into(),
                 fcm_message_id: None,
                 error_code: Some("UNREGISTERED".into()),
                 attempts: 5,
-                updated_at: "2026-12-19T00:10:00Z".into(),
+                updated_at: "1766103000000".into(),
             },
         ];
         if let Some(filter) = status.as_deref().filter(|s| !s.trim().is_empty()) {
