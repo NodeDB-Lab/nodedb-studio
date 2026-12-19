@@ -9,8 +9,8 @@ use dioxus::prelude::*;
 use crate::models::push::{FcmProviderView, TestPushRequest, TestPushResult, TestPushTarget};
 use crate::services::backend::Backend;
 use crate::views::admin::push_tables::{
-    DeliveriesTable, DevicesTable, MAX_LIMIT, PAGE_SIZE, commit_filter_now, format_epoch_ms,
-    opt_filter, use_debounced_filter,
+    DeliveriesTable, DevicesTable, MAX_LIMIT, PAGE_SIZE, ProviderMetaGrid, ProviderStatusBadge,
+    TestPushResultNotice, commit_filter_now, opt_filter, use_debounced_filter,
 };
 
 const MAX_SA_JSON_BYTES: u64 = 64 * 1024;
@@ -178,6 +178,7 @@ pub fn PushTab() -> Element {
                 )));
                 return;
             }
+            let payload = trimmed.to_string();
             let backend = backend.clone();
             busy.set(true);
             spawn_forever(async move {
@@ -316,13 +317,6 @@ pub fn PushTab() -> Element {
     };
 
     let p = provider.read().clone();
-    let (badge_label, badge_class) = if p.last_error.is_some() {
-        ("Provider error", "badge err")
-    } else if p.configured {
-        ("Configured", "badge ok")
-    } else {
-        ("Not configured", "badge")
-    };
 
     rsx! {
         div { class: "admin-page",
@@ -337,22 +331,9 @@ pub fn PushTab() -> Element {
             section { class: "card",
                 div { class: "card-head",
                     h3 { "FCM Provider" }
-                    span { class: "{badge_class}", title: p.last_error.as_deref().unwrap_or(""), "{badge_label}" }
+                    ProviderStatusBadge { provider: p.clone() }
                 }
-                if p.configured {
-                    div { class: "meta-grid",
-                        span { class: "label", "Project ID" }
-                        code { "{p.project_id}" }
-                        span { class: "label", "Client email" }
-                        code { "{p.client_email}" }
-                        span { class: "label", "Last OK" }
-                        span { {p.last_ok_at_ms.map_or_else(|| "—".to_string(), |ms| format_epoch_ms(&ms.to_string()))} }
-                        if let Some(err) = p.last_error.as_deref() {
-                            span { class: "label", "Last error" }
-                            span { class: "err-text", "{err}" }
-                        }
-                    }
-                }
+                ProviderMetaGrid { provider: p.clone() }
                 textarea {
                     class: "code-input",
                     rows: "4",
@@ -433,12 +414,7 @@ pub fn PushTab() -> Element {
                     }
                 }
                 if let Some(res) = test_result.read().clone() {
-                    div {
-                        class: if res.error_code.is_some() { "notice err" } else { "notice ok" },
-                        span { "Status: {res.status}" }
-                        if let Some(id) = &res.fcm_message_id { code { " · {id}" } }
-                        if let Some(err) = &res.error_code { code { " · {err}" } }
-                    }
+                    TestPushResultNotice { result: res }
                 }
             }
 
