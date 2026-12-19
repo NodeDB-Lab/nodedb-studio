@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod library;
 pub mod listen;
 pub mod matviews;
+pub mod push;
 pub mod saved;
 pub mod search;
 pub mod service;

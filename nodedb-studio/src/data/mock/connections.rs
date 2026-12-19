@@ -38,6 +38,7 @@ fn all_capabilities(readonly: bool) -> Capabilities {
         spatial_caps: crate::state::caps::spatial::SpatialCaps::all(),
         designer_caps: crate::state::caps::designer::DesignerCaps::all(),
         auth_service: true,
+        push: true,
     }
 }
 

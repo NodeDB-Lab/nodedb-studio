@@ -16,6 +16,7 @@ use crate::services::graph_data::GraphData;
 use crate::services::job_data::JobData;
 use crate::services::listen_data::ListenData;
 use crate::services::matview_data::MatViewData;
+use crate::services::push_data::PushData;
 use crate::services::search_data::SearchData;
 use crate::services::spatial_data::SpatialData;
 use crate::services::sync_data::SyncData;
@@ -45,6 +46,7 @@ pub trait Backend:
     + GraphData
     + TransferData
     + DesignerData
+    + PushData
 {
 }
 
@@ -68,5 +70,6 @@ impl<T> Backend for T where
         + GraphData
         + TransferData
         + DesignerData
+        + PushData
 {
 }

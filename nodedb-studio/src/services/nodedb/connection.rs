@@ -250,6 +250,7 @@ impl ConnectionService for NodeDbConnectionService {
         // Every 0.7.0 node answers `SHOW CLUSTER`, a lone node as a one-node
         // cluster. Only a superuser may read it: other logins see no Cluster page.
         let cluster = seen.client.query("SHOW CLUSTER").await.is_ok();
+        let push = crate::services::nodedb::push::probe_push(&seen.client).await;
 
         let now = now_epoch();
         let observation = Observation {
@@ -337,6 +338,7 @@ impl ConnectionService for NodeDbConnectionService {
                 spatial_caps: crate::state::caps::spatial::SpatialCaps::nodedb_0_7(),
                 designer_caps: crate::state::caps::designer::DesignerCaps::nodedb_0_7(),
                 auth_service,
+                push,
             },
             current_database: database,
         })

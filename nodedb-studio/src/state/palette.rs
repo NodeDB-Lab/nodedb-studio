@@ -367,6 +367,11 @@ mod tests {
         let mut caps = all_caps();
         assert_eq!(
             text(caps),
+            "Access, row policies, audit, backups, config, credentials, users & sessions, orgs & rbac, ops & delivery, rls preview, and push"
+        );
+        caps.push = false;
+        assert_eq!(
+            text(caps),
             "Access, row policies, audit, backups, config, credentials, users & sessions, orgs & rbac, ops & delivery, and rls preview"
         );
         caps.backups = false;
