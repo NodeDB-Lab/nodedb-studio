@@ -17,8 +17,9 @@ use crate::services::connection_service::ConnectionService;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::auth::tokens::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND};
 use crate::services::nodedb::client::NativeClient;
-use crate::services::nodedb::saved::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, secret_key};
+use crate::services::nodedb::saved::secret_key;
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
@@ -282,6 +283,11 @@ impl ConnectionService for NodeDbConnectionService {
         session.auth_metrics_url = entry.auth_metrics_url.clone();
         session.auth_operator_token = auth_op_token;
         session.auth_session_token = auth_sess_token;
+        // The session belongs to the connection the user leaves. One that does
+        // not end stays listed with its own server, so Stop still reaches it.
+        if let Err(e) = self.end_impersonation().await {
+            tracing::warn!("an impersonation session did not end on a connection switch: {e}");
+        }
         // The disk wait comes first: no await may sit between the session
         // swap and the return, or the old screen drives the new server.
         self.persist_list(name).await;
@@ -292,7 +298,6 @@ impl ConnectionService for NodeDbConnectionService {
         }
         self.idle()?;
         *self.session.borrow_mut() = Some(session);
-        *self.impersonation.borrow_mut() = None;
         Ok(ActiveConnection {
             name: name.to_string(),
             sub,

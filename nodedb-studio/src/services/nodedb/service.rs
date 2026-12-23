@@ -16,11 +16,11 @@ use nodedb_client::native::pool::PoolConfig;
 use nodedb_types::protocol::AuthMethod as WireAuth;
 
 use crate::models::admin::password::Secret;
-use crate::models::auth::ImpersonationGrant;
 use crate::models::connections::{AuthMethod, ConnectionTarget, TlsConfig};
 use crate::models::format::now_epoch;
 use crate::services::decode::Table;
 use crate::services::error::StudioError;
+use crate::services::nodedb::auth::impersonation::ActiveGrant;
 use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::designer::DesignKey;
 use crate::services::nodedb::feeds::tail::Tail;
@@ -41,12 +41,12 @@ pub struct NodeDbConnectionService {
     /// The password or token of this run, by keychain account
     /// (`saved::secret_key`). One a save filed in the keychain is not here.
     pub(super) secrets: RefCell<HashMap<String, String>>,
-    /// Run-only `nodedb-auth` bearer tokens by `saved::auth_secret_key`.
+    /// Run-only `nodedb-auth` bearer tokens by `auth::tokens::auth_secret_key`.
     pub(super) auth_secrets: RefCell<HashMap<String, Secret>>,
     /// Reusable HTTP client for optional `nodedb-auth` calls.
     pub(super) auth_http: reqwest::Client,
-    /// Active impersonation grant (ephemeral, redacted in `Debug`).
-    pub(super) impersonation: RefCell<Option<ImpersonationGrant>>,
+    /// The impersonation session that is open, in memory only.
+    pub(super) impersonation: RefCell<Option<ActiveGrant>>,
     /// The file and the keychain. `None` is memory only: the tests and the
     /// mock-free default.
     pub(super) persist: Option<Persist>,

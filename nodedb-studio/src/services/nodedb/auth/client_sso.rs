@@ -1,13 +1,16 @@
 //! SAML 2.0 / OIDC SSO management and metrics helpers for `AuthApiClient`.
 
+use reqwest::Method;
+
 use crate::models::auth::{
     AuthMetricsSummary, AuthSsoConnection, CreateOidcConnectionRequest, CreateSamlConnectionRequest,
 };
 use crate::services::error::StudioError;
-use crate::services::nodedb::auth::client::{AuthApiClient, AuthDomain, transport_err};
+use crate::services::nodedb::auth::client::{AuthApiClient, AuthDomain};
 use crate::services::nodedb::auth::dto::{
     CreateOidcBody, CreateSamlBody, OidcListBody, OidcWire, SamlListBody, SamlWire,
 };
+use crate::services::nodedb::auth::http_error::transport_err;
 use crate::services::nodedb::auth::metrics;
 
 impl AuthApiClient {
@@ -102,7 +105,11 @@ impl AuthApiClient {
         } else {
             format!("{base}/metrics")
         };
-        let resp = self.http.get(&url).send().await.map_err(transport_err)?;
+        let resp = self
+            .request(Method::GET, &url)
+            .send()
+            .await
+            .map_err(transport_err)?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| StudioError::AuthService {
             status: status.as_u16(),

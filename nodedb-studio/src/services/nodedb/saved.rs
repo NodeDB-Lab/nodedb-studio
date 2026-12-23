@@ -22,6 +22,9 @@ use crate::models::connections::{
 };
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::auth::tokens::{
+    AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, auth_plan, auth_secret_key,
+};
 use crate::state::connections_registry::{Credentials, SavedConnection};
 use crate::state::persist::{CONNECTIONS, PersistError, PersistMode, config_dir};
 
@@ -48,22 +51,6 @@ pub(super) fn secret_key(
     };
     // A JSON array keeps the parts apart whatever characters they hold.
     sonic_rs::to_string(&(kind, user, host.trim().to_lowercase(), port, tls)).ok()
-}
-
-/// Keychain account kind for the `nodedb-auth` operator bearer token.
-pub(super) const AUTH_OPERATOR_KIND: &str = "auth_operator_token";
-/// Keychain account kind for the `nodedb-auth` session bearer token.
-pub(super) const AUTH_SESSION_KIND: &str = "auth_session_token";
-
-/// Keychain account string for an optional `nodedb-auth` token bound to
-/// `auth_url`. Never written to `connections.json`.
-pub(super) fn auth_secret_key(kind: &str, auth_url: Option<&str>) -> Option<String> {
-    let url = auth_url?.trim().trim_end_matches('/').to_lowercase();
-    if url.is_empty() {
-        return None;
-    }
-    let tls = url.starts_with("https://");
-    sonic_rs::to_string(&(kind, "", url, 0u16, tls)).ok()
 }
 
 /// The key of a saved entry, as a connect without a typed user name uses it.
@@ -326,6 +313,8 @@ struct Save {
     /// To file in the keychain: the typed secret, else the one this run
     /// remembers.
     secret: Option<String>,
+    /// The auth tokens to file, by keychain account.
+    auth_tokens: Vec<(String, Secret)>,
     now: i64,
 }
 
@@ -345,6 +334,7 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
         draft,
         replacing,
         secret,
+        auth_tokens,
         now,
     } = save;
     let replacing = replacing.as_deref();
@@ -358,7 +348,8 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
         .cloned()
         .collect();
     let plan = plan(old.as_ref(), &entry, &others, secret.as_deref());
-    if let Some((key, secret)) = &plan.set {
+    let auth = auth_plan(old.as_ref(), &entry, &others, auth_tokens);
+    for (key, secret) in plan.set.iter().chain(&auth.set) {
         vault
             .set(key, secret.expose())
             .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
@@ -366,6 +357,8 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
     // The store can wait on the user: read the file again.
     let held = if plan.set.is_some() {
         " The keychain already holds the new password."
+    } else if !auth.set.is_empty() {
+        " The keychain already holds the new auth token."
     } else {
         ""
     };
@@ -376,13 +369,17 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
     let mut list = read_list(dir).map_err(|e| not_saved(&e))?;
     let entry = apply(&mut list, draft, replacing, *now).map_err(|e| not_saved(&e))?;
     let list = write_list(dir, list).map_err(|e| not_saved(&e))?;
-    let warning = plan.release.as_ref().and_then(|key| {
-        vault.delete(key).err().map(|e| {
-            format!(
-                "The connection was saved, but the keychain still holds the old password: {e}. \
-                 Remove the `nodedb-studio` item for it in your keychain app."
-            )
-        })
+    // Every item is tried: one that stays does not keep the next.
+    let releases = plan.release.iter().map(|key| ("password", key));
+    let releases = releases.chain(auth.release.iter().map(|key| ("auth token", key)));
+    let kept: Vec<_> = releases
+        .filter_map(|(what, key)| Some((what, vault.delete(key).err()?)))
+        .collect();
+    let warning = kept.first().map(|(what, e)| {
+        format!(
+            "The connection was saved, but the keychain still holds the old {what}: {e}. \
+             Remove the `nodedb-studio` item for it in your keychain app."
+        )
     });
     Ok(Written {
         list,
@@ -560,14 +557,27 @@ impl NodeDbConnectionService {
             .as_ref()
             .and_then(|k| self.secrets.borrow().get(k).cloned());
         let secret = typed.map(str::to_string).or(remembered);
-        let auth_op = creds.auth_operator_token.filter(|s| !s.is_empty());
-        let auth_sess = creds.auth_session_token.filter(|s| !s.is_empty());
+        // Typed, else what this run remembers, as for the password.
+        let auth_tokens: Vec<(String, Secret)> = [
+            (AUTH_OPERATOR_KIND, creds.auth_operator_token),
+            (AUTH_SESSION_KIND, creds.auth_session_token),
+        ]
+        .into_iter()
+        .filter_map(|(kind, typed)| {
+            let key = auth_secret_key(kind, entry.auth_url.as_deref())?;
+            let token = typed
+                .filter(|t| !t.is_empty())
+                .or_else(|| self.auth_secrets.borrow().get(&key).cloned())?;
+            Some((key, token))
+        })
+        .collect();
         let mut warning = None;
         if let Some(persist) = &self.persist {
             let save = Save {
-                draft: draft.clone(),
+                draft,
                 replacing: replacing.clone(),
                 secret: secret.clone(),
+                auth_tokens: auth_tokens.clone(),
                 now,
             };
             let (vault, dir) = (persist.vault.clone(), persist.dir()?.to_owned());
@@ -580,28 +590,6 @@ impl NodeDbConnectionService {
                 replacing.as_deref().map(|o| (o, entry.name.as_str())),
             );
             entry = self.find(&entry.name).unwrap_or(entry);
-            // Store optional `nodedb-auth` tokens solely in OS keychain when enabled.
-            if entry.keychain {
-                for (kind, tok) in [
-                    (AUTH_OPERATOR_KIND, auth_op.clone()),
-                    (AUTH_SESSION_KIND, auth_sess.clone()),
-                ] {
-                    if let (Some(k), Some(t)) =
-                        (auth_secret_key(kind, entry.auth_url.as_deref()), tok)
-                    {
-                        let v = persist.vault.clone();
-                        blocking(move || v.set(&k, t.expose()))
-                            .await?
-                            .map_err(|e| {
-                                keychain_refused(
-                                    "The auth token was not saved. ",
-                                    &e,
-                                    "Unlock the keychain and save again.",
-                                )
-                            })?;
-                    }
-                }
-            }
         } else {
             entry = apply(
                 &mut self.saved.borrow_mut(),
@@ -619,17 +607,12 @@ impl NodeDbConnectionService {
                 secrets.insert(key, secret);
             }
         }
-        for (kind, tok) in [
-            (AUTH_OPERATOR_KIND, auth_op),
-            (AUTH_SESSION_KIND, auth_sess),
-        ] {
-            if let (Some(k), Some(t)) = (auth_secret_key(kind, entry.auth_url.as_deref()), tok) {
-                let mut auth_secrets = self.auth_secrets.borrow_mut();
-                if self.persist.is_some() && entry.keychain {
-                    auth_secrets.remove(&k);
-                } else {
-                    auth_secrets.insert(k, t);
-                }
+        for (key, token) in auth_tokens {
+            let mut run_only = self.auth_secrets.borrow_mut();
+            if self.persist.is_some() && entry.keychain {
+                run_only.remove(&key);
+            } else {
+                run_only.insert(key, token);
             }
         }
         match warning {
