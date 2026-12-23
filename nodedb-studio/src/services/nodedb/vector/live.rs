@@ -104,7 +104,7 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_setup_lists_every_vector_field() {
     let svc = live().await;
     seed(&svc).await;
@@ -152,7 +152,7 @@ async fn live_vector_setup_lists_every_vector_field() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_search_ranks_by_the_index_metric_with_filters_first() {
     let svc = live().await;
     seed(&svc).await;
@@ -189,7 +189,7 @@ async fn live_vector_search_ranks_by_the_index_metric_with_filters_first() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_search_without_an_index_is_what_the_server_does() {
     let svc = live().await;
     seed(&svc).await;
@@ -221,7 +221,7 @@ async fn live_vector_search_without_an_index_is_what_the_server_does() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_record_reads_its_fields_and_vector() {
     let svc = live().await;
     seed(&svc).await;
@@ -250,7 +250,7 @@ async fn live_vector_record_reads_its_fields_and_vector() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_index_status_reads_the_server_counts() {
     let svc = live().await;
     seed(&svc).await;
@@ -275,7 +275,7 @@ async fn live_vector_index_status_reads_the_server_counts() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_vector_typed_text_cannot_change_the_statement() {
     let svc = live().await;
     seed(&svc).await;

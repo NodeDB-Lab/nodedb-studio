@@ -15,7 +15,7 @@ use crate::services::nodedb::NodeDbConnectionService;
 
 fn native_has_no_listen() -> StudioError {
     StudioError::Unsupported {
-        what: "LISTEN and NOTIFY: NodeDB 0.7.0 serves them on pgwire only, and Studio talks to the server over the native protocol.".to_string(),
+        what: "LISTEN and NOTIFY: NodeDB 0.7.2 serves them on pgwire only, and Studio talks to the server over the native protocol.".to_string(),
     }
 }
 
@@ -72,7 +72,7 @@ mod tests {
 
     /// The reason for the flag: the native protocol refuses LISTEN.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_listen_the_native_protocol_refuses_listen() {
         let svc = crate::services::nodedb::service::live().await;
         let client = svc.client(None).expect("a session");

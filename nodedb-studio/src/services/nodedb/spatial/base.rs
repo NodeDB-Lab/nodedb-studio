@@ -144,7 +144,7 @@ impl SpatialData for NodeDbConnectionService {
     async fn raster_slice(&self, request: &RasterRequest) -> Result<RasterSlice, StudioError> {
         Err(StudioError::Unsupported {
             what: format!(
-                "reading array {} as a raster: Studio reads no raster from NodeDB 0.7.0.",
+                "reading array {} as a raster: Studio reads no raster from NodeDB 0.7.2.",
                 request.array
             ),
         })

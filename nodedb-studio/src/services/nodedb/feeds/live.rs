@@ -126,7 +126,7 @@ fn creds() -> Credentials {
 /// server's tail, so events written after the read and events past the
 /// read's LIMIT were skipped. The tail must commit only what it returned.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_a_commit_never_passes_what_was_read() {
     const FEED: &str = "st7_skip";
     let svc = live().await;
@@ -181,7 +181,7 @@ async fn live_feeds_a_commit_never_passes_what_was_read() {
 /// A tail from now skips what the server held when it opened, and shows
 /// what arrives after. A tail from the oldest change shows both.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
     const FEED: &str = "st7_start";
     const WATCHER: &str = "st7_startw";
@@ -223,7 +223,7 @@ async fn live_feeds_a_tail_starts_now_or_at_the_oldest_change() {
 /// run's own group. The group of a run that ended on this machine is
 /// dropped. Other runs' groups are reported, left alone, and capped.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_reads_repeat_and_only_ended_runs_groups_go() {
     const FEED: &str = "st7_rep";
     let svc = live().await;
@@ -314,7 +314,7 @@ async fn live_feeds_reads_repeat_and_only_ended_runs_groups_go() {
 /// and database that opened it, after a database pick and after a connect,
 /// and never touches the same-named group of the new database.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_a_tail_closes_where_it_opened() {
     const FEED: &str = "st7_scoped";
     const DB2: &str = "st7_db2";
@@ -387,7 +387,7 @@ async fn live_feeds_a_tail_closes_where_it_opened() {
 /// What the tail's code relies on, checked over the native protocol. A
 /// failure means the server changed: revisit the function each part names.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_the_server_behaves_as_the_tail_expects() {
     const FEED: &str = "st7_facts";
     const GROUP: &str = "st7_facts_g";
@@ -415,8 +415,8 @@ async fn live_feeds_the_server_behaves_as_the_tail_expects() {
     }
     assert!(!groups_on(&svc, FEED).await.contains(&GROUP.to_string()));
 
-    // `cursor`: a bare COMMIT OFFSETS commits the buffer's tail and so
-    // skips the events nobody read.
+    // `cursor`: a bare COMMIT OFFSETS commits what the group read last. On
+    // 0.7.0 it committed the buffer's tail, and skipped f2 and f3.
     for g in [GROUP, WATCHER] {
         client
             .query(&format!("CREATE CONSUMER GROUP {g} ON {FEED}"))
@@ -443,7 +443,7 @@ async fn live_feeds_the_server_behaves_as_the_tail_expects() {
         .query(&format!("COMMIT OFFSETS ON {FEED} CONSUMER GROUP {GROUP}"))
         .await
         .expect("the bare commit runs");
-    assert_eq!(read(100).await, 0, "f2 and f3 were skipped unread");
+    assert_eq!(read(100).await, 2, "f2 and f3 are still unread");
 
     // `set_feed_paused`: no ALTER pauses a stream.
     let pause = client
@@ -457,7 +457,7 @@ async fn live_feeds_the_server_behaves_as_the_tail_expects() {
 /// A user who may not create a group gets the server's refusal, never an
 /// empty tail.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_a_reader_cannot_open_a_tail() {
     const FEED: &str = "st7_ro";
     let admin = live().await;
@@ -489,7 +489,7 @@ async fn live_feeds_a_reader_cannot_open_a_tail() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_feeds_create_checks_reads_back_and_deletes() {
     const FEED: &str = "st7_new";
     const TOPIC: &str = "st7_clash";

@@ -119,7 +119,7 @@ impl Meta {
         if !self.schema.typed_headers {
             return Err(StudioError::Unsupported {
                 what: format!(
-                    "text search on schemaless collection {}: NodeDB 0.7.0 has no statement that \
+                    "text search on schemaless collection {}: NodeDB 0.7.2 has no statement that \
                      matches text anywhere in a document. Filter by a field instead.",
                     self.collection
                 ),
@@ -594,7 +594,7 @@ pub(in crate::services::nodedb) mod tests {
             ..RecordQuery::new(5)
         };
         match page_statements(&schemaless(), &q, 0) {
-            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.7.0"), "{what}"),
+            Err(StudioError::Unsupported { what }) => assert!(what.contains("0.7.2"), "{what}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
         assert!(page_statements(&schemaless(), &RecordQuery::new(5), 0).is_ok());

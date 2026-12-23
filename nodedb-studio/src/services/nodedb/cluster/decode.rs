@@ -92,6 +92,8 @@ pub(in crate::services::nodedb) struct Seen {
     pub node_id: u64,
     /// The groups it hosts: the ones it leads plus the ones it follows.
     pub hosted: u32,
+    /// Every node of the cluster. A lone node says 1.
+    pub nodes: u32,
 }
 
 pub(in crate::services::nodedb) fn seen(table: &Table) -> Result<Seen, StudioError> {
@@ -102,6 +104,7 @@ pub(in crate::services::nodedb) fn seen(table: &Table) -> Result<Seen, StudioErr
     Ok(Seen {
         node_id: number(get("node_id")?, "node_id")?,
         hosted: leading + following,
+        nodes: number(get("nodes_total")?, "nodes_total")?,
     })
 }
 
@@ -293,7 +296,8 @@ mod tests {
             seen(&cluster_props()).expect("reads"),
             Seen {
                 node_id: 1,
-                hosted: 6
+                hosted: 6,
+                nodes: 3,
             }
         );
     }

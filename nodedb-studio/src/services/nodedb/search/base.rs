@@ -18,7 +18,7 @@ use crate::services::search_data::SearchData;
 
 fn unsupported(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.7.0 {what}"),
+        what: format!("NodeDB 0.7.2 {what}"),
     }
 }
 

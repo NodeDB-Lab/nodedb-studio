@@ -33,7 +33,7 @@ fn check(label: &str, status: CheckStatus, detail: String) -> PreviewCheck {
 /// lost it. So a URL with either character cannot be written as typed.
 fn endpoint_issue(endpoint: &str) -> Option<String> {
     (endpoint.contains('\'') || endpoint.contains('"')).then(|| {
-        "NodeDB 0.7.0 stores a webhook URL with a ' or \" in it as a different URL. Write ' as %27 and \" as %22.".to_string()
+        "NodeDB 0.7.2 stores a webhook URL with a ' or \" in it as a different URL. Write ' as %27 and \" as %22.".to_string()
     })
 }
 
@@ -44,7 +44,7 @@ pub(in crate::services::nodedb) fn create_statement(
 ) -> Result<String, StudioError> {
     if draft.settings {
         return Err(StudioError::Refused {
-            reason: "Studio creates a feed on NodeDB 0.7.0 with its name, source, operations and endpoint only. Clear the other settings.".to_string(),
+            reason: "Studio creates a feed on NodeDB 0.7.2 with its name, source, operations and endpoint only. Clear the other settings.".to_string(),
         });
     }
     let name = ident(draft.name.trim(), "change feed")?;

@@ -11,7 +11,7 @@ NodeDB has eight peer engines: Document (schemaless), Document (strict), Key-Val
 
 ## Status
 
-Studio works against a NodeDB 0.7.0 server. A screen or tab that the server cannot serve stays hidden.
+Studio works against a NodeDB 0.7.2 server. A screen or tab that the server cannot serve stays hidden.
 
 - **Backend seam:** Every call goes through the per-domain backend traits. The NodeDB client answers by default. `NODEDB_STUDIO_BACKEND=mock` answers from sample data instead, with no server.
 - **Connections:** Saved connections live in `connections.json`. Passwords and tokens live only in the OS keychain.
@@ -179,7 +179,7 @@ The seam works as follows:
 - `app.rs` provides one `Rc<dyn Backend>`: the NodeDB client, or the mock when `NODEDB_STUDIO_BACKEND=mock`.
 - A screen calls `use_context::<Rc<dyn Backend>>()` and calls the method it needs.
 - `src/services/mock/` implements every domain trait on `MockConnectionService`. Its data comes from `src/data/mock/`.
-- `src/services/nodedb/` implements every domain trait on `NodeDbConnectionService`, over the `nodedb-client` crate. A call that NodeDB 0.7.0 cannot serve returns `StudioError::Unsupported`.
+- `src/services/nodedb/` implements every domain trait on `NodeDbConnectionService`, over the `nodedb-client` crate. A call that NodeDB 0.7.2 cannot serve returns `StudioError::Unsupported`.
 
 To add a domain, add its trait file, extend the `Backend` bound, and implement the trait on both services. Existing methods do not change. Map each `use_resource` result into `AsyncState`.
 

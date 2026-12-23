@@ -32,7 +32,7 @@ async fn apply(svc: &NodeDbConnectionService, c: &str, change: LifecycleChange) 
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_a_rollup_is_created_refreshed_and_dropped() {
     let c = "studio_probe_t_life";
     let name = "studio_probe_t_life_hourly";
@@ -110,7 +110,7 @@ async fn live_timeseries_a_rollup_is_created_refreshed_and_dropped() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_a_retention_policy_is_created_and_dropped_with_its_tiers() {
     let c = "studio_probe_t_ret";
     let policy = "studio_probe_t_ret_retention";
@@ -178,7 +178,7 @@ async fn live_timeseries_a_retention_policy_is_created_and_dropped_with_its_tier
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_lifecycle_writes_wait_for_an_open_transaction() {
     use crate::models::workbench::TxAccess;
     use crate::services::workbench_data::WorkbenchData;
@@ -222,7 +222,7 @@ async fn live_timeseries_lifecycle_writes_wait_for_an_open_transaction() {
 /// `readwrite` user creates, refreshes and drops its own rollup. Only a
 /// superuser or a tenant admin creates a retention policy.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_lifecycle_access_is_the_servers() {
     let c = "studio_probe_t_acc";
     let name = "studio_probe_t_acc_daily";

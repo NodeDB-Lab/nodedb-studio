@@ -69,11 +69,11 @@ fn run_again_first() -> StudioError {
     }
 }
 
-/// 0.7.0 has no EXPLAIN ANALYZE: it reports a parse error. Studio does not
-/// run the statement itself to time it.
+/// 0.7.0 has no EXPLAIN ANALYZE, and 0.7.2 answers it with the plain plan.
+/// Studio does not run the statement itself to time it.
 fn analyze_unsupported() -> StudioError {
     StudioError::Unsupported {
-        what: "EXPLAIN ANALYZE: NodeDB 0.7.0 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
+        what: "EXPLAIN ANALYZE: NodeDB 0.7.2 has none, so nothing measures this plan. Studio did not run the statement.".to_string(),
     }
 }
 
@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_selects_columns_and_rows() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_sel").await;
@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_pages_without_running_again() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_page").await;
@@ -664,7 +664,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_write_reports_affected_rows() {
         let svc = live().await;
         seed(&svc, "studio_probe_q_wr").await;
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_binds_parameters_and_reports_errors() {
         let svc = live().await;
         let mut request = q("SELECT :n, :s", 0, 50);
@@ -704,7 +704,7 @@ mod tests {
     /// hands out its oldest idle connection, so a pooled statement after
     /// two concurrent reads lands on another connection than the SET.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_session_settings_stick() {
         use crate::services::connection_service::ConnectionService;
         let svc = live().await;
@@ -1099,7 +1099,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_console_refuses_a_statement_recalled_with_a_masked_password() {
         use crate::services::nodedb::service::live_as;
         use crate::services::nodedb::workbench::secret::redacted;
@@ -1153,7 +1153,7 @@ mod tests {
 
     /// The forms Studio sends reach the server's user parser and run.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_console_runs_the_user_statements_studio_sends() {
         use crate::services::nodedb::service::live_as;
 
@@ -1179,7 +1179,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_console_runs_sql_admin_and_cypher_and_keeps_history() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");
@@ -1247,7 +1247,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_explain_returns_the_server_plan_and_never_runs() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");
@@ -1290,7 +1290,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_query_schema_tree_lists_tables_fields_and_views() {
         let svc = live().await;
         let c = svc.client(None).expect("a client");

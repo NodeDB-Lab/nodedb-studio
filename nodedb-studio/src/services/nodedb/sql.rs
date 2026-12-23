@@ -73,7 +73,7 @@ pub(in crate::services::nodedb) fn quoted(name: &str, what: &str) -> Result<Stri
         format!("Studio cannot put an empty {what} name in a statement. Give the {what} a name.")
     } else if name.contains('"') {
         format!(
-            "The {what} name `{name}` holds a double quote, and NodeDB 0.7.0 refuses such a name in a statement. Studio cannot write or filter by it."
+            "The {what} name `{name}` holds a double quote, and NodeDB 0.7.2 refuses such a name in a statement. Studio cannot write or filter by it."
         )
     } else if name.chars().any(char::is_control) {
         format!(

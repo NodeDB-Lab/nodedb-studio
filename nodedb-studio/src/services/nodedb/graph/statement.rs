@@ -45,13 +45,13 @@ pub(super) fn match_statement(
 ) -> Result<MatchStatement, StudioError> {
     if pattern.hops.is_empty() {
         return Err(StudioError::Unsupported {
-            what: "a pattern with no relationship: NodeDB 0.7.0 matches edges. Write (a)-->(b)."
+            what: "a pattern with no relationship: NodeDB 0.7.2 matches edges. Write (a)-->(b)."
                 .to_string(),
         });
     }
     if pattern.hops.iter().any(|h| (h.min, h.max) != (1, 1)) {
         return Err(StudioError::Unsupported {
-            what: "drawing a variable-length hop: NodeDB 0.7.0 returns the nodes it walks, not \
+            what: "drawing a variable-length hop: NodeDB 0.7.2 returns the nodes it walks, not \
                    its edges. Write one or two single hops, or run the query in Query."
                 .to_string(),
         });
@@ -65,7 +65,7 @@ pub(super) fn match_statement(
     };
     if (0..pattern.hops.len()).any(|h| name(h) == name(h + 1)) {
         return Err(StudioError::Unsupported {
-            what: "one node at both ends of a relationship: NodeDB 0.7.0 ignores the repeated \
+            what: "one node at both ends of a relationship: NodeDB 0.7.2 ignores the repeated \
                    name. Write (a)-->(b): its matches include the self-loops."
                 .to_string(),
         });
@@ -83,7 +83,7 @@ pub(super) fn match_statement(
     let hops = pattern.hops.len();
     let lost = if hops > 2 {
         Some(
-            "a pattern of more than two relationships: NodeDB 0.7.0 leaves out matches without an error. Write at most two, then expand a node",
+            "a pattern of more than two relationships: NodeDB 0.7.2 leaves out matches without an error. Write at most two, then expand a node",
         )
     } else if labelled.len() > 1
         || labelled
@@ -91,7 +91,7 @@ pub(super) fn match_statement(
             .any(|n| (0..hops).any(|h| name(h) != *n && name(h + 1) != *n))
     {
         Some(
-            "these node labels: NodeDB 0.7.0 leaves out matches without an error unless one node has a label and every relationship touches it. Keep at most that label",
+            "these node labels: NodeDB 0.7.2 leaves out matches without an error unless one node has a label and every relationship touches it. Keep at most that label",
         )
     } else {
         None

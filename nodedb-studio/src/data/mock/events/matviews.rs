@@ -33,7 +33,6 @@ fn view(
         lag_secs: None,
         dependencies: Some(deps.iter().map(|d| (*d).to_string()).collect()),
         row_count: Some(rows),
-        rows_reported: true,
     }
 }
 

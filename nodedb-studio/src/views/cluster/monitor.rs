@@ -235,7 +235,7 @@ pub fn MonitoringTab() -> Element {
                             NodeTable { telemetry: t.clone() }
                             if !history && t.nodes.iter().all(|n| n.cpu_percent.is_none()) {
                                 p { class: "inspector-note",
-                                    "NodeDB 0.7.0 has no statement for CPU, process memory, disk, or network, and keeps no history to chart."
+                                    "NodeDB 0.7.2 has no statement for CPU, process memory, disk, or network, and keeps no history to chart."
                                 }
                             }
                             Budgets { budgets: t.budgets.clone(), node: t.observer.node_id.clone() }

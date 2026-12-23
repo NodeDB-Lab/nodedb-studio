@@ -45,7 +45,7 @@ impl VectorData for NodeDbConnectionService {
         _request: &ProjectionRequest,
     ) -> Result<Projection, StudioError> {
         Err(StudioError::Unsupported {
-            what: "NodeDB 0.7.0 has no statement that samples a vector index".to_string(),
+            what: "NodeDB 0.7.2 has no statement that samples a vector index".to_string(),
         })
     }
 

@@ -28,7 +28,7 @@ fn form(name: &str, partitions: &str, days: &str) -> NewTopic {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_topics_create_publish_and_read_back() {
     const STREAM: &str = "st7_tclash";
     let svc = live().await;

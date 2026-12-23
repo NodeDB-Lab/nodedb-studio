@@ -102,7 +102,7 @@ fn statement(collection: &str, change: &LifecycleChange) -> Result<String, Studi
 
 fn no_late_policy() -> StudioError {
     StudioError::Unsupported {
-        what: "a late-data policy: NodeDB 0.7.0 sets one on a change stream, not on a collection"
+        what: "a late-data policy: NodeDB 0.7.2 sets one on a change stream, not on a collection"
             .to_string(),
     }
 }

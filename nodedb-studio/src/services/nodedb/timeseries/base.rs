@@ -22,7 +22,7 @@ fn no_source(what: &str) -> StudioError {
 
 fn no_backfill() -> StudioError {
     no_source(
-        "backfill jobs: NodeDB 0.7.0 has no backfill statement, job, checkpoint or history. A new rollup folds the stored rows once, and REFRESH folds late ones",
+        "backfill jobs: NodeDB 0.7.2 has no backfill statement, job, checkpoint or history. A new rollup folds the stored rows once, and REFRESH folds late ones",
     )
 }
 
@@ -112,7 +112,7 @@ impl TimeseriesData for NodeDbConnectionService {
         _rollup: &str,
     ) -> Result<Vec<RollupRun>, StudioError> {
         Err(no_source(
-            "a rollup's refresh history: NodeDB 0.7.0 runs REFRESH to its end and keeps no record of it",
+            "a rollup's refresh history: NodeDB 0.7.2 runs REFRESH to its end and keeps no record of it",
         ))
     }
 

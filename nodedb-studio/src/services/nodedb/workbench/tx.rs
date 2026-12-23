@@ -732,7 +732,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_uncommitted_writes_stay_inside_until_rollback() {
             let svc = live().await;
             let t = "studio_probe_w_tx_rb";
@@ -766,7 +766,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_commit_persists() {
             let svc = live().await;
             let t = "studio_probe_w_tx_commit";
@@ -792,7 +792,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_statement_error_fails_until_rollback() {
             let svc = live().await;
             let t = "studio_probe_w_tx_fail";
@@ -834,7 +834,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_ddl_error_fails_the_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_ddl";
@@ -872,7 +872,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_statements_share_one_connection() {
             let svc = live().await;
             let t = "studio_probe_w_tx_one";
@@ -915,7 +915,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_read_only_refuses_writes() {
             let svc = live().await;
             let t = "studio_probe_w_tx_ro";
@@ -961,7 +961,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_connect_waits_for_the_transaction_to_end() {
             let svc = live().await;
             let t = "studio_probe_w_tx_reconnect";
@@ -1026,7 +1026,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_discard_all_fails_the_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_discard";
@@ -1053,7 +1053,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_several_statements_never_move_the_transaction_unseen() {
             use crate::models::workbench::query_plan::ExplainMode;
             let svc = live().await;
@@ -1106,7 +1106,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_rollback_to_a_savepoint_clears_a_failure() {
             let svc = live().await;
             let t = "studio_probe_w_tx_savepoint";
@@ -1159,7 +1159,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_a_typed_commit_on_a_failed_transaction_warns() {
             let svc = live().await;
             let t = "studio_probe_w_tx_warn";
@@ -1207,7 +1207,7 @@ mod tests {
         /// asks the server nothing, so the transaction and its connection
         /// stay, and the next statement runs inside it.
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_a_cancelled_state_read_keeps_the_transaction() {
             use std::future::Future;
             use std::task::Poll;
@@ -1240,7 +1240,7 @@ mod tests {
         /// A save that starts while BEGIN waits on the server refuses the
         /// BEGIN when its answer comes: the save would not be part of it.
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_a_save_that_starts_during_begin_refuses_the_begin() {
             use std::future::Future;
             use std::task::Poll;
@@ -1265,7 +1265,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_tx_a_lost_connection_ends_the_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_lost";
@@ -1338,7 +1338,7 @@ mod tests {
         }
 
         #[tokio::test]
-        #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+        #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
         async fn live_console_and_query_share_one_transaction() {
             let svc = live().await;
             let t = "studio_probe_w_tx_console";

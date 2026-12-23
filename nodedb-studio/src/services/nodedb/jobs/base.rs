@@ -31,7 +31,7 @@ use crate::state::caps::jobs::JobsCaps;
 
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.7.0 {what}"),
+        what: format!("NodeDB 0.7.2 {what}"),
     }
 }
 
@@ -303,7 +303,7 @@ mod tests {
     /// server and Studio's NodeDB dialect must give the same verdict, and
     /// the server's next run must be Studio's.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_jobs_cron_dialect_matches_the_server() {
         let svc = live().await;
         let name = "jb7_cron";
@@ -382,7 +382,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_jobs_create_change_and_read_back() {
         let svc = live().await;
         let name = "jb7_made";
@@ -482,7 +482,7 @@ mod tests {
     /// The server lets a readonly user and a transaction's ROLLBACK leave an
     /// ALTER SCHEDULE in place. Studio refuses both before sending it.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_jobs_changes_are_refused_to_a_reader_and_inside_a_transaction() {
         let admin = live().await;
         let name = "jb7_guard";
@@ -555,7 +555,7 @@ mod tests {
     /// must not act on a same-named object of the database the connection
     /// switched to.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_jobs_an_action_on_another_databases_list_is_refused() {
         use crate::services::connection_service::ConnectionService;
         use crate::services::matview_data::MatViewData;
@@ -615,7 +615,7 @@ mod tests {
     /// Runs come back newest first, finished only, with their errors. A
     /// schedule with no run yet is enabled until it has one, then disabled.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
     async fn live_jobs_history_lists_finished_runs() {
         let svc = live().await;
         let _ = run(&svc, "CREATE COLLECTION jb7_log").await;

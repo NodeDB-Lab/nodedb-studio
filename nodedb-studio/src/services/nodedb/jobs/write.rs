@@ -35,7 +35,7 @@ pub(super) fn create(form: &JobForm) -> Result<(String, String), StudioError> {
         OverlapPolicy::Allow => true,
         OverlapPolicy::Queue => {
             return Err(StudioError::Unsupported {
-                what: "the Queue overlap policy: NodeDB 0.7.0 either skips a run while one is running or runs both".to_string(),
+                what: "the Queue overlap policy: NodeDB 0.7.2 either skips a run while one is running or runs both".to_string(),
             });
         }
     };

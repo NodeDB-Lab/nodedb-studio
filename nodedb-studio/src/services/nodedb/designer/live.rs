@@ -112,7 +112,7 @@ async fn drawn(svc: &NodeDbConnectionService, name: &str) -> Option<DesignCollec
 /// A create over a dropped name destroys the dropped data on 0.7.0. The
 /// Designer's create does not, and the data comes back.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_dropped_collection_is_never_replaced() {
     let name = "studio_probe_ds_gone";
     let svc = live().await;
@@ -159,7 +159,7 @@ async fn live_designer_a_dropped_collection_is_never_replaced() {
 /// Every storage type the form offers, with every field type it offers, a
 /// required field, a check and each index its engine takes.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_each_engine_is_created_and_read_back() {
     let names = [
         "studio_probe_ds_flex",
@@ -241,7 +241,7 @@ async fn live_designer_each_engine_is_created_and_read_back() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_each_index_kind_is_created_and_read_back() {
     const COLS: &str = "id TEXT PRIMARY KEY, t TEXT, v VECTOR(3)";
     let engines = [
@@ -316,7 +316,7 @@ async fn live_designer_each_index_kind_is_created_and_read_back() {
 
 /// A text that can be null takes a full-text index.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_nullable_text_takes_a_full_text_index() {
     let name = "studio_probe_ds_null";
     let svc = live().await;
@@ -336,7 +336,7 @@ async fn live_designer_a_nullable_text_takes_a_full_text_index() {
 /// A view is listed with the collections. It is not one the Designer
 /// draws, and its name is taken.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_materialized_view_is_not_a_collection() {
     let [source, view] = ["studio_probe_ds_src", "studio_probe_ds_mv"];
     let svc = live().await;
@@ -358,7 +358,7 @@ async fn live_designer_a_materialized_view_is_not_a_collection() {
 
 /// A refusal in the middle: what ran stays applied, the rest stays staged.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_an_apply_stops_at_the_first_error() {
     let [first, gone, last] = [
         "studio_probe_ds_s_first",
@@ -419,7 +419,7 @@ fn index_names(kind: &ChangeKind) -> Vec<String> {
 /// A statement in the middle that the server refuses when it runs: nothing
 /// of the change exists, and the same change applies once the cause is gone.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_change_the_server_refuses_leaves_nothing() {
     let [name, other] = ["studio_probe_ds_half", "studio_probe_ds_half_o"];
     let svc = live().await;
@@ -463,10 +463,12 @@ async fn live_designer_a_change_the_server_refuses_leaves_nothing() {
     purge(&svc, &[name, other]).await;
 }
 
-/// An error at COMMIT: the report says what the catalog shows, and claims
-/// neither that nothing landed nor that Studio made it.
+/// Another session takes the name before the COMMIT, with rows the unique
+/// index refuses. NodeDB 0.7.2 accepts the COMMIT, then refuses each write to
+/// the indexed collection. An error in that place makes the report say what the
+/// catalog shows, and claim neither that nothing landed nor that Studio made it.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_an_error_at_commit_reports_the_catalog() {
     let name = "studio_probe_ds_late";
     let svc = live().await;
@@ -489,13 +491,22 @@ async fn live_designer_an_error_at_commit_reports_the_catalog() {
         )
         .await;
     }
-    let sent = own.execute_sql("COMMIT;").await.map(|_| ());
-    let e = sent.as_ref().expect_err("an error at COMMIT").to_string();
+    own.execute_sql("COMMIT;").await.expect("accepted");
+    let told = outcome(&s.client, &change, Ok(())).await;
+    assert_eq!(told, Ok(()), "the catalog lists every part");
+    let kept = rows(&svc, &format!("SELECT id FROM {name}")).await;
+    assert_eq!(kept.len(), 2, "the other session's rows stay: {kept:?}");
+    // A failure here means the server builds or refuses the index now.
+    let late = format!(
+        "INSERT INTO {name} (id, body, code) VALUES ('00000000-0000-0000-0000-000000000003', 'b', 'y')"
+    );
+    let sent = s.client.query(&late).await.map(|_| ());
+    let e = sent.as_ref().expect_err("no write lands").to_string();
     println!("{text}\n-> {e}");
     let why = outcome(&s.client, &change, sent).await.expect_err("told");
     println!("-> {why}");
     let parts = index_names(&change);
-    assert!(why.contains("duplicate value"), "{why}");
+    assert!(why.contains("NodeDB answered with an error"), "{why}");
     let all = format!(
         "The catalog shows collection {name}, check chk_{name}_1, index {}, index {}.",
         parts[0], parts[1]
@@ -503,10 +514,6 @@ async fn live_designer_an_error_at_commit_reports_the_catalog() {
     assert!(why.contains(&all), "{why}");
     let weak = format!("{} can accept duplicates", parts[0]);
     assert!(why.contains(&weak), "{why}");
-    // The unique index is listed, and it enforces nothing.
-    for id in [3, 4] {
-        run(&svc, &format!("INSERT INTO {name} (id, body, code) VALUES ('00000000-0000-0000-0000-00000000000{id}', 'b', 'y')")).await;
-    }
     // A part that is not there is named.
     run(&svc, &format!("DROP INDEX {}", parts[1])).await;
     let why = outcome(&s.client, &change, Ok(())).await.expect_err("told");
@@ -517,7 +524,7 @@ async fn live_designer_an_error_at_commit_reports_the_catalog() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_stale_revision_sends_nothing() {
     let [wanted, other] = ["studio_probe_ds_stale", "studio_probe_ds_stale_o"];
     let svc = live().await;
@@ -560,7 +567,7 @@ async fn live_designer_a_stale_revision_sends_nothing() {
 /// Studio shows the role and does not judge it: the server's refusal is in
 /// the report.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_role_the_server_refuses_reaches_the_report() {
     let name = "studio_probe_ds_owned";
     let admin = live().await;
@@ -650,7 +657,7 @@ async fn lossy(hangs: bool) -> (String, Arc<AtomicU32>) {
 /// The server ran the statement and its answer got lost. It goes out once,
 /// and the report does not call it an error of the server.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_lost_answer_is_unknown_and_nothing_is_sent_twice() {
     let [held, made] = ["studio_probe_ds_lost", "studio_probe_ds_lost_c"];
     for hangs in [false, true] {
@@ -704,7 +711,7 @@ async fn live_designer_a_lost_answer_is_unknown_and_nothing_is_sent_twice() {
 /// Another session's plain index under the name of a staged unique one: the
 /// catalog lists both the same way, and Studio does not say they are.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_a_plain_index_is_not_called_the_unique_one() {
     let name = "studio_probe_ds_plain";
     let svc = live().await;
@@ -740,7 +747,7 @@ async fn live_designer_a_plain_index_is_not_called_the_unique_one() {
 /// What is staged on a collection the catalog holds stays when the change
 /// that creates it is discarded.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_discarding_a_create_keeps_the_index_on_what_exists() {
     let name = "studio_probe_ds_keep";
     let svc = live().await;
@@ -769,7 +776,7 @@ async fn live_designer_discarding_a_create_keeps_the_index_on_what_exists() {
 /// A name another person took since the staging: Studio does not say their
 /// collection is this change, and gives no statement to run on it.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_designer_another_persons_collection_is_not_this_change() {
     let name = "studio_probe_ds_theirs";
     let svc = live().await;

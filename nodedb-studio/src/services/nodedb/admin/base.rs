@@ -29,7 +29,7 @@ use crate::services::nodedb::sql::ident;
 /// A typed error for something NodeDB 0.7.0 cannot supply.
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.7.0 {what}"),
+        what: format!("NodeDB 0.7.2 {what}"),
     }
 }
 
@@ -587,7 +587,7 @@ mod tests {
         ));
         let e = svc.credentials().await.expect_err("no credentials");
         assert!(matches!(e, StudioError::Unsupported { .. }), "{e:?}");
-        assert!(e.to_string().contains("0.7.0"), "{e}");
+        assert!(e.to_string().contains("0.7.2"), "{e}");
     }
 
     #[tokio::test]

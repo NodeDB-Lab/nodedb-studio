@@ -17,8 +17,8 @@ homepage = "https://nodedb.dev"
 # Internal NodeDB crates. The `native` feature enables the client transport
 # that `services/nodedb` uses to reach a server. It adds a TLS and C-toolchain
 # build tree (tokio-rustls, aws-lc-rs, cmake).
-nodedb-client = { version = "0.7", features = ["native"] }
-nodedb-types = "0.7"
+nodedb-client = { version = "0.7.2", features = ["native"] }
+nodedb-types = "0.7.2"
 # Async
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

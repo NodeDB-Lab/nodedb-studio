@@ -18,7 +18,7 @@ use crate::services::nodedb::cluster::decode::{self, Seen};
 /// A typed error for something NodeDB 0.7.0 cannot do.
 fn unavailable(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("NodeDB 0.7.0 {what}"),
+        what: format!("NodeDB 0.7.2 {what}"),
     }
 }
 
@@ -294,7 +294,7 @@ mod tests {
     /// member, the observer named, node state and circuit apart, and the
     /// observer's own groups.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 cluster: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 cluster: see `live`"]
     async fn live_cluster_members_and_groups_are_one_nodes_view() {
         let svc = live().await;
         let members = svc.cluster_members().await.expect("members");
@@ -354,7 +354,7 @@ mod tests {
     /// `NODEDB_PROBE_ADDR_2` names one, sees the same members from its own
     /// place.
     #[tokio::test]
-    #[ignore = "needs a live NodeDB 0.7.0 cluster: see `live`"]
+    #[ignore = "needs a live NodeDB 0.7.2 cluster: see `live`"]
     async fn live_cluster_placement_and_telemetry_are_point_in_time() {
         let svc = live().await;
         let p = svc.placement().await.expect("placement");

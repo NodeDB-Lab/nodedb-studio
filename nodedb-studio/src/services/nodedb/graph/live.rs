@@ -62,7 +62,7 @@ fn nodes(g: &GraphResult) -> Vec<&str> {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_lists_the_graphs_with_their_labels() {
     let svc = live().await;
     let name = "studio_probe_g_list";
@@ -75,7 +75,7 @@ async fn live_graph_lists_the_graphs_with_their_labels() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_cypher_draws_exactly_the_matches() {
     let svc = live().await;
     let name = "studio_probe_g_match";
@@ -134,7 +134,7 @@ async fn live_graph_cypher_draws_exactly_the_matches() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_expand_reads_neighbors_both_ways() {
     let svc = live().await;
     let name = "studio_probe_g_expand";
@@ -177,7 +177,7 @@ async fn live_graph_expand_reads_neighbors_both_ways() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_find_paths_goes_to_the_target() {
     let svc = live().await;
     let name = "studio_probe_g_path";
@@ -220,7 +220,7 @@ async fn live_graph_find_paths_goes_to_the_target() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_a_missing_graph_is_an_error_not_an_empty_result() {
     let svc = live().await;
     let name = "studio_probe_g_dropped";
@@ -249,7 +249,7 @@ async fn live_graph_a_missing_graph_is_an_error_not_an_empty_result() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_labels_turns_opposite_edges_and_loops() {
     let svc = live().await;
     let name = "studio_probe_g_shapes";
@@ -311,7 +311,7 @@ async fn live_graph_labels_turns_opposite_edges_and_loops() {
 /// `v` on three records: a text, a whole number an `f64` rounds, and a
 /// boolean. Each has one edge to `end`.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_a_filter_finds_what_was_typed() {
     let svc = live().await;
     let name = "studio_probe_g_filter";
@@ -352,7 +352,7 @@ async fn live_graph_a_filter_finds_what_was_typed() {
 /// server's parser still reads it. A record that holds each text proves the
 /// parser takes it whole: the query finds that record and no other.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_graph_typed_text_is_only_a_value() {
     let svc = live().await;
     let name = "studio_probe_g_text";

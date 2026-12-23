@@ -186,7 +186,7 @@ impl GraphData for NodeDbConnectionService {
 
 fn no_rag() -> StudioError {
     StudioError::Unsupported {
-        what: "GraphRAG: NodeDB 0.7.0 searches by a vector and cannot make one from a question"
+        what: "GraphRAG: NodeDB 0.7.2 searches by a vector and cannot make one from a question"
             .to_string(),
     }
 }

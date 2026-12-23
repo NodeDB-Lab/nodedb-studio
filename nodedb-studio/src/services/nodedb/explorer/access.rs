@@ -34,7 +34,7 @@ fn undetermined(roles: &str) -> StudioError {
     StudioError::Unsupported {
         what: format!(
             "reading the session's rights: roles `{roles}` include a role whose \
-             permissions NodeDB 0.7.0 does not report to a non-superuser"
+             permissions NodeDB 0.7.2 does not report to a non-superuser"
         ),
     }
 }
