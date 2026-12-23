@@ -1,0 +1,13 @@
+# Read by `dx bundle`, which scripts/package.sh runs. `cargo run` ignores it.
+
+[bundle]
+# macOS ties permissions and app state to this. Do not change it.
+identifier = "dev.nodedb.studio"
+publisher = "Biz Impulse Solutions Sdn. Bhd."
+copyright = "Copyright 2026 Biz Impulse Solutions Sdn. Bhd. and the NodeDB contributors"
+category = "DeveloperTool"
+short_description = "Desktop client for NodeDB"
+icon = ["icons/icon.icns", "icons/icon.png"]
+
+[bundle.macos]
+minimum_system_version = "11.0"
