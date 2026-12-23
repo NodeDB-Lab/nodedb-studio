@@ -710,3 +710,30 @@ fn every_table_class_has_a_style() {
     }
     assert!(tables > 0, "no table under {SCANNED_ROOTS:?}");
 }
+
+/// WebKit paints a bare `select` white, so its text cannot be read in the dark
+/// theme. `select native` is the shared style that turns that off.
+#[test]
+fn every_select_has_the_native_style() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for root in SCANNED_ROOTS {
+        collect_rs_files(&manifest_dir.join(root), &mut files);
+    }
+    let mut selects = 0;
+    for file in &files {
+        let source = fs::read_to_string(file).expect("a source file reads");
+        for part in source.split(" select {").skip(1) {
+            selects += 1;
+            let class = part.split("class: ").nth(1).unwrap_or_default();
+            let class = class.lines().next().unwrap_or_default();
+            assert!(
+                class.contains("\"select native"),
+                "{}: a select has no `select native` class:{}",
+                file.display(),
+                part.lines().take(4).collect::<Vec<_>>().join("\n")
+            );
+        }
+    }
+    assert!(selects > 0, "no select under {SCANNED_ROOTS:?}");
+}

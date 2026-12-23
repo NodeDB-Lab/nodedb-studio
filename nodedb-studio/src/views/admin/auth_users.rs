@@ -128,7 +128,7 @@ pub fn AuthUsersTab() -> Element {
                             oninput: move |e| ui.write().search_email = e.value(),
                         }
                         select {
-                            class: "input",
+                            class: "select native",
                             value: "{u.status_filter}",
                             "aria-label": "Filter users by status",
                             onchange: move |e| ui.write().status_filter = e.value(),
