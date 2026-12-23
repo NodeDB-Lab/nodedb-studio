@@ -573,3 +573,92 @@ fn a_resource_reads_its_epoch_through_a_memo() {
         found.join("\n")
     );
 }
+
+/// Uses of a page's own `use_signal` inside a `spawn_forever` task, as
+/// `line : name`. `try_read` and `try_write` answer for a dropped signal.
+fn page_signals_in_tasks(source: &str) -> Vec<String> {
+    let code: String = source
+        .lines()
+        .map(|l| format!("{}\n", code_part(l)))
+        .collect();
+    let names: Vec<&str> = code
+        .lines()
+        .filter_map(|l| {
+            let (left, right) = l.trim().strip_prefix("let ")?.split_once('=')?;
+            let name = left.trim().trim_start_matches("mut ").split(':').next()?;
+            right.trim().starts_with("use_signal(").then(|| name.trim())
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (at, call) in code.match_indices("spawn_forever(") {
+        let mut depth = 1;
+        let start = at + call.len();
+        let end = code[start..]
+            .find(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(code.len(), |n| start + n);
+        let task = &code[start..end];
+        for name in &names {
+            for (i, _) in task.match_indices(name) {
+                let before = task[..i].chars().next_back();
+                let after = task[i + name.len()..].trim_start();
+                let whole = !before.is_some_and(|c| c.is_alphanumeric() || "_.".contains(c));
+                let used = [".set(", ".write()", ".read()", ".peek()", "()", "+= "]
+                    .iter()
+                    .any(|u| after.starts_with(u));
+                if whole && used {
+                    let line = code[..start + i].matches('\n').count() + 1;
+                    found.push(format!("{line} : {name}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// No page signal in a `spawn_forever` task.
+///
+/// The task outlives the page. When the user leaves before the answer, the
+/// page's signals are dropped, and `set`, `write`, `read` or `peek` on one
+/// panics: the answer is lost, and with it a secret the server shows once.
+/// Keep what the task writes in root-scope state (`state/`), or use
+/// `try_write` when losing the write is fine.
+#[test]
+fn a_task_never_uses_a_signal_of_its_page() {
+    let bad = "let mut minted = use_signal(|| None);\nspawn_forever(async move {\n  let r = f(1).await;\n  minted.set(r);\n});";
+    assert_eq!(page_signals_in_tasks(bad), ["4 : minted"]);
+    for good in [
+        "let mut minted = use_signal(|| None);\nspawn_forever(async move { f().await });\nminted.set(None);",
+        "let mut m = use_signal(|| 0);\nspawn_forever(async move { if let Ok(mut w) = m.try_write() { *w = 1; } });",
+        "let mut ui = use_context::<Ui>();\nspawn_forever(async move { ui.set(1); });",
+    ] {
+        assert!(page_signals_in_tasks(good).is_empty(), "{good}");
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for root in SCANNED_ROOTS {
+        collect_rs_files(&manifest_dir.join(root), &mut files);
+    }
+    assert!(!files.is_empty(), "no .rs files under {SCANNED_ROOTS:?}");
+    let mut violations: Vec<String> = Vec::new();
+    for file in &files {
+        let source = fs::read_to_string(file).expect("a source file reads");
+        for hit in page_signals_in_tasks(&source) {
+            violations.push(format!("{}:{hit}", file.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "found {} page signal(s) inside spawn_forever. The page can be gone when the task \
+         writes, and that panics. Move them to root-scope state:\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}

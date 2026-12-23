@@ -142,6 +142,10 @@ Rules from bugs found on a real server. The build checks the ones that name a te
   empty the others.
 - **A task that outlives its dialog or form** checks that the same form is
   still open before it writes there.
+- **A `spawn_forever` task never uses a `use_signal` of its page**, which can be
+  gone by then. It writes to root-scope state (`tests/seam_discipline.rs`).
+- **A grant or token goes only to the server that issued it**
+  (`services/nodedb/auth/tests.rs`).
 - **No `.await` between a session swap and the return of `connect`.**
 - **A secret travels in `Secret`** (`models/admin/password.rs`), never in a
   `String` that a derived `Debug` prints (`tests/seam_discipline.rs`).
