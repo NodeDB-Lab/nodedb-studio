@@ -13,7 +13,7 @@ use crate::services::nodedb::feeds::decode;
 
 fn no_source(what: &str) -> StudioError {
     StudioError::Unsupported {
-        what: format!("{what}: NodeDB 0.7.0 has no statement for it."),
+        what: format!("{what}: NodeDB 0.7.2 has no statement for it."),
     }
 }
 

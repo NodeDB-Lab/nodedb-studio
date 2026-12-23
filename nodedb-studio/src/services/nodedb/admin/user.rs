@@ -115,7 +115,7 @@ pub(in crate::services::nodedb) fn plan_create(
         PrincipalKind::User => {}
         PrincipalKind::ServiceAccount => {
             return fail(
-                "Studio does not create service accounts on NodeDB 0.7.0: the server lists none, so Studio could not show or check one."
+                "Studio does not create service accounts on NodeDB 0.7.2: the server lists none, so Studio could not show or check one."
                     .to_string(),
             );
         }

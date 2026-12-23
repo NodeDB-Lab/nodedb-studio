@@ -74,7 +74,7 @@ fn points(r: &crate::models::timeseries::ExploreResult) -> Vec<(i64, Option<f64>
 const C: &str = "studio_probe_t_chart";
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_catalog_reads_the_engine_and_the_time_key() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -127,7 +127,7 @@ async fn live_timeseries_catalog_reads_the_engine_and_the_time_key() {
 /// Every aggregate against the four seeded rows, worked by hand. A column
 /// the server silently dropped would fail the read, not show nothing.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_chart_reads_each_aggregate_by_name() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -174,7 +174,7 @@ async fn live_timeseries_chart_reads_each_aggregate_by_name() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_chart_groups_and_filters_by_bound_values() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -196,7 +196,7 @@ async fn live_timeseries_chart_groups_and_filters_by_bound_values() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_an_empty_range_is_empty_and_a_wide_one_is_refused() {
     let svc = live().await;
     seed(&svc, C).await;
@@ -225,7 +225,7 @@ async fn live_timeseries_an_empty_range_is_empty_and_a_wide_one_is_refused() {
 /// Shapes near the safe one, read by the decoder of the safe one: NodeDB
 /// 0.7.0 refuses some and answers others wrong, and none reads as data.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_timeseries_the_silently_wrong_shapes_fail_the_decoder() {
     let svc = live().await;
     seed(&svc, C).await;

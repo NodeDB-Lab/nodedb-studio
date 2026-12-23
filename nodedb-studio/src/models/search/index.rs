@@ -34,7 +34,7 @@ pub enum IndexState {
         not(test),
         expect(
             dead_code,
-            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.0 reports no index state"
+            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.2 reports no index state"
         )
     )]
     Building,
@@ -42,7 +42,7 @@ pub enum IndexState {
         not(test),
         expect(
             dead_code,
-            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.0 reports no index state"
+            reason = "no backend reports it: the fixtures are ready, and NodeDB 0.7.2 reports no index state"
         )
     )]
     Error,
@@ -154,7 +154,7 @@ pub enum RunState {
         not(test),
         expect(
             dead_code,
-            reason = "no backend reports a running build: the fixtures hold none, and NodeDB 0.7.0 tracks no builds"
+            reason = "no backend reports a running build: the fixtures hold none, and NodeDB 0.7.2 tracks no builds"
         )
     )]
     Running,

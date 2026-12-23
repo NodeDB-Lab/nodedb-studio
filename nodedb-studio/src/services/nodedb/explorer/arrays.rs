@@ -12,7 +12,7 @@ use crate::services::error::StudioError;
 pub(in crate::services::nodedb) fn no_array_source(array: &str) -> StudioError {
     StudioError::Unsupported {
         what: format!(
-            "describing array `{array}`: NodeDB 0.7.0 has no statement that reports an array's dimensions, extents or attributes"
+            "describing array `{array}`: NodeDB 0.7.2 has no statement that reports an array's dimensions, extents or attributes"
         ),
     }
 }

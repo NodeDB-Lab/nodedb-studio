@@ -18,8 +18,8 @@ use crate::views::admin::tasks;
 use crate::views::events::common::{FormField, InfoTip};
 
 /// What the editor shows for a field NodeDB 0.7.0 does not report.
-const FILTER_NOT_REPORTED: &str = "Filter text not reported by NodeDB 0.7.0";
-const ROLE_NOT_REPORTED: &str = "Role not reported by NodeDB 0.7.0";
+const FILTER_NOT_REPORTED: &str = "Filter text not reported by NodeDB 0.7.2";
+const ROLE_NOT_REPORTED: &str = "Role not reported by NodeDB 0.7.2";
 
 /// Lay `f` over the draft being edited and keep the result.
 fn update(mut ui: Signal<PolicyUi>, base: &PolicyDraft, f: impl FnOnce(&mut PolicyDraft)) {

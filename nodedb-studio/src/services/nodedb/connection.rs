@@ -316,7 +316,7 @@ impl ConnectionService for NodeDbConnectionService {
                 backups: false,
                 config: false,
                 credentials: false,
-                // A parse error: 0.7.0 has no EXPLAIN ANALYZE.
+                // The server plans the statement and measures nothing.
                 explain_analyze: false,
                 timeseries_caps: crate::state::caps::timeseries::TimeseriesCaps::nodedb_0_7(),
                 // Search and index status, as 0.7.0 serves them.

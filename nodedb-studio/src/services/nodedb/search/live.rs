@@ -77,7 +77,7 @@ fn ids(r: &SearchResult) -> Vec<&str> {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_setup_lists_collections_with_and_without_an_index() {
     let svc = live().await;
     seed(&svc).await;
@@ -100,7 +100,7 @@ async fn live_search_setup_lists_collections_with_and_without_an_index() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_indexes_lists_full_text_indexes() {
     let svc = live().await;
     seed(&svc).await;
@@ -123,7 +123,7 @@ async fn live_search_indexes_lists_full_text_indexes() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_keyword_ranks_by_bm25() {
     let svc = live().await;
     seed(&svc).await;
@@ -193,7 +193,7 @@ async fn live_search_keyword_ranks_by_bm25() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_without_an_index_is_an_error_never_no_rows() {
     let svc = live().await;
     seed(&svc).await;
@@ -219,7 +219,7 @@ async fn live_search_without_an_index_is_an_error_never_no_rows() {
 /// The query reaches the server as `$1`: quotes, a semicolon, a backslash
 /// and comment markers are text to match, and nothing else runs.
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_text_cannot_change_the_statement() {
     let svc = live().await;
     seed(&svc).await;
@@ -250,7 +250,7 @@ async fn live_search_text_cannot_change_the_statement() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_create_index_makes_a_collection_searchable() {
     let svc = live().await;
     seed(&svc).await;
@@ -305,7 +305,7 @@ async fn live_search_create_index_makes_a_collection_searchable() {
 }
 
 #[tokio::test]
-#[ignore = "needs a live NodeDB 0.7.0 server: see `live`"]
+#[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
 async fn live_search_reindex_starts_and_search_keeps_answering() {
     let svc = live().await;
     seed(&svc).await;

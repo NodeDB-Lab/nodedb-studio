@@ -224,3 +224,60 @@ impl PushData for NodeDbConnectionService {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::nodedb::service::live;
+
+    fn to(target: TestPushTarget) -> TestPushRequest {
+        TestPushRequest {
+            target,
+            title: "it's a title".into(),
+            body: "body".into(),
+            data_json: None,
+        }
+    }
+
+    /// A server with no provider: each read is empty, and nothing reaches FCM.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
+    async fn live_push_without_a_provider() {
+        let svc = live().await;
+        assert!(probe_push(&svc.client(None).expect("a client")).await);
+        let provider = svc.get_fcm_provider().await.expect("no provider");
+        assert!(!provider.configured, "{provider:?}");
+
+        // The values travel as parameters, a quote included.
+        let nobody = "o'brien' OR '1'='1";
+        let devices = svc.list_push_devices(Some(nobody.into()), 5).await;
+        assert!(devices.expect("devices").is_empty());
+        let deliveries = svc.list_push_deliveries(Some("failed".into()), 5).await;
+        assert!(deliveries.expect("deliveries").is_empty());
+        assert_eq!(svc.replay_push_dlq(Some(10)).await.expect("requeues"), 0);
+
+        let sent = svc.send_test_push(to(TestPushTarget::User(nobody.into())));
+        let sent = sent.await.expect("an outcome");
+        assert_eq!(sent.status, "no_devices");
+        assert_eq!(sent.error_code.as_deref(), Some("NO_ACTIVE_DEVICE"));
+        let sent = svc.send_test_push(to(TestPushTarget::Token("tok".into())));
+        let e = sent.await.expect_err("no provider").to_string();
+        assert!(e.contains("not configured"), "{e}");
+    }
+
+    /// The server checks the shape of the account before it calls Google.
+    #[tokio::test]
+    #[ignore = "needs a live NodeDB 0.7.2 server: see `live`"]
+    async fn live_push_a_refused_service_account_is_not_repeated() {
+        let svc = live().await;
+        let json = r#"{"private_key":"DO-NOT-REPEAT"}"#;
+        let e = svc
+            .put_fcm_provider(Secret::new(json.to_string()))
+            .await
+            .expect_err("no project_id");
+        let shown = format!("{e} {e:?}");
+        assert!(shown.contains("project_id"), "{shown}");
+        assert!(!shown.contains("DO-NOT-REPEAT"), "{shown}");
+        assert!(!svc.get_fcm_provider().await.expect("reads").configured);
+    }
+}

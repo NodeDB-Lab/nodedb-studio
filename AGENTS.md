@@ -18,7 +18,7 @@ NodeDB Studio is a **desktop GUI client for NodeDB**, built in Rust with
   Views reach the backend only through `Rc<dyn Backend>` (`services/backend.rs`),
   composed of per-domain async traits (`services/*_data.rs`). Today
   `services/mock/` serves hardcoded data; `services/nodedb/` is the client-backed
-  backend. It serves every screen Studio shows on NodeDB 0.7.0, and the
+  backend. It serves every screen Studio shows on NodeDB 0.7.2, and the
   capability flags in `state/caps/` hide the rest.
 - **Serialization**: `sonic_rs` for any runtime JSON (display), `serde` derive on
   models. The wire format to the server is the client's concern (MessagePack).
@@ -79,7 +79,7 @@ binary counts as a `dx` bundle and loads no stylesheet. Scenes live in
 
 ## Backends
 
-The real backend is the default and needs a NodeDB 0.7.0 server. The screenshot
+The real backend is the default and needs a NodeDB 0.7.2 server. The screenshot
 scenes, and every test that mounts `App`, use the mock: put `BackendKind::Mock` in the root context.
 
 Run the app on the mock's sample data, with no server:
@@ -109,7 +109,7 @@ through `read_shelf` and change them through `change_shelf`, which locks the fil
 The console history is never written. Files a user already has must keep reading:
 `library_v1.json` is the first format, and a test reads it.
 
-The live tests are `#[ignore]` and need a NodeDB 0.7.0 server:
+The live tests are `#[ignore]` and need a NodeDB 0.7.2 server:
 
 ```bash
 NODEDB_PROBE_ADDR=host:port NODEDB_PROBE_USER=... NODEDB_PROBE_PASSWORD=... \

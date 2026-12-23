@@ -44,7 +44,7 @@ pub(in crate::services::nodedb) struct Guarded {
 /// entry. A strict or schemaless collection stores them as written.
 // ponytail: lift this refusal when `live_explorer_bytes_round_trip_outside_key_value`
 // finds key-value bytes stored as written.
-const NO_KV_BYTES: &str = "NodeDB 0.7.0 stores bytes in a key-value entry as text, so they would read back changed. Studio does not write bytes there.";
+const NO_KV_BYTES: &str = "NodeDB 0.7.2 stores bytes in a key-value entry as text, so they would read back changed. Studio does not write bytes there.";
 
 /// The first value in `value`, itself included, that `hit` picks, searched
 /// through arrays, sets and object fields.
