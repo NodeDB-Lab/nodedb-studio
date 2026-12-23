@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use nodedb_types::{NdbDateTime, Value};
 
-use crate::models::records::json::{compact, decimal_text, from_json, normalize, pretty};
+use crate::models::records::json::{
+    compact, decimal_text, from_json, normalize, parse_object, pretty,
+};
 use crate::models::schema::{FieldType, SchemaField};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +196,21 @@ pub fn input_text(value: Option<&Value>, ty: &FieldType) -> String {
     }
 }
 
+/// What the form input of `field` shows: the text as typed while it still
+/// means `value`, else `value`. Writing the stored form back between two keys
+/// turns `15` into `1.05`, because `1` is stored as `1.0`.
+pub fn shown_text(typed: Option<&str>, value: &str, field: &SchemaField) -> String {
+    let means_value = |typed: &&str| {
+        let fields = std::slice::from_ref(field);
+        set_field("{}", fields, &field.name, typed)
+            .and_then(|text| parse_object(&text, fields))
+            .is_ok_and(|record| {
+                input_text(entries(&record).get(&field.name).copied(), &field.ty) == value
+            })
+    };
+    typed.filter(means_value).unwrap_or(value).to_string()
+}
+
 /// Sets one field from form input text and returns the new editor text.
 /// An empty input removes an optional field.
 pub fn set_field(
@@ -202,7 +219,7 @@ pub fn set_field(
     name: &str,
     input: &str,
 ) -> Result<String, crate::models::records::json::JsonError> {
-    let Value::Object(mut map) = crate::models::records::json::parse_object(text, fields)? else {
+    let Value::Object(mut map) = parse_object(text, fields)? else {
         return Ok(text.to_string());
     };
     let ty = fields.iter().find(|f| f.name == name).map(|f| f.ty);
@@ -218,8 +235,11 @@ pub fn set_field(
             Some(FieldType::Float64) => input
                 .trim()
                 .parse::<f64>()
+                .ok()
+                // JSON has no infinity: `inf` and `1e999` would store null.
+                .filter(|n| n.is_finite())
                 .map(Value::Float)
-                .unwrap_or_else(|_| Value::String(input.to_string())),
+                .unwrap_or_else(|| Value::String(input.to_string())),
             Some(FieldType::Bool) => match input.trim() {
                 "true" => Value::Bool(true),
                 "false" => Value::Bool(false),
@@ -358,6 +378,68 @@ mod tests {
     fn a_flexible_schema_accepts_anything() {
         let fields = [f("id", FieldType::String { max: None }, true)];
         assert!(violations(false, &fields, &obj(vec![("x", Value::Null)])).is_empty());
+    }
+
+    /// Types `keys` one at a time into the form input of a field, each after
+    /// the text the input shows. Returns the shown text and the record.
+    fn type_into(ty: FieldType, keys: &str) -> (String, Value) {
+        let fields = [f("x", ty, false)];
+        let mut text = "{}".to_string();
+        let mut shown = String::new();
+        for key in keys.chars() {
+            shown.push(key);
+            text = set_field(&text, &fields, "x", &shown).expect("edits");
+            let record = parse_object(&text, &fields).expect("parses");
+            let value = input_text(entries(&record).get(&"x".to_string()).copied(), &ty);
+            shown = shown_text(Some(&shown), &value, &fields[0]);
+        }
+        (shown, parse_object(&text, &fields).expect("parses"))
+    }
+
+    #[test]
+    fn a_form_input_keeps_what_is_typed() {
+        let money = FieldType::Decimal {
+            precision: Some(10),
+            scale: Some(2),
+        };
+        for (ty, keys, stored) in [
+            (FieldType::Float64, "15", "15.0"),
+            (FieldType::Float64, "1.05", "1.05"),
+            (FieldType::Float64, "-0.5", "-0.5"),
+            (FieldType::Float64, "1e3", "1000.0"),
+            (money, "15", "15.00"),
+            (money, "12.5", "12.50"),
+            (money, ".5", "0.50"),
+            (FieldType::Int64, "007", "7"),
+            (
+                FieldType::Timestamp,
+                "2026-06-13T12:41:02Z",
+                "2026-06-13T12:41:02Z",
+            ),
+        ] {
+            let (shown, record) = type_into(ty, keys);
+            assert_eq!(shown, keys, "{ty:?}");
+            let value = input_text(entries(&record).get(&"x".to_string()).copied(), &ty);
+            assert_eq!(value, stored, "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_value_from_elsewhere_replaces_the_typed_text() {
+        let field = f("x", FieldType::Float64, false);
+        assert_eq!(shown_text(Some("15"), "15.0", &field), "15");
+        assert_eq!(shown_text(Some("15"), "20.0", &field), "20.0");
+        assert_eq!(shown_text(None, "15.0", &field), "15.0");
+    }
+
+    #[test]
+    fn a_number_json_cannot_hold_is_rejected_not_dropped() {
+        for keys in ["inf", "1e999"] {
+            let (shown, record) = type_into(FieldType::Float64, keys);
+            assert_eq!(shown, keys);
+            let fields = [f("x", FieldType::Float64, false)];
+            assert_eq!(violations(true, &fields, &record).len(), 1, "{keys}");
+        }
     }
 
     #[test]

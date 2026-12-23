@@ -84,13 +84,13 @@ pub fn from_json(value: Value) -> Value {
 
 /// `text` as a decimal the editor can show bare: plain decimal digits that
 /// read back from the JSON number (an `f64`) as the same text at `scale`.
-/// Any other decimal shows quoted, so it reads back exact.
+/// Any other decimal shows quoted, so it reads back exact. That includes one
+/// JSON has no number for, such as a half-typed `12.`.
 fn bare_decimal(text: &str, scale: Option<u8>) -> bool {
     let Some(exact) = decimal_text(text, scale) else {
         return false;
     };
-    text.trim()
-        .parse::<f64>()
+    sonic_rs::from_str::<f64>(text.trim())
         .ok()
         .and_then(|n| decimal_text(&n.to_string(), scale))
         .is_some_and(|back| back == exact)

@@ -3,9 +3,9 @@
 use dioxus::prelude::*;
 use nodedb_types::Value;
 
-use crate::models::records::check::{input_text, set_field};
+use crate::models::records::check::{input_text, set_field, shown_text};
 use crate::models::records::json::parse_object;
-use crate::models::schema::FieldType;
+use crate::models::schema::{FieldType, SchemaField};
 use crate::state::record_editor::{EditorMode, EditorTab, RecordEditor, Stage};
 
 /// The JSON text with line numbers and colors. The textarea sits over a
@@ -48,12 +48,13 @@ pub fn JsonEditor(text: String, locked: bool, on_input: EventHandler<String>) ->
 /// One form control for a field.
 #[component]
 fn FieldControl(
-    name: String,
-    ty: FieldType,
+    field: SchemaField,
     value: String,
     locked: bool,
     on_input: EventHandler<String>,
 ) -> Element {
+    let mut typed = use_signal(|| None::<String>);
+    let SchemaField { name, ty, .. } = &field;
     match ty {
         FieldType::Bool => rsx! {
             input {
@@ -91,8 +92,11 @@ fn FieldControl(
                 class: if ty.numeric() { "input mono" } else { "input" },
                 inputmode: if ty.numeric() { "decimal" } else { "text" },
                 readonly: locked,
-                value: "{value}",
-                oninput: move |e| on_input.call(e.value()),
+                value: shown_text(typed.read().as_deref(), &value, &field),
+                oninput: move |e| {
+                    typed.set(Some(e.value()));
+                    on_input.call(e.value());
+                },
             }
         },
     }
@@ -129,8 +133,7 @@ pub fn FormEditor(editor: Signal<Option<RecordEditor>>) -> Element {
                                 span { class: "field-hint", "{f.ty.label()}" }
                             }
                             FieldControl {
-                                name: f.name.clone(),
-                                ty: f.ty,
+                                field: f.clone(),
                                 value,
                                 locked: locked || fixed,
                                 on_input: move |text: String| {
