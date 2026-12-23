@@ -89,6 +89,15 @@ Run the tests with `cargo nextest run`, not `cargo test`. Run fmt, clippy, and n
 
 Start the app through `cargo run`. Dioxus loads `asset!` stylesheets from the source tree only when `CARGO_MANIFEST_DIR` is set. A bare binary counts as a `dx` bundle and loads no stylesheet.
 
+### Install as a macOS app
+
+```bash
+cargo install dioxus-cli --version 0.7.9 --locked   # once; the version of `dioxus` in Cargo.lock
+scripts/package.sh                                  # writes the app and a .dmg to target/package
+```
+
+Open the `.dmg` and drag NodeDB Studio to Applications. The app is not signed with an Apple Developer certificate yet, so macOS blocks it on a Mac that downloads it. Build it on the Mac that runs it.
+
 ### Local NodeDB dependency
 
 The crate depends on `nodedb-client` and `nodedb-types`. Until those crates are on crates.io, point them at a **local NodeDB checkout** with a Cargo patch.
