@@ -9,13 +9,16 @@
 ///
 /// Every input event records the value Rust is about to receive. A write that
 /// matches a recorded value, while the field holds a newer one, is a late echo.
-/// Any other write is the app's own, such as a cleared or corrected field, and
-/// lands as before.
+/// Any other write is the app's own and lands as before.
 ///
 /// Two rules keep an app write from passing for an echo. After a click, Enter,
 /// Tab, Escape or an arrow key every write lands, because each of those can
 /// make the app set a field. The next input event ends that: Enter in the SQL
 /// editor is typing too. A record also expires after one second.
+///
+/// The limit: an app write that equals a value typed in the last second is
+/// skipped once. The field then shows the typed text until the next render
+/// that writes it. Rust holds the right value all along.
 pub const KEEP_TYPED: &str = r#"(() => {
   const TTL = 1000;
   const sent = new WeakMap();
