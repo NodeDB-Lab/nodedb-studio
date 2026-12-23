@@ -27,15 +27,6 @@ pub fn AuthRlsPreviewTab() -> Element {
     let mut ui = use_context::<AdminUi>().auth_rls;
     let epoch = use_memo(move || ui.read().epoch);
 
-    let users_res = use_resource({
-        let backend = backend.clone();
-        move || {
-            let backend = backend.clone();
-            let _conn = conn();
-            let _epoch = epoch();
-            async move { backend.search_users(None, None, Some(100)).await }
-        }
-    });
     let orgs_res = use_resource({
         let backend = backend.clone();
         move || {
@@ -46,10 +37,6 @@ pub fn AuthRlsPreviewTab() -> Element {
         }
     });
 
-    let users = resource_state(&users_res)
-        .loaded()
-        .cloned()
-        .unwrap_or_default();
     let orgs = resource_state(&orgs_res)
         .loaded()
         .cloned()
@@ -61,13 +48,9 @@ pub fn AuthRlsPreviewTab() -> Element {
         move |execute_live: bool| {
             let backend = backend.clone();
             let snap = ui.peek().clone();
-            let user_id = if snap.user_id.trim().is_empty() {
-                users.first().map(|x| x.id.clone()).unwrap_or_default()
-            } else {
-                snap.user_id.trim().to_string()
-            };
+            let user_id = snap.user_id.trim().to_string();
             if user_id.is_empty() {
-                ui.write().notice = Some(Notice::err("Select a user first."));
+                ui.write().notice = Some(Notice::err("Enter a user ID first."));
                 return;
             }
             let org_id = (!snap.org_id.trim().is_empty()).then(|| snap.org_id.trim().to_string());

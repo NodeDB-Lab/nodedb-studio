@@ -23,7 +23,7 @@ use crate::models::connections::{
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::auth::tokens::{
-    AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, auth_plan, auth_secret_key,
+    AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, auth_secret_key, to_file, to_release,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 use crate::state::persist::{CONNECTIONS, PersistError, PersistMode, config_dir};
@@ -313,8 +313,8 @@ struct Save {
     /// To file in the keychain: the typed secret, else the one this run
     /// remembers.
     secret: Option<String>,
-    /// The auth tokens to file, by keychain account.
-    auth_tokens: Vec<(String, Secret)>,
+    /// The auth tokens to file, by kind.
+    auth_tokens: Vec<(&'static str, Secret)>,
     now: i64,
 }
 
@@ -348,8 +348,8 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
         .cloned()
         .collect();
     let plan = plan(old.as_ref(), &entry, &others, secret.as_deref());
-    let auth = auth_plan(old.as_ref(), &entry, &others, auth_tokens);
-    for (key, secret) in plan.set.iter().chain(&auth.set) {
+    let filed = to_file(&entry, auth_tokens);
+    for (key, secret) in plan.set.iter().chain(&filed) {
         vault
             .set(key, secret.expose())
             .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
@@ -357,7 +357,7 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
     // The store can wait on the user: read the file again.
     let held = if plan.set.is_some() {
         " The keychain already holds the new password."
-    } else if !auth.set.is_empty() {
+    } else if !filed.is_empty() {
         " The keychain already holds the new auth token."
     } else {
         ""
@@ -367,11 +367,37 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
     };
     let _lock = CONNECTIONS.lock_in(dir).map_err(|e| not_saved(&e))?;
     let mut list = read_list(dir).map_err(|e| not_saved(&e))?;
+    let before = list.clone();
     let entry = apply(&mut list, draft, replacing, *now).map_err(|e| not_saved(&e))?;
+    // What to release follows this list: another window can have saved an
+    // entry that uses the old password while the keychain waited.
+    let old = replacing.and_then(|n| before.iter().find(|c| c.name == n));
+    let others: Vec<_> = list
+        .iter()
+        .filter(|c| c.name != entry.name)
+        .cloned()
+        .collect();
+    let release = self::plan(old, &entry, &others, None).release;
+    let auth_release = to_release(old, &entry);
+    // A new entry is numbered after the newest one, so another window's save
+    // moves its accounts.
+    let now_filed = to_file(&entry, auth_tokens);
+    if now_filed != filed {
+        for (key, secret) in &now_filed {
+            vault
+                .set(key, secret.expose())
+                .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
+        }
+        for (key, _) in &filed {
+            if let Err(e) = vault.delete(key) {
+                tracing::warn!("an unused auth token stays in the keychain: {e}");
+            }
+        }
+    }
     let list = write_list(dir, list).map_err(|e| not_saved(&e))?;
     // Every item is tried: one that stays does not keep the next.
-    let releases = plan.release.iter().map(|key| ("password", key));
-    let releases = releases.chain(auth.release.iter().map(|key| ("auth token", key)));
+    let releases = release.iter().map(|key| ("password", key));
+    let releases = releases.chain(auth_release.iter().map(|key| ("auth token", key)));
     let kept: Vec<_> = releases
         .filter_map(|(what, key)| Some((what, vault.delete(key).err()?)))
         .collect();
@@ -558,17 +584,17 @@ impl NodeDbConnectionService {
             .and_then(|k| self.secrets.borrow().get(k).cloned());
         let secret = typed.map(str::to_string).or(remembered);
         // Typed, else what this run remembers, as for the password.
-        let auth_tokens: Vec<(String, Secret)> = [
+        let auth_tokens: Vec<(&'static str, Secret)> = [
             (AUTH_OPERATOR_KIND, creds.auth_operator_token),
             (AUTH_SESSION_KIND, creds.auth_session_token),
         ]
         .into_iter()
         .filter_map(|(kind, typed)| {
-            let key = auth_secret_key(kind, entry.auth_url.as_deref())?;
+            let key = auth_secret_key(kind, &entry)?;
             let token = typed
                 .filter(|t| !t.is_empty())
                 .or_else(|| self.auth_secrets.borrow().get(&key).cloned())?;
-            Some((key, token))
+            Some((kind, token))
         })
         .collect();
         let mut warning = None;
@@ -607,7 +633,10 @@ impl NodeDbConnectionService {
                 secrets.insert(key, secret);
             }
         }
-        for (key, token) in auth_tokens {
+        for (kind, token) in auth_tokens {
+            let Some(key) = auth_secret_key(kind, &entry) else {
+                continue;
+            };
             let mut run_only = self.auth_secrets.borrow_mut();
             if self.persist.is_some() && entry.keychain {
                 run_only.remove(&key);
@@ -694,21 +723,20 @@ impl NodeDbConnectionService {
     /// else OS keychain when `keychain` is checked.
     pub(super) async fn auth_secret_for(
         &self,
-        auth_url: Option<&str>,
+        entry: &SavedConnection,
         kind: &str,
-        keychain: bool,
         typed: Option<&Secret>,
     ) -> Result<Option<Secret>, StudioError> {
         if let Some(t) = typed.filter(|s| !s.is_empty()) {
             return Ok(Some(t.clone()));
         }
-        let Some(key) = auth_secret_key(kind, auth_url) else {
+        let Some(key) = auth_secret_key(kind, entry) else {
             return Ok(None);
         };
         if let Some(remembered) = self.auth_secrets.borrow().get(&key).cloned() {
             return Ok(Some(remembered));
         }
-        let Some(persist) = self.persist.as_ref().filter(|_| keychain) else {
+        let Some(persist) = self.persist.as_ref().filter(|_| entry.keychain) else {
             return Ok(None);
         };
         let vault = persist.vault.clone();

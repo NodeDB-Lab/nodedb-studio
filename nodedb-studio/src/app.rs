@@ -20,6 +20,7 @@ use crate::services::MockConnectionService;
 use crate::services::async_state::AsyncState;
 use crate::services::backend::Backend;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::state::auth_admin::MintedScim;
 use crate::state::connection::{ActiveConnection, ConnectError, ScopeEpoch, SessionId};
 use crate::state::connection_form::ConnectionForm;
 use crate::state::connections_registry::SavedConnection;
@@ -234,6 +235,7 @@ pub fn App() -> Element {
     use_context_provider(|| Signal::new(None::<DeleteRequest>));
     use_context_provider(|| RecordsEpoch(Signal::new(0)));
     use_context_provider(|| TransferNotice(Signal::new(None)));
+    use_context_provider(|| MintedScim(Signal::new(None)));
     use_context_provider(|| Signal::new(RecordView::default()));
     // The Query tabs and the Console transcript outlive their pages, and the
     // sidebar badge counts the tabs. The transaction counter wakes every

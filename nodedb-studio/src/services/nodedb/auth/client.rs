@@ -29,7 +29,9 @@ use crate::services::nodedb::auth::dto::{
 use crate::services::nodedb::auth::dto_ops::{
     AuditListBody, DlqListBody, DlqReplayWire, RewrapReportWire,
 };
-use crate::services::nodedb::auth::http_error::{map_http_error, transport_err, write_err};
+use crate::services::nodedb::auth::http_error::{
+    after_write, map_http_error, transport_err, write_err,
+};
 
 /// Which credential domain an endpoint belongs to.
 #[derive(Clone, Copy)]
@@ -151,7 +153,7 @@ impl AuthApiClient {
             .send()
             .await
             .map_err(write_err)?;
-        Self::decode_or_err(resp).await
+        Self::decode_or_err(resp).await.map_err(after_write)
     }
 
     async fn post_empty<T: DeserializeOwned>(
@@ -167,7 +169,7 @@ impl AuthApiClient {
             .send()
             .await
             .map_err(write_err)?;
-        Self::decode_or_err(resp).await
+        Self::decode_or_err(resp).await.map_err(after_write)
     }
 
     pub(super) async fn delete_empty(

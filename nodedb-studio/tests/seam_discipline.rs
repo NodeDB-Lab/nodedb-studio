@@ -609,9 +609,21 @@ fn page_signals_in_tasks(source: &str) -> Vec<String> {
                 let before = task[..i].chars().next_back();
                 let after = task[i + name.len()..].trim_start();
                 let whole = !before.is_some_and(|c| c.is_alphanumeric() || "_.".contains(c));
-                let used = [".set(", ".write()", ".read()", ".peek()", "()", "+= "]
-                    .iter()
-                    .any(|u| after.starts_with(u));
+                let used = [
+                    ".set(",
+                    ".write()",
+                    ".read()",
+                    ".peek()",
+                    ".with",
+                    ".take()",
+                    ".push(",
+                    ".clear()",
+                    ".toggle()",
+                    "()",
+                    "+= ",
+                ]
+                .iter()
+                .any(|u| after.starts_with(u));
                 if whole && used {
                     let line = code[..start + i].matches('\n').count() + 1;
                     found.push(format!("{line} : {name}"));

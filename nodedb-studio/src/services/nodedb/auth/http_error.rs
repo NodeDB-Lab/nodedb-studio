@@ -26,6 +26,25 @@ pub(super) fn write_err(e: reqwest::Error) -> StudioError {
     }
 }
 
+/// An error reading the answer to a change the server accepted. The change
+/// ran: only its answer is missing.
+pub(super) fn after_write(e: StudioError) -> StudioError {
+    match e {
+        StudioError::AuthService {
+            status: status @ 200..=299,
+            code,
+            message,
+        } => StudioError::AuthService {
+            status,
+            code,
+            message: format!(
+                "{message}. The server accepted the change: refresh and check before you send it again"
+            ),
+        },
+        other => other,
+    }
+}
+
 pub(super) fn map_http_error(status: u16, bytes: &[u8]) -> StudioError {
     let parsed = sonic_rs::from_slice::<ErrorBody>(bytes).ok();
     let code = parsed

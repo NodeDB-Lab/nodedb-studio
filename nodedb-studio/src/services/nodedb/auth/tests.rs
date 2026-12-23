@@ -13,7 +13,7 @@ use crate::models::connections::{AuthMethod, ConnectionDraft, ConnectionTarget, 
 use crate::services::auth_data::AuthData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
-use crate::services::nodedb::auth::tokens::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND};
+use crate::services::nodedb::auth::tokens::AUTH_SESSION_KIND;
 use crate::services::nodedb::saved::{Fake, Vault};
 use crate::services::nodedb::service::Session;
 use crate::state::connections_registry::Credentials;
@@ -104,7 +104,12 @@ fn session(auth_url: &str) -> Session {
 }
 
 fn on(server: &Server) -> NodeDbConnectionService {
-    let svc = NodeDbConnectionService::default();
+    let mut svc = NodeDbConnectionService::default();
+    // A proxy of the machine that runs the tests must not see them.
+    svc.auth_http = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("a client");
     *svc.session.borrow_mut() = Some(session(&server.url));
     svc
 }
@@ -152,7 +157,10 @@ async fn a_grant_that_lands_after_a_switch_is_ended_on_its_own_server() {
     let svc = on(&a);
     let req = request();
     let switch = async {
-        while a.seen().is_empty() {
+        for _ in 0..1000 {
+            if !a.seen().is_empty() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         *svc.session.borrow_mut() = Some(session(&b.url));
@@ -161,7 +169,8 @@ async fn a_grant_that_lands_after_a_switch_is_ended_on_its_own_server() {
     let (answer, ()) = tokio::join!(svc.impersonate_user(&req), switch);
 
     let e = answer.expect_err("nobody on B asked for it").to_string();
-    assert!(e.contains("ended the impersonation session"), "{e}");
+    assert!(e.contains("connection changed"), "{e}");
+    assert!(e.contains("Studio ended the new"), "{e}");
     assert_eq!(a.seen().len(), 2, "{:?}", a.seen());
     assert!(b.seen().is_empty(), "{:?}", b.seen());
     assert!(svc.active_impersonation().await.expect("reads").is_none());
@@ -193,6 +202,67 @@ async fn a_session_that_does_not_end_stays_listed_and_an_expired_one_does_not() 
         let active = svc.active_impersonation().await.expect("reads");
         assert_eq!(active.is_some(), listed);
     }
+}
+
+#[tokio::test]
+async fn a_session_past_its_limit_blocks_nothing_when_its_server_is_gone() {
+    fn broken(path: &str) -> Option<(u16, &'static str)> {
+        path.ends_with("/impersonate").then_some((200, GRANT))
+    }
+    let a = serve(broken, None);
+    let svc = on(&a);
+    svc.impersonate_user(&request()).await.expect("a grant");
+    svc.stop_impersonating().await.expect_err("no answer");
+    if let Some(listed) = svc.impersonation.borrow_mut().as_mut() {
+        listed.ends_at = 0;
+    }
+    assert!(svc.active_impersonation().await.expect("reads").is_none());
+    svc.impersonate_user(&request()).await.expect("a new grant");
+}
+
+#[tokio::test]
+async fn an_accepted_write_with_a_broken_answer_says_it_ran() {
+    let a = serve(|_| Some((200, "{\"tok")), None);
+    let e = on(&a).unban_user("usr_1").await.expect_err("cut off");
+    assert!(e.to_string().contains("accepted the change"), "{e}");
+}
+
+/// The session moves to B while A answers the user lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_opens_the_database_of_the_server_that_issued_its_grant() {
+    fn script(path: &str) -> Option<(u16, &'static str)> {
+        Some(match path {
+            "/v1/org/members" => (200, r#"{"members":[]}"#),
+            "/v1/org/roles" => (200, r#"{"roles":[]}"#),
+            p if p.ends_with("/impersonate") => (200, GRANT),
+            p if p.ends_with("/stop-impersonating") => (204, ""),
+            _ => (200, r#"{"users":[]}"#),
+        })
+    }
+    let (release, wait) = mpsc::channel();
+    let a = serve(script, Some(wait));
+    let svc = on(&a);
+    let database_b = TcpListener::bind("127.0.0.1:0").expect("a port");
+    database_b.set_nonblocking(true).expect("no wait");
+    let mut to_b = session("http://127.0.0.1:1");
+    to_b.config.addr = database_b.local_addr().expect("an address").to_string();
+    let req = preview(true);
+    let switch = async {
+        for _ in 0..1000 {
+            if !a.seen().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        *svc.session.borrow_mut() = Some(to_b);
+        release.send(()).expect("the server waits");
+    };
+    let (answer, ()) = tokio::join!(svc.preview_rls(&req), switch);
+    answer.expect_err("database A is closed");
+    assert!(
+        database_b.accept().is_err(),
+        "the token of A reached database B"
+    );
 }
 
 #[tokio::test]
@@ -289,64 +359,60 @@ fn draft(name: &str, auth_url: &str, keychain: bool) -> ConnectionDraft {
     }
 }
 
-fn tokens() -> Credentials {
+fn values(fake: &Fake) -> Vec<String> {
+    let items = fake.items.lock().expect("lock");
+    let mut all: Vec<_> = items.values().cloned().collect();
+    all.sort();
+    all
+}
+
+fn typed(session_token: &str) -> Credentials {
     Credentials {
-        auth_operator_token: Some(Secret::new("op")),
-        auth_session_token: Some(Secret::new("sess")),
+        auth_session_token: Some(Secret::new(session_token)),
         ..Credentials::default()
     }
 }
 
-fn filed(fake: &Fake, url: &str) -> usize {
-    let items = fake.items.lock().expect("lock");
-    items.keys().filter(|k| k.contains(url)).count()
-}
-
 #[tokio::test]
-async fn an_edit_removes_the_tokens_nothing_uses_now() {
+async fn each_connection_keeps_its_own_token_through_every_edit() {
     let dir = std::env::temp_dir().join(format!("nodedb-studio-tokens-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fake = Arc::new(Fake::default());
     let svc = NodeDbConnectionService::persistent_in(dir.clone(), Vault::Fake(fake.clone()));
-    let save = |d, creds, replacing: Option<&str>| svc.save(d, creds, replacing.map(String::from));
+    let save = async |d, creds, replacing: Option<&str>| {
+        svc.save(d, creds, replacing.map(String::from))
+            .await
+            .expect("saves")
+    };
+    let none = Credentials::default;
+    let token = async |entry: &_| {
+        svc.auth_secret_for(entry, AUTH_SESSION_KIND, None)
+            .await
+            .expect("reads")
+            .map(|t| t.expose().to_string())
+    };
     let (one, two) = ("https://one.test", "https://two.test");
 
-    save(draft("a", one, true), tokens(), None)
-        .await
-        .expect("a");
-    save(draft("b", one, true), Credentials::default(), None)
-        .await
-        .expect("b");
-    assert_eq!(filed(&fake, one), 2);
+    // One auth server, two connections, two tokens.
+    save(draft("b", one, true), typed("durable-b"), None).await;
+    let a = save(draft("a", one, false), typed("run-only-a"), None).await;
+    assert_eq!(values(&fake), ["durable-b"], "a is not in the keychain");
 
-    save(draft("a", two, true), tokens(), Some("a"))
-        .await
-        .expect("moves");
-    assert_eq!((filed(&fake, one), filed(&fake, two)), (2, 2), "b uses one");
+    // A rename types no token and moves none.
+    let b = save(draft("b2", one, true), none(), Some("b")).await;
+    assert_eq!(values(&fake), ["durable-b"]);
+    assert_eq!(token(&b).await.as_deref(), Some("durable-b"));
+    assert_eq!(token(&a).await.as_deref(), Some("run-only-a"));
 
-    save(draft("b", two, true), Credentials::default(), Some("b"))
-        .await
-        .expect("moves");
-    assert_eq!((filed(&fake, one), filed(&fake, two)), (0, 2));
+    // Checking the box files what this run remembers.
+    save(draft("a", one, true), none(), Some("a")).await;
+    assert_eq!(values(&fake), ["durable-b", "run-only-a"]);
 
-    save(draft("a", two, false), Credentials::default(), Some("a"))
-        .await
-        .expect("unchecks");
-    assert_eq!(filed(&fake, two), 2, "b still files them");
-    save(draft("b", two, false), tokens(), Some("b"))
-        .await
-        .expect("unchecks");
-    assert_eq!(filed(&fake, two), 0);
-
-    // Kept for this run, and filed once the box is checked again.
-    save(draft("b", two, true), Credentials::default(), Some("b"))
-        .await
-        .expect("checks");
-    assert_eq!(filed(&fake, two), 2);
-    for kind in [AUTH_OPERATOR_KIND, AUTH_SESSION_KIND] {
-        let got = svc.auth_secret_for(Some(two), kind, true, None).await;
-        assert!(got.expect("reads").is_some(), "{kind}");
-    }
+    // Another URL, then no keychain: the old item goes, b's stays.
+    save(draft("a", two, true), typed("two-a"), Some("a")).await;
+    assert_eq!(values(&fake), ["durable-b", "two-a"]);
+    save(draft("a", two, false), none(), Some("a")).await;
+    assert_eq!(values(&fake), ["durable-b"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -358,7 +424,7 @@ async fn a_locked_keychain_saves_neither_the_token_nor_the_connection() {
     fake.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
     let svc = NodeDbConnectionService::persistent_in(dir.clone(), Vault::Fake(fake));
     let e = svc
-        .save(draft("a", "https://one.test", true), tokens(), None)
+        .save(draft("a", "https://one.test", true), typed("t"), None)
         .await;
     assert!(matches!(e, Err(StudioError::Refused { .. })));
     assert!(svc.saved.borrow().is_empty());

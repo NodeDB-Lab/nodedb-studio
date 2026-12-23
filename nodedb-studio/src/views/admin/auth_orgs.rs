@@ -15,7 +15,7 @@ use crate::models::feeds::Tone;
 use crate::routes::tabs::AdminTab;
 use crate::services::backend::Backend;
 use crate::state::admin::AdminUi;
-use crate::state::auth_admin::parse_secs;
+use crate::state::auth_admin::{MintedScim, parse_secs};
 use crate::state::events::feeds::Notice;
 use crate::state::workspace::Surface;
 use crate::views::admin::auth_orgs_sso::AuthOrgsSsoSection;
@@ -28,6 +28,7 @@ pub fn AuthOrgsTab() -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let conn = use_context::<Memo<Option<String>>>();
     let mut ui = use_context::<AdminUi>().auth_orgs;
+    let mut shown_once = use_context::<MintedScim>().0;
     let epoch = use_memo(move || ui.read().epoch);
     let slug_filter = use_memo(move || ui.read().slug_filter.clone());
     let mut orgs_res = use_resource({
@@ -207,7 +208,7 @@ pub fn AuthOrgsTab() -> Element {
                         w.notice = Some(Notice::ok(
                             "SCIM token minted. Copy the secret now: it is shown once.",
                         ));
-                        w.minted = Some(minted);
+                        shown_once.set(Some(minted));
                         w.epoch += 1;
                     }
                     Err(e) => w.notice = Some(Notice::err(e.to_string())),
@@ -222,14 +223,14 @@ pub fn AuthOrgsTab() -> Element {
                 notice: u.notice.clone(),
                 on_dismiss: move |_| ui.write().notice = None,
             }
-            if let Some(minted) = u.minted.clone() {
+            if let Some(minted) = shown_once.read().clone() {
                 div { class: "ad-banner warn", role: "alert",
-                    strong { "SCIM Token Secret (shown once): " }
+                    strong { "Secret of SCIM token {minted.scim_token.name} (shown once): " }
                     code { class: "mono", "{minted.token.expose()}" }
                     button {
                         class: "btn sm",
                         r#type: "button",
-                        onclick: move |_| ui.write().minted = None,
+                        onclick: move |_| shown_once.set(None),
                         "Dismiss & Clear"
                     }
                 }

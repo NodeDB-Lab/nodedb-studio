@@ -36,7 +36,6 @@ pub fn PushTab() -> Element {
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| Option::<(bool, String)>::None);
 
-    // Ephemeral local signal: never persisted in AdminUi, history, or logs.
     let mut sa_json = use_signal(String::new);
     let mut sa_pick_gen = use_signal(|| 0u64);
 
@@ -59,7 +58,7 @@ pub fn PushTab() -> Element {
     let delivery_filter_gen =
         use_debounced_filter(delivery_status_filter, delivery_query, delivery_limit);
 
-    // Provider: loaded once on mount and after test push (save/delete update directly).
+    // Loaded on mount and after a test push. Save and delete update it directly.
     let provider_res = use_resource({
         let backend = backend.clone();
         move || {
@@ -85,7 +84,6 @@ pub fn PushTab() -> Element {
         }
     });
 
-    // Devices: fetched automatically when committed filter, limit, or epoch changes.
     let devices_res = use_resource({
         let backend = backend.clone();
         move || {
@@ -97,7 +95,6 @@ pub fn PushTab() -> Element {
         }
     });
 
-    // Deliveries: fetched automatically when committed filter, limit, or epoch changes.
     let deliveries_res = use_resource({
         let backend = backend.clone();
         move || {
@@ -468,6 +465,7 @@ pub fn PushTab() -> Element {
                     if let Some(err) = devices_error {
                         div { class: "notice err", "{err}" }
                     }
+                    if devices_res.read().is_none() { p { class: "muted", "Loading…" } }
                     if matches!(&*devices_res.read(), Some(Ok(_))) {
                     DevicesTable {
                         rows: device_rows,
@@ -482,6 +480,7 @@ pub fn PushTab() -> Element {
                     if let Some(err) = deliveries_error {
                         div { class: "notice err", "{err}" }
                     }
+                    if deliveries_res.read().is_none() { p { class: "muted", "Loading…" } }
                     if matches!(&*deliveries_res.read(), Some(Ok(_))) {
                     DeliveriesTable {
                         rows: delivery_rows,

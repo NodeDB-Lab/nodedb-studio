@@ -177,19 +177,13 @@ impl ConnectionService for NodeDbConnectionService {
         let secret = self.secret_for(&entry, creds).await?;
         let auth_op_token = self
             .auth_secret_for(
-                entry.auth_url.as_deref(),
+                &entry,
                 AUTH_OPERATOR_KIND,
-                entry.keychain,
                 creds.auth_operator_token.as_ref(),
             )
             .await?;
         let auth_sess_token = self
-            .auth_secret_for(
-                entry.auth_url.as_deref(),
-                AUTH_SESSION_KIND,
-                entry.keychain,
-                creds.auth_session_token.as_ref(),
-            )
+            .auth_secret_for(&entry, AUTH_SESSION_KIND, creds.auth_session_token.as_ref())
             .await?;
         let auth_service = entry
             .auth_url
@@ -283,11 +277,6 @@ impl ConnectionService for NodeDbConnectionService {
         session.auth_metrics_url = entry.auth_metrics_url.clone();
         session.auth_operator_token = auth_op_token;
         session.auth_session_token = auth_sess_token;
-        // The session belongs to the connection the user leaves. One that does
-        // not end stays listed with its own server, so Stop still reaches it.
-        if let Err(e) = self.end_impersonation().await {
-            tracing::warn!("an impersonation session did not end on a connection switch: {e}");
-        }
         // The disk wait comes first: no await may sit between the session
         // swap and the return, or the old screen drives the new server.
         self.persist_list(name).await;

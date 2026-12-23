@@ -78,11 +78,7 @@ impl AuthData for NodeDbConnectionService {
     }
 
     async fn active_impersonation(&self) -> Result<Option<ImpersonationGrant>, StudioError> {
-        Ok(self
-            .impersonation
-            .borrow()
-            .as_ref()
-            .map(|a| a.grant.clone()))
+        Ok(self.listed_grant().map(|a| a.grant))
     }
 
     async fn revoke_member_sessions(&self, user_id: &str) -> Result<(), StudioError> {
@@ -190,7 +186,10 @@ impl AuthData for NodeDbConnectionService {
     }
 
     async fn preview_rls(&self, req: &RlsPreviewRequest) -> Result<RlsPreviewResult, StudioError> {
+        // Both from one session, before any wait: the grant of this auth
+        // server opens only the database of the same connection.
         let api = self.auth_api()?;
+        let (base_cfg, database) = self.base_pool_config()?;
         let user = api.find_user_by_id_or_email(&req.user_id).await?;
         let target_user_id = user
             .as_ref()
@@ -272,7 +271,6 @@ impl AuthData for NodeDbConnectionService {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Studio RLS preview (audited impersonation)");
-        let (base_cfg, database) = self.base_pool_config()?;
         let grant = api
             .impersonate_user(
                 &ImpersonateRequest {
@@ -314,12 +312,12 @@ impl AuthData for NodeDbConnectionService {
         };
         // End the short-lived session whatever the query answered.
         let session_id = grant.session_id.clone();
-        let ended = self.end_or_keep(ActiveGrant { grant, api }).await;
+        let ended = self.end_or_keep(ActiveGrant::new(grant, api)).await;
         let closing = match &ended {
             Ok(()) => "was closed immediately".to_string(),
             Err(e) => {
                 warnings.push(format!(
-                    "Impersonation session {session_id} is still open: {e}. Stop it in Users & Sessions, or wait 60 seconds."
+                    "Impersonation session {session_id} is still open: {e}. It ends by itself within 60 seconds."
                 ));
                 "was not closed".to_string()
             }

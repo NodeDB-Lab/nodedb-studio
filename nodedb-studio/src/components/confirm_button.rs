@@ -51,3 +51,30 @@ pub fn ConfirmButton(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_view_asks_nothing_and_offers_no_yes() {
+        fn app() -> Element {
+            rsx! {
+                ConfirmButton {
+                    label: "Delete",
+                    warning: "It is gone.",
+                    disabled: false,
+                    onconfirm: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Delete"), "{html}");
+        assert!(
+            !html.contains("Yes") && !html.contains("It is gone"),
+            "{html}"
+        );
+    }
+}

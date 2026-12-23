@@ -1,5 +1,7 @@
 //! Live UI state for the optional `nodedb-auth` Administration tabs.
 
+use dioxus::prelude::*;
+
 use crate::models::admin::password::Secret;
 use crate::models::auth::{AuthKeyRewrapResult, AuthMintedScimToken, DlqChannel, RlsPreviewResult};
 use crate::state::events::feeds::Notice;
@@ -18,6 +20,12 @@ pub fn parse_secs(text: &str, what: &str) -> Result<Option<u64>, String> {
         )),
     }
 }
+
+/// The SCIM token just minted. The server shows it once, so it stays at the
+/// app root until the user dismisses it: also past a page change, a database
+/// pick or a reconnect.
+#[derive(Clone, Copy)]
+pub struct MintedScim(pub Signal<Option<AuthMintedScimToken>>);
 
 /// The SAML form. It outlives its page, because the task that sends it does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,9 +75,6 @@ pub struct AuthOrgsUi {
     pub new_scim_ttl_secs: String,
     pub saml: SamlForm,
     pub oidc: OidcForm,
-    /// The token just minted. The server shows it once, so it stays here
-    /// until the user dismisses it, also when they leave the page.
-    pub minted: Option<AuthMintedScimToken>,
     pub notice: Option<Notice>,
     pub busy: bool,
     pub epoch: u64,

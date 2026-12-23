@@ -10,58 +10,47 @@ pub(in crate::services::nodedb) const AUTH_OPERATOR_KIND: &str = "auth_operator_
 /// Keychain account kind for the `nodedb-auth` session bearer token.
 pub(in crate::services::nodedb) const AUTH_SESSION_KIND: &str = "auth_session_token";
 
-/// Keychain account string for a token bound to `auth_url`.
+/// Keychain account of a token of `entry`: the kind, the auth URL and when
+/// the connection was made, which no edit changes. Two connections to one
+/// auth server can act for two organizations, so they share no token.
 pub(in crate::services::nodedb) fn auth_secret_key(
     kind: &str,
-    auth_url: Option<&str>,
+    entry: &SavedConnection,
 ) -> Option<String> {
-    let url = auth_url?.trim().trim_end_matches('/').to_lowercase();
-    if url.is_empty() {
-        return None;
-    }
-    let tls = url.starts_with("https://");
-    sonic_rs::to_string(&(kind, "", url, 0u16, tls)).ok()
+    let url = entry.auth_url.as_deref()?;
+    let url = url.trim().trim_end_matches('/').to_lowercase();
+    (!url.is_empty())
+        .then(|| sonic_rs::to_string(&(kind, url, entry.created)).ok())
+        .flatten()
 }
 
-/// The accounts `entry` files in the keychain: none with its box unchecked.
-fn filed(entry: &SavedConnection) -> Vec<String> {
-    if !entry.keychain {
-        return Vec::new();
-    }
-    [AUTH_OPERATOR_KIND, AUTH_SESSION_KIND]
-        .into_iter()
-        .filter_map(|kind| auth_secret_key(kind, entry.auth_url.as_deref()))
+/// `tokens`, by kind, under the accounts `entry` files them in. Empty with
+/// its box unchecked.
+pub(in crate::services::nodedb) fn to_file(
+    entry: &SavedConnection,
+    tokens: &[(&'static str, Secret)],
+) -> Vec<(String, Secret)> {
+    tokens
+        .iter()
+        .filter(|_| entry.keychain)
+        .filter_map(|(kind, token)| Some((auth_secret_key(kind, entry)?, token.clone())))
         .collect()
 }
 
-/// What a save does to the auth tokens in the keychain.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::services::nodedb) struct AuthPlan {
-    /// The accounts and the tokens to store.
-    pub set: Vec<(String, Secret)>,
-    /// Accounts the old entry filed and nothing uses now.
-    pub release: Vec<String>,
-}
-
-/// `old` is the entry `new` replaces, `others` the rest of the saved list.
-pub(in crate::services::nodedb) fn auth_plan(
+/// The accounts `old` files that `new`, the entry that replaces it, does not.
+pub(in crate::services::nodedb) fn to_release(
     old: Option<&SavedConnection>,
     new: &SavedConnection,
-    others: &[SavedConnection],
-    tokens: &[(String, Secret)],
-) -> AuthPlan {
-    let kept: Vec<String> = others.iter().chain([new]).flat_map(filed).collect();
-    AuthPlan {
-        set: if new.keychain {
-            tokens.to_vec()
-        } else {
-            Vec::new()
-        },
-        release: old
-            .map(filed)
-            .unwrap_or_default()
+) -> Vec<String> {
+    let filed = |entry: &SavedConnection| -> Vec<String> {
+        [AUTH_OPERATOR_KIND, AUTH_SESSION_KIND]
             .into_iter()
-            .filter(|key| !kept.contains(key))
-            .collect(),
-    }
+            .filter(|_| entry.keychain)
+            .filter_map(|kind| auth_secret_key(kind, entry))
+            .collect()
+    };
+    let kept = filed(new);
+    let mut release = old.map(filed).unwrap_or_default();
+    release.retain(|key| !kept.contains(key));
+    release
 }
