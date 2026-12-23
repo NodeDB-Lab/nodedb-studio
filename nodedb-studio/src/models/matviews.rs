@@ -114,9 +114,6 @@ pub struct MaterializedView {
     pub dependencies: Option<Vec<String>>,
     /// `None` when the list does not count the rows: `ViewRows.total` does.
     pub row_count: Option<u64>,
-    /// The server can read the view's rows. NodeDB 0.7.0 has no read path
-    /// for a streaming view.
-    pub rows_reported: bool,
 }
 
 impl MaterializedView {

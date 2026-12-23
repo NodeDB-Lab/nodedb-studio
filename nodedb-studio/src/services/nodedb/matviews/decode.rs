@@ -1,7 +1,7 @@
 //! `SHOW MATERIALIZED VIEWS` and a view's rows as Studio's models.
 //!
-//! NodeDB 0.7.0 lists a view's name, source, refresh mode, owner and query.
-//! A streaming view has no query and no read path. The server reports no
+//! NodeDB lists a view's name, source, refresh mode, owner and query. A
+//! streaming view has no query. The server reports no
 //! watermark, lag, dependency list or refresh history: those are `None`.
 
 use std::collections::HashSet;
@@ -48,7 +48,6 @@ pub(super) fn views(table: &Table, database: &str) -> Result<Vec<MaterializedVie
             lag_secs: None,
             dependencies: None,
             row_count: None,
-            rows_reported: !streaming,
         })
     })?;
     views.sort_by(|a, b| a.name.cmp(&b.name));
@@ -96,10 +95,12 @@ pub(super) fn count(result: &QueryResult) -> Result<u64, StudioError> {
     }
 }
 
-/// One page of a view's rows, keyed by `id`. A view without rows has no
-/// columns either.
+/// One page of a view's rows, keyed by `id`. A streaming view's rows have no
+/// `id`: each is one group, so its whole content is its key. A view without
+/// rows has no columns either.
 pub(super) fn rows(
     result: &QueryResult,
+    streaming: bool,
     total: u64,
     page: usize,
     page_size: usize,
@@ -114,9 +115,10 @@ pub(super) fn rows(
     let mut seen = HashSet::new();
     let mut rows = Vec::with_capacity(result.rows.len());
     for cells in &result.rows {
-        let key = id_at
-            .and_then(|i| cells.get(i))
-            .and_then(id_text)
+        let id = || id_at.and_then(|i| cells.get(i)).and_then(id_text);
+        let key = streaming
+            .then(|| format!("{cells:?}"))
+            .or_else(id)
             .ok_or_else(|| StudioError::MalformedRows {
                 reason: "a view row has no id".to_string(),
             })?;
@@ -185,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn a_streaming_view_has_no_definition_and_no_rows() {
+    fn a_streaming_view_has_no_definition() {
         let t = table(&[
             &["mv_b", "src", "FULL", "nodedb", "SELECT id, n FROM src"],
             &["mv_a", "cs", "STREAMING", "nodedb", "NULL"],
@@ -194,9 +196,7 @@ mod tests {
         let names: Vec<_> = v.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, ["mv_a", "mv_b"], "sorted");
         assert_eq!(v[0].definition, None);
-        assert!(!v[0].rows_reported);
         assert_eq!(v[1].definition.as_deref(), Some("SELECT id, n FROM src"));
-        assert!(v[1].rows_reported);
         assert_eq!(v[1].database, "default");
         assert_eq!(
             (&v[1].watermark, v[1].lag_secs, &v[1].dependencies),
@@ -238,7 +238,7 @@ mod tests {
                 vec![Value::String("mv_1".into()), Value::Null, Value::Null],
             ],
         );
-        let page = rows(&r, 12, 1, 2).expect("decodes");
+        let page = rows(&r, false, 12, 1, 2).expect("decodes");
         assert_eq!(page.rows[0].0, "mv_0");
         assert_eq!(page.rows[0].1, ["mv_0", "3", "x"]);
         assert_eq!(page.rows[1].1[1], "\u{2013}", "a missing value");
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn an_empty_view_has_no_columns_and_no_rows() {
-        let page = rows(&result(&[], Vec::new()), 0, 0, 10).expect("decodes");
+        let page = rows(&result(&[], Vec::new()), false, 0, 0, 10).expect("decodes");
         assert!(page.columns.is_empty() && page.rows.is_empty());
     }
 
@@ -266,10 +266,29 @@ mod tests {
         let short = result(&["id", "n"], vec![vec![Value::String("a".into())]]);
         for r in [no_id, twice, short] {
             assert!(matches!(
-                rows(&r, 1, 0, 10),
+                rows(&r, false, 1, 0, 10),
                 Err(StudioError::MalformedRows { .. })
             ));
         }
+    }
+
+    /// A group column can be named `id` and still repeat, and a NULL group is
+    /// not the text `NULL`.
+    #[test]
+    fn a_streaming_row_is_keyed_by_its_whole_content() {
+        let text = |s: &str| Value::String(s.into());
+        let r = result(
+            &["id", "k", "finalized"],
+            vec![
+                vec![text("a"), text("x"), Value::Bool(false)],
+                vec![text("a"), Value::Null, Value::Bool(false)],
+                vec![text("a"), text("NULL"), Value::Bool(false)],
+            ],
+        );
+        let page = rows(&r, true, 3, 0, 10).expect("decodes");
+        assert_eq!(page.rows.len(), 3);
+        assert_eq!(page.rows[0].1[..2], ["a", "x"]);
+        assert!(rows(&r, false, 3, 0, 10).is_err(), "`id` repeats");
     }
 
     #[test]

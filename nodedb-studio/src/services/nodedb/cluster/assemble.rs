@@ -233,6 +233,7 @@ mod tests {
         Seen {
             node_id: 1,
             hosted: 6,
+            nodes: 3,
         }
     }
 

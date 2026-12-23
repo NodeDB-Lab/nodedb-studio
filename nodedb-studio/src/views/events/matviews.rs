@@ -240,11 +240,7 @@ pub fn MatViewsTab() -> Element {
                             }
                         }
                         if let Some(v) = selected.clone() {
-                            if !v.rows_reported {
-                                div { class: "async-empty",
-                                    "Rows not reported: NodeDB has no way to read the rows of a streaming view."
-                                }
-                            } else if !rows_current {
+                            if !rows_current {
                                 div { class: "async-empty",
                                     "Refreshing {v.name}: the server empties the view and fills it again, so its rows show when the refresh ends."
                                 }
