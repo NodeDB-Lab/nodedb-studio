@@ -84,13 +84,13 @@ pub fn from_json(value: Value) -> Value {
 
 /// `text` as a decimal the editor can show bare: plain decimal digits that
 /// read back from the JSON number (an `f64`) as the same text at `scale`.
-/// Any other decimal shows quoted, so it reads back exact.
+/// Any other decimal shows quoted, so it reads back exact. That includes one
+/// JSON has no number for, such as a half-typed `12.`.
 fn bare_decimal(text: &str, scale: Option<u8>) -> bool {
     let Some(exact) = decimal_text(text, scale) else {
         return false;
     };
-    text.trim()
-        .parse::<f64>()
+    sonic_rs::from_str::<f64>(text.trim())
         .ok()
         .and_then(|n| decimal_text(&n.to_string(), scale))
         .is_some_and(|back| back == exact)
@@ -258,8 +258,9 @@ pub fn compact(value: &Value, fields: &[SchemaField]) -> String {
 }
 
 /// A decimal as exact text, never through a float: padded to `scale`
-/// places, or as typed without a scale (a bare DECIMAL). Text with more
-/// places than `scale` stays as typed: rounding it would hide the error.
+/// places, or with the places typed without a scale (a bare DECIMAL). `12.`
+/// reads as `12`, `.5` as `0.5` and `007` as `7`. Text with more places than
+/// `scale` keeps them: rounding would hide the error.
 /// `None` when the text is not a plain decimal such as `-12.50`.
 pub fn decimal_text(text: &str, scale: Option<u8>) -> Option<String> {
     let t = text.trim();
@@ -270,18 +271,17 @@ pub fn decimal_text(text: &str, scale: Option<u8>) -> Option<String> {
     if !plain {
         return None;
     }
-    match scale.map(usize::from) {
-        Some(scale) if frac.len() <= scale => {
-            let sign = if t.starts_with('-') { "-" } else { "" };
-            let int = if int.is_empty() { "0" } else { int };
-            Some(
-                format!("{sign}{int}.{frac:0<scale$}")
-                    .trim_end_matches('.')
-                    .to_string(),
-            )
-        }
-        Some(_) | None => Some(t.to_string()),
-    }
+    let sign = if t.starts_with('-') { "-" } else { "" };
+    let int = match int.trim_start_matches('0') {
+        "" => "0",
+        digits => digits,
+    };
+    let places = scale.map_or(0, usize::from);
+    Some(
+        format!("{sign}{int}.{frac:0<places$}")
+            .trim_end_matches('.')
+            .to_string(),
+    )
 }
 
 /// Brings a parsed value to the form the server stores: decimals as exact
