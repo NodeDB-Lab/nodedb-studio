@@ -144,7 +144,7 @@ pub fn AuthOrgsSsoSection(
             if let Some(e) = error {
                 p { class: "err-text", role: "alert", "SSO connections were not read: {e}" }
             }
-            div { class: "ad-toolbar",
+            div { class: "row ad-toolbar",
                 button {
                     class: if *mode.read() == "saml" { "btn sm primary" } else { "btn sm" },
                     r#type: "button",
@@ -159,7 +159,7 @@ pub fn AuthOrgsSsoSection(
                 }
             }
             if *mode.read() == "saml" {
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     input {
                         class: "input",
                         placeholder: "Connection name",
@@ -185,7 +185,7 @@ pub fn AuthOrgsSsoSection(
                         oninput: move |e| ui.write().saml.email_attr = e.value(),
                     }
                 }
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     textarea {
                         class: "input mono",
                         placeholder: "IdP Certificate PEM (-----BEGIN CERTIFICATE-----...)",
@@ -202,7 +202,7 @@ pub fn AuthOrgsSsoSection(
                     }
                 }
             } else {
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     input {
                         class: "input mono",
                         placeholder: "Slug (e.g. okta-oidc)",
@@ -222,7 +222,7 @@ pub fn AuthOrgsSsoSection(
                         oninput: move |e| ui.write().oidc.issuer = e.value(),
                     }
                 }
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     input {
                         class: "input mono",
                         placeholder: "Client ID",
@@ -251,7 +251,7 @@ pub fn AuthOrgsSsoSection(
                     }
                 }
             }
-            table { class: "data-table",
+            table { class: "dt cl-table",
                 thead { tr { th { "Protocol" } th { "Label" } th { "Issuer" } th { "State" } th { "" } } }
                 tbody {
                     for conn in sso {

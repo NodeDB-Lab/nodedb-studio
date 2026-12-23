@@ -225,7 +225,7 @@ pub fn AuthOrgsTab() -> Element {
                 on_dismiss: move |_| ui.write().notice = None,
             }
             if let Some((minted_on, minted)) = shown_once.read().clone() {
-                div { class: "ad-banner warn", role: "alert",
+                div { class: "callout warn", role: "alert",
                     strong { "Secret of SCIM token {minted.scim_token.name} on {minted_on} (shown once): " }
                     code { class: "mono", "{minted.token.expose()}" }
                     button {
@@ -240,7 +240,7 @@ pub fn AuthOrgsTab() -> Element {
                 id: "orgs",
                 surface: SURFACE,
                 title: "Organizations & Domain",
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     input {
                         class: "input",
                         placeholder: "Filter by slug...",
@@ -264,7 +264,7 @@ pub fn AuthOrgsTab() -> Element {
                     on_retry: move |_| orgs_res.restart(),
                 }
                 if !orgs.is_empty() {
-                    table { class: "data-table",
+                    table { class: "dt cl-table",
                         thead {
                             tr {
                                 th { "Name" }
@@ -302,7 +302,7 @@ pub fn AuthOrgsTab() -> Element {
                     if let Some(e) = members_error {
                         p { class: "err-text", role: "alert", "Members were not read: {e}" }
                     }
-                    table { class: "data-table",
+                    table { class: "dt cl-table",
                         thead { tr { th { "User" } th { "Roles" } th { "MFA" } } }
                         tbody {
                             for m in members {
@@ -327,7 +327,7 @@ pub fn AuthOrgsTab() -> Element {
                     if let Some(e) = roles_error {
                         p { class: "err-text", role: "alert", "Roles were not read: {e}" }
                     }
-                    div { class: "ad-toolbar",
+                    div { class: "row ad-toolbar",
                         input {
                             class: "input",
                             placeholder: "Role name",
@@ -348,7 +348,7 @@ pub fn AuthOrgsTab() -> Element {
                             "Create Role"
                         }
                     }
-                    table { class: "data-table",
+                    table { class: "dt cl-table",
                         thead { tr { th { "Role" } th { "Permissions" } th { "" } } }
                         tbody {
                             for role in roles {
@@ -396,7 +396,7 @@ pub fn AuthOrgsTab() -> Element {
                     if let Some(e) = scim_error {
                         p { class: "err-text", role: "alert", "SCIM tokens were not read: {e}" }
                     }
-                    div { class: "ad-toolbar",
+                    div { class: "row ad-toolbar",
                         input {
                             class: "input",
                             placeholder: "Token label",
@@ -424,7 +424,7 @@ pub fn AuthOrgsTab() -> Element {
                             "Mint SCIM Token"
                         }
                     }
-                    table { class: "data-table",
+                    table { class: "dt cl-table",
                         thead { tr { th { "Name" } th { "Prefix" } th { "State" } th { "" } } }
                         tbody {
                             for tok in scim_tokens {

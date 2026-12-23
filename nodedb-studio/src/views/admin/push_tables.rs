@@ -98,7 +98,7 @@ pub(super) fn DevicesTable(
     let can_load_more = rows.len() as u32 >= limit && limit < MAX_LIMIT;
     let at_cap = rows.len() as u32 >= MAX_LIMIT && limit >= MAX_LIMIT;
     rsx! {
-        table { class: "data-table",
+        table { class: "dt cl-table",
             thead {
                 tr {
                     th { "User" }
@@ -129,7 +129,7 @@ pub(super) fn DevicesTable(
                 }
             }
         }
-        div { class: "actions",
+        div { class: "row",
             span { class: "ad-span", "{rows.len()} shown" }
             if can_load_more {
                 button { class: "btn", onclick: move |_| on_load_more.call(()), "Load more" }
@@ -149,7 +149,7 @@ pub(super) fn DeliveriesTable(
     let can_load_more = rows.len() as u32 >= limit && limit < MAX_LIMIT;
     let at_cap = rows.len() as u32 >= MAX_LIMIT && limit >= MAX_LIMIT;
     rsx! {
-        table { class: "data-table",
+        table { class: "dt cl-table",
             thead {
                 tr {
                     th { "Outbox ID" }
@@ -182,7 +182,7 @@ pub(super) fn DeliveriesTable(
                 }
             }
         }
-        div { class: "actions",
+        div { class: "row",
             span { class: "ad-span", "{rows.len()} shown" }
             if can_load_more {
                 button { class: "btn", onclick: move |_| on_load_more.call(()), "Load more" }
@@ -232,7 +232,7 @@ pub(super) fn ProviderMetaGrid(provider: FcmProviderView) -> Element {
 pub(super) fn TestPushResultNotice(result: TestPushResult) -> Element {
     rsx! {
         div {
-            class: if result.error_code.is_some() { "notice err" } else { "notice ok" },
+            class: if result.error_code.is_some() { "callout err" } else { "callout ok" },
             span { "Status: {result.status}" }
             if let Some(id) = &result.fcm_message_id { code { " · {id}" } }
             if let Some(err) = &result.error_code { code { " · {err}" } }

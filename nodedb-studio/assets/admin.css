@@ -11,6 +11,7 @@
  *   Backups    .ad-backup-note  .ad-buttons  .ad-restore  .ad-copyline  .ad-range
  *   Config     .ad-scope  .ad-proposal  .ad-stack
  *   Credentials .ad-secret  .ad-masked  .ad-dim  .ad-cred-actions
+ *   Auth, Push .ad-page  .ad-toolbar  .ad-split  .stat-card  .form-grid  .meta-grid
  */
 
 /* ---------- Tables ---------- */
@@ -197,3 +198,28 @@
 .ad-restore { padding: 8px 16px; gap: 6px; }
 .ad-jobs th, .ad-jobs td { padding: 0 6px; }
 .ad-diff { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- Auth server and Push ---------- */
+
+.ad-page { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; padding: 12px; overflow-y: auto; }
+.ad-page > * { flex: none; }
+.ad-page .callout > .btn { margin-left: auto; }
+.ad-page td .callout { margin: 8px 0; white-space: normal; }
+.ad-page .panel-body > :not(.dt) { margin: 12px; }
+.ad-page .ad-section { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.ad-page .ad-section h4 { margin: 0; font-size: var(--fs-md); font-weight: 600; }
+.ad-page .ad-toolbar { flex-wrap: wrap; }
+.ad-page .ad-toolbar > .input { flex: 0 1 260px; }
+.ad-page textarea.input { flex: 1 1 420px; height: auto; min-height: 64px; padding: 8px 12px; }
+/* A card stacks its fields, so its text area must not grow. */
+.ad-page .card textarea.input { flex: none; }
+.ad-page td, .ad-page th { text-align: left; }
+.ad-page .err-text { color: var(--text-danger); }
+.ad-page .form-note { margin-left: 0; }
+.ad-page .card { margin-top: 0; }
+.ad-split { display: flex; gap: 12px; align-items: flex-start; }
+.ad-split > :first-child { flex: 1; min-width: 0; }
+.ad-page .stat-card { display: flex; flex-direction: column; gap: 4px; min-width: 120px; padding: 12px; border: 1px solid var(--border-soft); border-radius: var(--radius); }
+.ad-page .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ad-page .meta-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+.ad-page .meta-grid .label { color: var(--text-secondary); }

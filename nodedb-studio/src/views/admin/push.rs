@@ -317,9 +317,9 @@ pub fn PushTab() -> Element {
     let provider_known = provider_err.read().is_none() && provider_res.read().is_some();
 
     rsx! {
-        div { class: "admin-page",
+        div { class: "ad-page",
             if let Some((ok, msg)) = notice.read().clone() {
-                div { class: if ok { "notice ok" } else { "notice err" }, "{msg}" }
+                div { class: if ok { "callout ok" } else { "callout err" }, "{msg}" }
             }
 
             // Card 1: FCM Provider
@@ -331,17 +331,17 @@ pub fn PushTab() -> Element {
                     }
                 }
                 if let Some(err) = provider_err.read().clone() {
-                    div { class: "notice err", "{err}" }
+                    div { class: "callout err", "{err}" }
                 }
                 ProviderMetaGrid { provider: p.clone() }
                 textarea {
-                    class: "code-input",
+                    class: "input mono",
                     rows: "4",
                     placeholder: "Paste Firebase Service Account JSON (cleared immediately on save)",
                     value: "{sa_json}",
                     oninput: move |e| sa_json.set(e.value()),
                 }
-                div { class: "actions",
+                div { class: "row",
                     label { class: "btn",
                         "Load JSON file…"
                         input {
@@ -370,14 +370,14 @@ pub fn PushTab() -> Element {
             section { class: "card",
                 div { class: "card-head",
                     h3 { "Send Test Push" }
-                    div { class: "segmented",
+                    div { class: "seg",
                         button {
-                            class: if *target_mode.read() == "user" { "btn active" } else { "btn" },
+                            class: if *target_mode.read() == "user" { "active" } else { "" },
                             onclick: move |_| target_mode.set("user"),
                             "User ID"
                         }
                         button {
-                            class: if *target_mode.read() == "token" { "btn active" } else { "btn" },
+                            class: if *target_mode.read() == "token" { "active" } else { "" },
                             onclick: move |_| target_mode.set("token"),
                             "FCM Token"
                         }
@@ -385,27 +385,27 @@ pub fn PushTab() -> Element {
                 }
                 div { class: "form-grid",
                     input {
-                        placeholder: if *target_mode.read() == "token" { "FCM registration token" } else { "User ID" },
+                        class: "input", placeholder: if *target_mode.read() == "token" { "FCM registration token" } else { "User ID" },
                         value: "{target_value}",
                         oninput: move |e| target_value.set(e.value()),
                     }
                     input {
-                        placeholder: "Title",
+                        class: "input", placeholder: "Title",
                         value: "{title}",
                         oninput: move |e| title.set(e.value()),
                     }
                     input {
-                        placeholder: "Body",
+                        class: "input", placeholder: "Body",
                         value: "{body}",
                         oninput: move |e| body.set(e.value()),
                     }
                     input {
-                        placeholder: "Optional JSON data (e.g. {{\"k\":\"v\"}})",
+                        class: "input", placeholder: "Optional JSON data (e.g. {{\"k\":\"v\"}})",
                         value: "{data_json}",
                         oninput: move |e| data_json.set(e.value()),
                     }
                 }
-                div { class: "actions",
+                div { class: "row",
                     button {
                         class: "btn primary",
                         disabled: *busy.read(),
@@ -421,21 +421,21 @@ pub fn PushTab() -> Element {
             // Card 3: Devices & Deliveries
             section { class: "card",
                 div { class: "card-head",
-                    div { class: "segmented",
+                    div { class: "seg",
                         button {
-                            class: if *sub_tab.read() == PushSubTab::Devices { "btn active" } else { "btn" },
+                            class: if *sub_tab.read() == PushSubTab::Devices { "active" } else { "" },
                             onclick: move |_| sub_tab.set(PushSubTab::Devices),
                             "Devices"
                         }
                         button {
-                            class: if *sub_tab.read() == PushSubTab::Deliveries { "btn active" } else { "btn" },
+                            class: if *sub_tab.read() == PushSubTab::Deliveries { "active" } else { "" },
                             onclick: move |_| sub_tab.set(PushSubTab::Deliveries),
                             "Deliveries"
                         }
                     }
                     if *sub_tab.read() == PushSubTab::Devices {
                         input {
-                            placeholder: "Filter by user_id",
+                            class: "input", placeholder: "Filter by user_id",
                             value: "{device_user_filter}",
                             oninput: move |e| device_user_filter.set(e.value()),
                             onkeydown: move |e| {
@@ -445,9 +445,9 @@ pub fn PushTab() -> Element {
                             },
                         }
                     } else {
-                        div { class: "actions",
+                        div { class: "row",
                             input {
-                                placeholder: "Filter by status",
+                                class: "input", placeholder: "Filter by status",
                                 value: "{delivery_status_filter}",
                                 oninput: move |e| delivery_status_filter.set(e.value()),
                                 onkeydown: move |e| {
@@ -463,7 +463,7 @@ pub fn PushTab() -> Element {
 
                 if *sub_tab.read() == PushSubTab::Devices {
                     if let Some(err) = devices_error {
-                        div { class: "notice err", "{err}" }
+                        div { class: "callout err", "{err}" }
                     }
                     if devices_res.read().is_none() { p { class: "muted", "Loading…" } }
                     if matches!(&*devices_res.read(), Some(Ok(_))) {
@@ -478,7 +478,7 @@ pub fn PushTab() -> Element {
                     }
                 } else {
                     if let Some(err) = deliveries_error {
-                        div { class: "notice err", "{err}" }
+                        div { class: "callout err", "{err}" }
                     }
                     if deliveries_res.read().is_none() { p { class: "muted", "Loading…" } }
                     if matches!(&*deliveries_res.read(), Some(Ok(_))) {

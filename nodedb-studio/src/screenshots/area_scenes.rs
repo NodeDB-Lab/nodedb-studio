@@ -333,5 +333,6 @@ pub fn admin() -> Vec<Scene> {
             AdminTab::AuthRlsPreview,
             admin_scenes::auth_rls_preview(),
         ),
+        at_tab("admin-push", AdminTab::Push, AdminSeed::default()),
     ]
 }
