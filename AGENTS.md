@@ -50,6 +50,7 @@ cargo run -p nodedb-studio      # launch the desktop app (1440x900 window)
 dx serve                        # optional: run with hot-reload (needs `dioxus-cli`)
 cargo build --release           # release binary at target/release/nodedb-studio
 scripts/screenshots.sh          # capture every screen, light + dark, to PNG (Linux + Xvfb)
+scripts/package.sh              # build the macOS app and .dmg into target/package (needs `dioxus-cli`)
 
 cargo fmt --all                 # format (CI gate runs `--check`; just run the plain form)
 cargo clippy --workspace --all-targets --all-features -- -D warnings   # lints (warnings block merge)
@@ -169,7 +170,9 @@ nodedb-studio/src/
   data/mock/     ALL hardcoded mock data, in one place
   screenshots/   scene runner + WebKitGTK capture (`screenshots` feature, Linux only)
 assets/             tokens.css (design tokens, light + dark), shared sheets, one sheet per area
-scripts/            screenshot capture + PR diff report (CI: .github/workflows/screenshots.yml)
+icons/              app icon: icon.svg is the source of icon.icns and icon.png
+Dioxus.toml         bundle identity and icon, read only by `dx bundle`
+scripts/            macOS packaging; screenshot capture + PR diff report (CI: .github/workflows/screenshots.yml)
 ```
 
 ## Code style & conventions
