@@ -97,7 +97,7 @@ pub fn AuthRlsPreviewTab() -> Element {
                 id: "claims",
                 surface: SURFACE,
                 title: "Exact $auth.* Claim Preview",
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     input {
                         class: "input mono",
                         placeholder: "User ID (e.g. usr_hana)",
@@ -131,7 +131,7 @@ pub fn AuthRlsPreviewTab() -> Element {
                         }
                     }
                 }
-                div { class: "ad-row",
+                div { class: "row",
                     button {
                         class: "btn sm",
                         r#type: "button",
@@ -152,10 +152,10 @@ pub fn AuthRlsPreviewTab() -> Element {
                 }
                 if let Some(preview) = u.last_result.clone() {
                     for warning in preview.warnings {
-                        div { key: "{warning}", class: "ad-banner warn", role: "alert", "{warning}" }
+                        div { key: "{warning}", class: "callout warn", role: "alert", "{warning}" }
                     }
                     if !preview.none_fields.is_empty() {
-                        div { class: "ad-banner warn",
+                        div { class: "callout warn",
                             strong { "Fail-closed (None) fields: " }
                             span { class: "mono", {preview.none_fields.join(", ")} }
                         }
@@ -175,7 +175,7 @@ pub fn AuthRlsPreviewTab() -> Element {
                         if preview.rows.is_empty() {
                             p { class: "muted", "Zero rows visible under these claims." }
                         } else {
-                            table { class: "data-table",
+                            table { class: "dt cl-table",
                                 thead {
                                     tr {
                                         for col in preview.columns {

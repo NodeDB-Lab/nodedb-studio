@@ -96,7 +96,7 @@ pub fn AuthUsersTab() -> Element {
     rsx! {
         div { class: "ad-page",
             if let Some(grant) = active_imp {
-                div { class: "ad-banner warn", role: "alert",
+                div { class: "callout warn", role: "alert",
                     strong { "AUDITED IMPERSONATION ACTIVE: " }
                     span {
                         "acting as {grant.target_label} (session {grant.session_id}, TTL {grant.expires_in_secs}s, reason: {grant.reason})"
@@ -119,7 +119,7 @@ pub fn AuthUsersTab() -> Element {
                     id: "users",
                     surface: SURFACE,
                     title: "Users & Sessions",
-                    div { class: "ad-toolbar",
+                    div { class: "row ad-toolbar",
                         input {
                             class: "input",
                             placeholder: "Filter by email...",
@@ -155,7 +155,7 @@ pub fn AuthUsersTab() -> Element {
                         },
                     }
                     if !users.is_empty() {
-                        table { class: "data-table",
+                        table { class: "dt cl-table",
                             thead {
                                 tr {
                                     th { "User" }
@@ -228,7 +228,7 @@ pub fn AuthUsersTab() -> Element {
                                                 value: "{u.ban_duration_secs}",
                                                 oninput: move |e| ui.write().ban_duration_secs = e.value(),
                                             }
-                                            div { class: "ad-row",
+                                            div { class: "row",
                                                 if is_banned {
                                                     button {
                                                         class: "btn sm",

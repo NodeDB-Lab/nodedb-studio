@@ -674,3 +674,39 @@ fn a_task_never_uses_a_signal_of_its_page() {
         violations.join("\n")
     );
 }
+
+/// A table with a class no sheet names has no padding and centred headers.
+/// Use `dt`, the shared dense table.
+#[test]
+fn every_table_class_has_a_style() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sheets: String = fs::read_dir(manifest_dir.join("assets"))
+        .expect("the assets")
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "css"))
+        .map(|p| fs::read_to_string(p).expect("a sheet reads"))
+        .collect();
+    let styled: std::collections::HashSet<&str> = sheets
+        .split('.')
+        .skip(1)
+        .filter_map(|s| s.split(|c: char| !c.is_alphanumeric() && c != '-').next())
+        .collect();
+    let mut files = Vec::new();
+    for root in SCANNED_ROOTS {
+        collect_rs_files(&manifest_dir.join(root), &mut files);
+    }
+    let mut tables = 0;
+    for file in &files {
+        let source = fs::read_to_string(file).expect("a source file reads");
+        for part in source.split("table { class: \"").skip(1) {
+            tables += 1;
+            let class = part.split(['"', ' ']).next().unwrap_or_default();
+            assert!(
+                styled.contains(class),
+                "{}: no sheet styles the table class `{class}`. Use `dt`.",
+                file.display()
+            );
+        }
+    }
+    assert!(tables > 0, "no table under {SCANNED_ROOTS:?}");
+}

@@ -118,7 +118,7 @@ pub fn AuthOpsTab() -> Element {
                 id: "health",
                 surface: SURFACE,
                 title: "KEK Key Rewrap & Metrics",
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     button {
                         class: "btn sm primary",
                         r#type: "button",
@@ -146,7 +146,7 @@ pub fn AuthOpsTab() -> Element {
                 match metrics {
                     None => rsx! { p { class: "muted", "No /metrics summary loaded (configure internal Metrics URL if unavailable)." } },
                     Some(m) => rsx! {
-                        div { class: "ad-row",
+                        div { class: "row",
                             div { class: "stat-card", span { class: "muted", "Requests" } strong { "{fmt_metric(m.http_requests_total)}" } }
                             div { class: "stat-card", span { class: "muted", "HTTP Errors" } strong { "{fmt_metric(m.http_errors_total)}" } }
                             div { class: "stat-card", span { class: "muted", "Auth Failures" } strong { "{fmt_metric(m.auth_failures_total)}" } }
@@ -161,7 +161,7 @@ pub fn AuthOpsTab() -> Element {
                 id: "dlq",
                 surface: SURFACE,
                 title: "Dead-Letter Queues & Audit Log",
-                div { class: "ad-toolbar",
+                div { class: "row ad-toolbar",
                     for ch in DlqChannel::ALL {
                         button {
                             key: "{ch.as_str()}",
@@ -184,7 +184,7 @@ pub fn AuthOpsTab() -> Element {
                     on_retry: move |_| dlq_res.restart(),
                 }
                 if !dlq_entries.is_empty() {
-                    table { class: "data-table",
+                    table { class: "dt cl-table",
                         thead { tr { th { "ID" } th { "Kind" } th { "Attempts" } th { "Last Error" } th { "" } } }
                         tbody {
                             for entry in dlq_entries {
@@ -235,7 +235,7 @@ pub fn AuthOpsTab() -> Element {
                 }
                 div { class: "ad-section",
                     h4 { "Cross-Tenant Audit Log" }
-                    div { class: "ad-toolbar",
+                    div { class: "row ad-toolbar",
                         input {
                             class: "input mono",
                             placeholder: "org_id",
@@ -270,7 +270,7 @@ pub fn AuthOpsTab() -> Element {
                         on_retry: move |_| audit_res.restart(),
                     }
                     if !audit_entries.is_empty() {
-                        table { class: "data-table",
+                        table { class: "dt cl-table",
                             thead { tr { th { "Time" } th { "Actor" } th { "Action" } th { "Outcome" } th { "Org" } } }
                             tbody {
                                 for ev in audit_entries {
