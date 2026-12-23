@@ -114,4 +114,7 @@ pub struct RlsPreviewResult {
     pub columns: Vec<String>,
     pub rows: Vec<RlsPreviewRow>,
     pub audit_note: Option<String>,
+    /// What the preview could not read, or could not close.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }

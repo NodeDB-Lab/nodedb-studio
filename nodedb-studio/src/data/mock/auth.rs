@@ -280,6 +280,7 @@ impl AuthStore {
                 columns: Vec::new(),
                 rows: Vec::new(),
                 audit_note: None,
+                warnings: Vec::new(),
             };
         }
         let col = if req.collection.trim().is_empty() {
@@ -311,6 +312,7 @@ impl AuthStore {
                     ],
                 },
             ],
+            warnings: Vec::new(),
             audit_note: Some(format!(
                 "Mock audited impersonation executed `SELECT * FROM {col} LIMIT 25` and closed immediately."
             )),

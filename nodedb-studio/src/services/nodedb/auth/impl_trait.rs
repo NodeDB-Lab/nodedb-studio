@@ -17,6 +17,7 @@ use crate::models::auth::{
 use crate::services::auth_data::AuthData;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::auth::impersonation::ActiveGrant;
 use crate::services::nodedb::auth::{AuthApiClient, jwt};
 use crate::services::nodedb::client::NativeClient;
 use crate::services::nodedb::sql::ident;
@@ -69,34 +70,15 @@ impl AuthData for NodeDbConnectionService {
         &self,
         req: &ImpersonateRequest,
     ) -> Result<ImpersonationGrant, StudioError> {
-        let grant = self
-            .auth_api()?
-            .impersonate_user(req, req.user_id.clone())
-            .await?;
-        *self.impersonation.borrow_mut() = Some(grant.clone());
-        Ok(grant)
+        self.start_impersonation(self.auth_api()?, req).await
     }
 
     async fn stop_impersonating(&self) -> Result<(), StudioError> {
-        let grant = self.impersonation.borrow().clone();
-        if let Some(grant) = grant {
-            self.auth_api()?
-                .stop_impersonating(&grant.access_token)
-                .await?;
-            // Clear only after the server confirms the session ended.
-            let mut active = self.impersonation.borrow_mut();
-            if active
-                .as_ref()
-                .is_some_and(|g| g.session_id == grant.session_id)
-            {
-                *active = None;
-            }
-        }
-        Ok(())
+        self.end_impersonation().await
     }
 
     async fn active_impersonation(&self) -> Result<Option<ImpersonationGrant>, StudioError> {
-        Ok(self.impersonation.borrow().clone())
+        Ok(self.listed_grant().map(|a| a.grant))
     }
 
     async fn revoke_member_sessions(&self, user_id: &str) -> Result<(), StudioError> {
@@ -204,15 +186,26 @@ impl AuthData for NodeDbConnectionService {
     }
 
     async fn preview_rls(&self, req: &RlsPreviewRequest) -> Result<RlsPreviewResult, StudioError> {
+        // Both from one session, before any wait: the grant of this auth
+        // server opens only the database of the same connection.
         let api = self.auth_api()?;
+        let (base_cfg, database) = self.base_pool_config()?;
         let user = api.find_user_by_id_or_email(&req.user_id).await?;
         let target_user_id = user
             .as_ref()
             .map(|u| u.id.as_str())
             .unwrap_or(req.user_id.trim());
-        let members = api.org_members().await.unwrap_or_default();
+        // A read that failed is not an empty list: the preview says so.
+        let mut warnings = Vec::new();
+        let members = api.org_members().await.unwrap_or_else(|e| {
+            warnings.push(format!("Roles and permissions are unknown: {e}"));
+            Vec::new()
+        });
         let member = members.into_iter().find(|m| m.user_id == target_user_id);
-        let all_roles = api.list_roles().await.unwrap_or_default();
+        let all_roles = api.list_roles().await.unwrap_or_else(|e| {
+            warnings.push(format!("Permissions are unknown: {e}"));
+            Vec::new()
+        });
 
         let roles = member.map(|m| m.roles).unwrap_or_default();
         let mut permissions: Vec<String> = Vec::new();
@@ -267,6 +260,7 @@ impl AuthData for NodeDbConnectionService {
                 columns: Vec::new(),
                 rows: Vec::new(),
                 audit_note: None,
+                warnings,
             });
         }
 
@@ -277,7 +271,6 @@ impl AuthData for NodeDbConnectionService {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Studio RLS preview (audited impersonation)");
-        let (base_cfg, database) = self.base_pool_config()?;
         let grant = api
             .impersonate_user(
                 &ImpersonateRequest {
@@ -295,9 +288,14 @@ impl AuthData for NodeDbConnectionService {
                     let missing = real.none_fields().into_iter().map(str::to_string).collect();
                     let pretty = sonic_rs::to_string_pretty(&payload)
                         .unwrap_or_else(|_| real.to_pretty_json());
+                    // The token itself names the roles and permissions.
+                    warnings.clear();
                     (real, pretty, missing)
                 }
-                Err(_) => (claims, claims_json, none_fields),
+                Err(e) => {
+                    warnings.push(format!("These are not the claims of the token: {e}"));
+                    (claims, claims_json, none_fields)
+                }
             };
         let preview_cfg = PoolConfig {
             auth: WireAuth::OidcBearer {
@@ -312,10 +310,28 @@ impl AuthData for NodeDbConnectionService {
             let transient = NativeClient::new(preview_cfg);
             transient.query(&sql).await
         };
-        // Immediately end the short-lived impersonation session regardless of query outcome.
-        let _ = api.stop_impersonating(&grant.access_token).await;
+        // End the short-lived session whatever the query answered.
+        let session_id = grant.session_id.clone();
+        let ended = self.end_or_keep(ActiveGrant::new(grant, api)).await;
+        let closing = match &ended {
+            Ok(()) => "was closed immediately".to_string(),
+            Err(e) => {
+                warnings.push(format!(
+                    "Impersonation session {session_id} is still open: {e}. It ends by itself within 60 seconds."
+                ));
+                "was not closed".to_string()
+            }
+        };
 
-        let result = query_res?;
+        let result = match (query_res, ended) {
+            (Ok(result), _) => result,
+            (Err(e), Ok(())) => return Err(e.into()),
+            (Err(e), Err(_)) => {
+                return Err(StudioError::Refused {
+                    reason: format!("The preview failed: {e}. {}", warnings.join(" ")),
+                });
+            }
+        };
         let rows = result
             .rows
             .iter()
@@ -331,9 +347,10 @@ impl AuthData for NodeDbConnectionService {
             columns: result.columns,
             rows,
             audit_note: Some(format!(
-                "Audited impersonation session {} executed `{sql}` and was closed immediately.",
-                grant.session_id
+                "Audited impersonation session {} executed `{sql}` and {closing}.",
+                session_id
             )),
+            warnings,
         })
     }
 }

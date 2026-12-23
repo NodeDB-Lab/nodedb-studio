@@ -13,6 +13,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::services::backend::Backend;
+use crate::services::error::StudioError;
 use crate::state::connection::{
     ActiveConnection, ConnectError, SessionId, Stamp, apply_connect, may_disconnect,
 };
@@ -53,8 +54,29 @@ impl Connector {
         error.set(ConnectError(failure));
         if opened {
             manager.set(ManagerOpen(false));
+            self.end_impersonation();
         }
         opened
+    }
+
+    /// End the impersonation session of the connection the user left. The
+    /// task does not hold the new session back. The page that lists the
+    /// session can be hidden now, so an error goes to the error bar.
+    fn end_impersonation(&self) {
+        let (backend, mut error) = (self.backend.clone(), self.error);
+        spawn_forever(async move {
+            let Ok(Some(grant)) = backend.active_impersonation().await else {
+                return;
+            };
+            if let Err(e) = backend.stop_impersonating().await {
+                error.set(ConnectError(Some(StudioError::Refused {
+                    reason: format!(
+                        "The impersonation of {} is still open: {e}. It ends by itself within {} seconds of its start.",
+                        grant.target_label, grant.expires_in_secs
+                    ),
+                })));
+            }
+        });
     }
 
     /// Open the session in a task that outlives the caller. The popover, the
@@ -85,7 +107,59 @@ impl Connector {
                 active.set(None);
                 // The session is over: a reply that lands now is from it.
                 *session.write() += 1;
+                me.end_impersonation();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::scope_tests::{CONNECTION, at_app, connect, mount, settle};
+    use crate::models::auth::ImpersonateRequest;
+
+    fn connector(dom: &VirtualDom) -> Connector {
+        Connector {
+            backend: at_app(dom),
+            active: at_app(dom),
+            session: at_app(dom),
+            error: at_app(dom),
+            manager: at_app(dom),
+        }
+    }
+
+    /// Leaving a connection ends its impersonation, by a switch or by a
+    /// disconnect.
+    #[tokio::test]
+    async fn an_impersonation_ends_with_its_connection() {
+        for switch in [true, false] {
+            let mut dom = mount();
+            connect(&mut dom, CONNECTION, false).await;
+            let me = connector(&dom);
+            let users = me.backend.search_users(None, None, None).await;
+            let user_id = users.expect("the mock lists")[0].id.clone();
+            let req = ImpersonateRequest {
+                user_id,
+                reason: "test".into(),
+                ttl_secs: None,
+            };
+            me.backend.impersonate_user(&req).await.expect("a grant");
+            dom.in_scope(ScopeId::APP, || {
+                if switch {
+                    let creds = Credentials {
+                        username: "alice".into(),
+                        ..Credentials::default()
+                    };
+                    me.start(CONNECTION.into(), creds);
+                } else {
+                    me.disconnect();
+                }
+            });
+            settle(&mut dom).await;
+            let open = me.backend.active_impersonation().await.expect("reads");
+            let error = dom.in_runtime(|| me.error.peek().0.as_ref().map(|e| e.to_string()));
+            assert!(open.is_none(), "switch: {switch}, {error:?}");
+        }
     }
 }

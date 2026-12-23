@@ -13,6 +13,8 @@ use crate::models::feeds::Tone;
 use crate::routes::tabs::AdminTab;
 use crate::services::backend::Backend;
 use crate::state::admin::AdminUi;
+use crate::state::auth_admin::parse_secs;
+use crate::state::connection::Stamp;
 use crate::state::events::feeds::Notice;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::{NoticeLine, StatusText};
@@ -264,18 +266,11 @@ pub fn AuthUsersTab() -> Element {
                                                             move |_| {
                                                                 let backend = backend_ban.clone();
                                                                 let snap = ui.peek().clone();
-                                                                let dur_raw = snap.ban_duration_secs.trim();
-                                                                let duration_secs = if dur_raw.is_empty() {
-                                                                    None
-                                                                } else {
-                                                                    match dur_raw.parse::<u64>() {
-                                                                        Ok(secs) => Some(secs),
-                                                                        Err(_) => {
-                                                                            ui.write().notice = Some(Notice::err(
-                                                                                "Ban duration must be a whole number of seconds.",
-                                                                            ));
-                                                                            return;
-                                                                        }
+                                                                let duration_secs = match parse_secs(&snap.ban_duration_secs, "Ban duration") {
+                                                                    Ok(secs) => secs,
+                                                                    Err(e) => {
+                                                                        ui.write().notice = Some(Notice::err(e));
+                                                                        return;
                                                                     }
                                                                 };
                                                                 let reason = (!snap.ban_reason.trim().is_empty())
@@ -355,15 +350,29 @@ pub fn AuthUsersTab() -> Element {
                                                     move |_| {
                                                         let backend = backend_imp.clone();
                                                         let snap = ui.peek().clone();
-                                                        let ttl_secs = snap.impersonate_ttl_secs.trim().parse::<u64>().ok();
+                                                        let ttl_secs = match parse_secs(&snap.impersonate_ttl_secs, "TTL") {
+                                                            Ok(secs) => secs,
+                                                            Err(e) => {
+                                                                ui.write().notice = Some(Notice::err(e));
+                                                                return;
+                                                            }
+                                                        };
                                                         let req = ImpersonateRequest {
                                                             user_id: uid.clone(),
                                                             reason: snap.impersonate_reason.trim().to_string(),
                                                             ttl_secs,
                                                         };
                                                         ui.write().busy = true;
+                                                        let stamp = Stamp::session();
                                                         spawn_forever(async move {
                                                             let res = backend.impersonate_user(&req).await;
+                                                            // The user disconnected meanwhile: no page lists this session.
+                                                            if res.is_ok() && !stamp.live() {
+                                                                if let Err(e) = backend.stop_impersonating().await {
+                                                                    tracing::warn!("an impersonation session stays open until its time limit: {e}");
+                                                                }
+                                                                return;
+                                                            }
                                                             let mut w = ui.write();
                                                             w.busy = false;
                                                             match res {

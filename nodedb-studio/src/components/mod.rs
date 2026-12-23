@@ -4,6 +4,7 @@ pub mod async_view;
 pub mod clipboard;
 pub mod code_editor;
 pub mod command_palette;
+pub mod confirm_button;
 pub mod connector;
 pub mod footer;
 pub mod header;

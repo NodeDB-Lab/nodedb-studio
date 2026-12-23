@@ -17,8 +17,9 @@ use crate::services::connection_service::ConnectionService;
 use crate::services::decode::decode_rows;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
+use crate::services::nodedb::auth::tokens::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND};
 use crate::services::nodedb::client::NativeClient;
-use crate::services::nodedb::saved::{AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, secret_key};
+use crate::services::nodedb::saved::secret_key;
 use crate::services::nodedb::service::{Session, client_for, pool_config, to_table};
 use crate::state::connection::{ActiveConnection, Capabilities};
 use crate::state::connections_registry::{Credentials, SavedConnection, free_copy_name};
@@ -176,19 +177,13 @@ impl ConnectionService for NodeDbConnectionService {
         let secret = self.secret_for(&entry, creds).await?;
         let auth_op_token = self
             .auth_secret_for(
-                entry.auth_url.as_deref(),
+                &entry,
                 AUTH_OPERATOR_KIND,
-                entry.keychain,
                 creds.auth_operator_token.as_ref(),
             )
             .await?;
         let auth_sess_token = self
-            .auth_secret_for(
-                entry.auth_url.as_deref(),
-                AUTH_SESSION_KIND,
-                entry.keychain,
-                creds.auth_session_token.as_ref(),
-            )
+            .auth_secret_for(&entry, AUTH_SESSION_KIND, creds.auth_session_token.as_ref())
             .await?;
         let auth_service = entry
             .auth_url
@@ -292,7 +287,6 @@ impl ConnectionService for NodeDbConnectionService {
         }
         self.idle()?;
         *self.session.borrow_mut() = Some(session);
-        *self.impersonation.borrow_mut() = None;
         Ok(ActiveConnection {
             name: name.to_string(),
             sub,
@@ -388,12 +382,25 @@ impl ConnectionService for NodeDbConnectionService {
 
     async fn duplicate_connection(&self, name: &str) -> Result<SavedConnection, StudioError> {
         self.ensure_loaded()?;
+        let source = self
+            .saved
+            .borrow()
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or_else(|| StudioError::UnknownConnection(name.to_string()))?;
+        // The auth tokens belong to one connection, so the copy gets its own.
+        let creds = Credentials {
+            auth_operator_token: self
+                .auth_secret_for(&source, AUTH_OPERATOR_KIND, None)
+                .await?,
+            auth_session_token: self
+                .auth_secret_for(&source, AUTH_SESSION_KIND, None)
+                .await?,
+            ..Credentials::default()
+        };
         let draft = {
             let saved = self.saved.borrow();
-            let source = saved
-                .iter()
-                .find(|c| c.name == name)
-                .ok_or_else(|| StudioError::UnknownConnection(name.to_string()))?;
             ConnectionDraft {
                 name: free_copy_name(&saved, name),
                 target: source.target.clone(),
@@ -406,9 +413,9 @@ impl ConnectionService for NodeDbConnectionService {
                 auth_metrics_url: source.auth_metrics_url.clone(),
             }
         };
-        // The copy opens with the same keychain item: its key is the server
-        // and the user, not the name.
-        self.save(draft, Credentials::default(), None).await
+        // The password needs no copy: its keychain item is filed by the server
+        // and the user, not by the connection.
+        self.save(draft, creds, None).await
     }
 
     async fn mark_all_read(&self) -> Result<(), StudioError> {

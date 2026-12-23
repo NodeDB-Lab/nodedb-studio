@@ -6,6 +6,9 @@
 //! - `GET /metrics` calls the separate internal `metrics_url` with NO bearer
 //!   token attached.
 
+use std::time::Duration;
+
+use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -19,12 +22,15 @@ use crate::models::auth::{
 use crate::services::error::StudioError;
 use crate::services::nodedb::auth::client_sso::encode_path_segment;
 use crate::services::nodedb::auth::dto::{
-    BanBody, BanRespWire, CreateRoleBody, CreateScimTokenBody, DomainWire, ErrorBody,
-    ImpersonateBody, ImpersonateRespWire, MembersBody, MintedScimTokenWire, OrgsBody, RolesBody,
-    ScimTokensBody, UsersBody,
+    BanBody, BanRespWire, CreateRoleBody, CreateScimTokenBody, DomainWire, ImpersonateBody,
+    ImpersonateRespWire, MembersBody, MintedScimTokenWire, OrgsBody, RolesBody, ScimTokensBody,
+    UsersBody,
 };
 use crate::services::nodedb::auth::dto_ops::{
     AuditListBody, DlqListBody, DlqReplayWire, RewrapReportWire,
+};
+use crate::services::nodedb::auth::http_error::{
+    after_write, map_http_error, transport_err, write_err,
 };
 
 /// Which credential domain an endpoint belongs to.
@@ -34,9 +40,14 @@ pub(super) enum AuthDomain {
     Session,
 }
 
+/// How long one call can take, its answer included. `reqwest` has no limit of
+/// its own, and a server that never answers keeps the buttons disabled.
+const CALL_LIMIT: Duration = Duration::from_secs(20);
+
 /// Thin async client around `reqwest::Client` using `sonic_rs` for all JSON.
+#[derive(Clone)]
 pub struct AuthApiClient {
-    pub(super) http: reqwest::Client,
+    http: reqwest::Client,
     base_url: String,
     pub(super) metrics_url: Option<String>,
     operator_token: Option<Secret>,
@@ -60,6 +71,11 @@ impl AuthApiClient {
         }
     }
 
+    /// Every call starts here, so every call has the time limit.
+    pub(super) fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        self.http.request(method, url).timeout(CALL_LIMIT)
+    }
+
     fn bearer_for(&self, domain: AuthDomain) -> Result<&str, StudioError> {
         let (tok, label) = match domain {
             AuthDomain::Operator => (self.operator_token.as_ref(), "operator token"),
@@ -79,7 +95,7 @@ impl AuthApiClient {
         let bytes = resp.bytes().await.map_err(|e| StudioError::AuthService {
             status: status.as_u16(),
             code: "read_error".to_string(),
-            message: e.to_string(),
+            message: format!("the server answered, but its answer was cut off: {e}"),
         })?;
         if !status.is_success() {
             return Err(map_http_error(status.as_u16(), &bytes));
@@ -108,7 +124,7 @@ impl AuthApiClient {
     ) -> Result<T, StudioError> {
         let token = self.bearer_for(domain)?;
         let url = format!("{}{path}", self.base_url);
-        let mut req = self.http.get(&url).bearer_auth(token);
+        let mut req = self.request(Method::GET, &url).bearer_auth(token);
         if !query.is_empty() {
             req = req.query(query);
         }
@@ -130,15 +146,14 @@ impl AuthApiClient {
         })?;
         let url = format!("{}{path}", self.base_url);
         let resp = self
-            .http
-            .post(&url)
+            .request(Method::POST, &url)
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(payload)
             .send()
             .await
-            .map_err(transport_err)?;
-        Self::decode_or_err(resp).await
+            .map_err(write_err)?;
+        Self::decode_or_err(resp).await.map_err(after_write)
     }
 
     async fn post_empty<T: DeserializeOwned>(
@@ -149,13 +164,12 @@ impl AuthApiClient {
         let token = self.bearer_for(domain)?;
         let url = format!("{}{path}", self.base_url);
         let resp = self
-            .http
-            .post(&url)
+            .request(Method::POST, &url)
             .bearer_auth(token)
             .send()
             .await
-            .map_err(transport_err)?;
-        Self::decode_or_err(resp).await
+            .map_err(write_err)?;
+        Self::decode_or_err(resp).await.map_err(after_write)
     }
 
     pub(super) async fn delete_empty(
@@ -166,12 +180,11 @@ impl AuthApiClient {
         let token = self.bearer_for(domain)?;
         let url = format!("{}{path}", self.base_url);
         let resp = self
-            .http
-            .delete(&url)
+            .request(Method::DELETE, &url)
             .bearer_auth(token)
             .send()
             .await
-            .map_err(transport_err)?;
+            .map_err(write_err)?;
         Self::expect_ok(resp).await
     }
 
@@ -295,12 +308,11 @@ impl AuthApiClient {
     pub async fn stop_impersonating(&self, grant_token: &Secret) -> Result<(), StudioError> {
         let url = format!("{}/v1/me/stop-impersonating", self.base_url);
         let resp = self
-            .http
-            .post(&url)
+            .request(Method::POST, &url)
             .bearer_auth(grant_token.expose())
             .send()
             .await
-            .map_err(transport_err)?;
+            .map_err(write_err)?;
         Self::expect_ok(resp).await
     }
 
@@ -455,29 +467,5 @@ impl AuthApiClient {
         let token_id = encode_path_segment(token_id, "SCIM token id")?;
         let path = format!("/v1/org/scim-tokens/{token_id}");
         self.delete_empty(AuthDomain::Session, &path).await
-    }
-}
-
-pub(super) fn transport_err(e: reqwest::Error) -> StudioError {
-    StudioError::AuthService {
-        status: e.status().map(|s| s.as_u16()).unwrap_or(0),
-        code: "transport_error".to_string(),
-        message: e.to_string(),
-    }
-}
-
-fn map_http_error(status: u16, bytes: &[u8]) -> StudioError {
-    let parsed = sonic_rs::from_slice::<ErrorBody>(bytes).ok();
-    let code = parsed
-        .as_ref()
-        .and_then(|p| p.code.clone().or_else(|| p.error.clone()))
-        .unwrap_or_else(|| format!("http_{status}"));
-    let message = parsed
-        .and_then(|p| p.detail.or(p.message))
-        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
-    StudioError::AuthService {
-        status,
-        code,
-        message,
     }
 }

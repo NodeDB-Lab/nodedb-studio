@@ -82,6 +82,9 @@ pub fn Studio() -> Element {
         // The panels a page creates at run time, for the View menu.
         use_context_provider(|| DynamicPanels(Signal::new(Vec::new())));
     });
+    // The old copy stays in memory: the client secret must not.
+    let mut orgs = use_context::<AdminUi>().auth_orgs;
+    use_drop(move || orgs.write().oidc = Default::default());
     // The tail's consumer group is server state of this scope.
     crate::views::events::feed_tasks::use_tail_cleanup();
 
