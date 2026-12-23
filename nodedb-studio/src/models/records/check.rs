@@ -402,6 +402,10 @@ mod tests {
             precision: Some(10),
             scale: Some(2),
         };
+        let bare = FieldType::Decimal {
+            precision: None,
+            scale: None,
+        };
         for (ty, keys, stored) in [
             (FieldType::Float64, "15", "15.0"),
             (FieldType::Float64, "1.05", "1.05"),
@@ -410,6 +414,10 @@ mod tests {
             (money, "15", "15.00"),
             (money, "12.5", "12.50"),
             (money, ".5", "0.50"),
+            (bare, "12.", "12"),
+            (bare, "-.5", "-0.5"),
+            (bare, "007", "7"),
+            (bare, "1.50", "1.50"),
             (FieldType::Int64, "007", "7"),
             (
                 FieldType::Timestamp,

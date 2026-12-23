@@ -97,6 +97,9 @@ fn FieldControl(
                     typed.set(Some(e.value()));
                     on_input.call(e.value());
                 },
+                // Leaving the field shows the value as it is stored: a float
+                // holds fewer digits than a person can type.
+                onblur: move |_| typed.set(None),
             }
         },
     }
