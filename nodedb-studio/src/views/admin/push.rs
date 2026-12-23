@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
+use crate::components::confirm_button::ConfirmButton;
 use crate::models::admin::password::Secret;
 use crate::models::push::{FcmProviderView, TestPushRequest, TestPushResult, TestPushTarget};
 use crate::services::backend::Backend;
@@ -59,7 +60,7 @@ pub fn PushTab() -> Element {
         use_debounced_filter(delivery_status_filter, delivery_query, delivery_limit);
 
     // Provider: loaded once on mount and after test push (save/delete update directly).
-    let _provider_res = use_resource({
+    let provider_res = use_resource({
         let backend = backend.clone();
         move || {
             let _ep = provider_epoch();
@@ -116,7 +117,6 @@ pub fn PushTab() -> Element {
         Some(Ok(rows)) => rows.clone(),
         _ => Vec::new(),
     };
-    let provider_error = provider_err.read().clone();
     let devices_error = match devices_res.read().as_ref() {
         Some(Err(e)) => Some(format!("Failed to load push devices: {e}")),
         _ => None,
@@ -316,6 +316,8 @@ pub fn PushTab() -> Element {
     };
 
     let p = provider.read().clone();
+    // Before the first answer, and after an error, the provider is unknown.
+    let provider_known = provider_err.read().is_none() && provider_res.read().is_some();
 
     rsx! {
         div { class: "admin-page",
@@ -327,9 +329,11 @@ pub fn PushTab() -> Element {
             section { class: "card",
                 div { class: "card-head",
                     h3 { "FCM Provider" }
-                    ProviderStatusBadge { provider: p.clone() }
+                    if provider_known {
+                        ProviderStatusBadge { provider: p.clone() }
+                    }
                 }
-                if let Some(err) = provider_error {
+                if let Some(err) = provider_err.read().clone() {
                     div { class: "notice err", "{err}" }
                 }
                 ProviderMetaGrid { provider: p.clone() }
@@ -356,11 +360,11 @@ pub fn PushTab() -> Element {
                         onclick: on_save_provider,
                         "Save & Verify"
                     }
-                    button {
-                        class: "btn danger",
+                    ConfirmButton {
+                        label: "Remove",
+                        warning: "Remove the FCM provider? Push notifications stop until a new one is saved.",
                         disabled: *busy.read() || !p.configured,
-                        onclick: on_delete_provider,
-                        "Remove"
+                        onconfirm: on_delete_provider,
                     }
                 }
             }
@@ -464,6 +468,7 @@ pub fn PushTab() -> Element {
                     if let Some(err) = devices_error {
                         div { class: "notice err", "{err}" }
                     }
+                    if matches!(&*devices_res.read(), Some(Ok(_))) {
                     DevicesTable {
                         rows: device_rows,
                         limit: *device_limit.read(),
@@ -472,10 +477,12 @@ pub fn PushTab() -> Element {
                             device_limit.set(next);
                         },
                     }
+                    }
                 } else {
                     if let Some(err) = deliveries_error {
                         div { class: "notice err", "{err}" }
                     }
+                    if matches!(&*deliveries_res.read(), Some(Ok(_))) {
                     DeliveriesTable {
                         rows: delivery_rows,
                         limit: *delivery_limit.read(),
@@ -483,6 +490,7 @@ pub fn PushTab() -> Element {
                             let next = (*delivery_limit.peek() + PAGE_SIZE).min(MAX_LIMIT);
                             delivery_limit.set(next);
                         },
+                    }
                     }
                 }
             }

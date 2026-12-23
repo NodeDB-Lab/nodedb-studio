@@ -8,12 +8,14 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::components::async_view::{AsyncView, resource_state};
+use crate::components::confirm_button::ConfirmButton;
 use crate::components::panel::Panel;
-use crate::models::auth::{AuthMintedScimToken, CreateRoleRequest, CreateScimTokenRequest};
+use crate::models::auth::{CreateRoleRequest, CreateScimTokenRequest};
 use crate::models::feeds::Tone;
 use crate::routes::tabs::AdminTab;
 use crate::services::backend::Backend;
 use crate::state::admin::AdminUi;
+use crate::state::auth_admin::parse_secs;
 use crate::state::events::feeds::Notice;
 use crate::state::workspace::Surface;
 use crate::views::admin::auth_orgs_sso::AuthOrgsSsoSection;
@@ -28,9 +30,6 @@ pub fn AuthOrgsTab() -> Element {
     let mut ui = use_context::<AdminUi>().auth_orgs;
     let epoch = use_memo(move || ui.read().epoch);
     let slug_filter = use_memo(move || ui.read().slug_filter.clone());
-    // Ephemeral one-time plaintext SCIM secret: never persisted in AdminUi.
-    let mut minted_once = use_signal(|| Option::<AuthMintedScimToken>::None);
-
     let mut orgs_res = use_resource({
         let backend = backend.clone();
         move || {
@@ -101,6 +100,11 @@ pub fn AuthOrgsTab() -> Element {
         .cloned()
         .unwrap_or_default();
 
+    let members_error = resource_state(&members_res).error_message();
+    let roles_error = resource_state(&roles_res).error_message();
+    let sso_error = resource_state(&sso_res).error_message();
+    let scim_error = resource_state(&scim_res).error_message();
+
     let on_verify_domain = {
         let backend = backend.clone();
         move |_| {
@@ -166,6 +170,13 @@ pub fn AuthOrgsTab() -> Element {
         move |_| {
             let backend = backend.clone();
             let snap = ui.peek().clone();
+            let expires_in_secs = match parse_secs(&snap.new_scim_ttl_secs, "TTL") {
+                Ok(secs) => secs,
+                Err(e) => {
+                    ui.write().notice = Some(Notice::err(e));
+                    return;
+                }
+            };
             let permissions: Vec<String> = snap
                 .new_scim_perms
                 .split(',')
@@ -181,7 +192,7 @@ pub fn AuthOrgsTab() -> Element {
             let req = CreateScimTokenRequest {
                 name: snap.new_scim_name.trim().to_string(),
                 permissions,
-                expires_in_secs: snap.new_scim_ttl_secs.trim().parse::<u64>().ok(),
+                expires_in_secs,
             };
             ui.write().busy = true;
             spawn_forever(async move {
@@ -194,9 +205,9 @@ pub fn AuthOrgsTab() -> Element {
                         w.new_scim_perms.clear();
                         w.new_scim_ttl_secs.clear();
                         w.notice = Some(Notice::ok(
-                            "SCIM token minted. Copy the secret now — it will not be shown again.",
+                            "SCIM token minted. Copy the secret now: it is shown once.",
                         ));
-                        minted_once.set(Some(minted));
+                        w.minted = Some(minted);
                         w.epoch += 1;
                     }
                     Err(e) => w.notice = Some(Notice::err(e.to_string())),
@@ -211,14 +222,14 @@ pub fn AuthOrgsTab() -> Element {
                 notice: u.notice.clone(),
                 on_dismiss: move |_| ui.write().notice = None,
             }
-            if let Some(minted) = minted_once.read().clone() {
+            if let Some(minted) = u.minted.clone() {
                 div { class: "ad-banner warn", role: "alert",
                     strong { "SCIM Token Secret (shown once): " }
                     code { class: "mono", "{minted.token.expose()}" }
                     button {
                         class: "btn sm",
                         r#type: "button",
-                        onclick: move |_| minted_once.set(None),
+                        onclick: move |_| ui.write().minted = None,
                         "Dismiss & Clear"
                     }
                 }
@@ -285,7 +296,10 @@ pub fn AuthOrgsTab() -> Element {
                 surface: SURFACE,
                 title: "Members, Roles, SSO & SCIM",
                 div { class: "ad-section",
-                    h4 { "Members ({members.len()})" }
+                    h4 { "Members" }
+                    if let Some(e) = members_error {
+                        p { class: "err-text", role: "alert", "Members were not read: {e}" }
+                    }
                     table { class: "data-table",
                         thead { tr { th { "User" } th { "Roles" } th { "MFA" } } }
                         tbody {
@@ -307,7 +321,10 @@ pub fn AuthOrgsTab() -> Element {
                     }
                 }
                 div { class: "ad-section",
-                    h4 { "Roles ({roles.len()})" }
+                    h4 { "Roles" }
+                    if let Some(e) = roles_error {
+                        p { class: "err-text", role: "alert", "Roles were not read: {e}" }
+                    }
                     div { class: "ad-toolbar",
                         input {
                             class: "input",
@@ -338,11 +355,11 @@ pub fn AuthOrgsTab() -> Element {
                                     td { class: "mono", {role.permissions.join(", ")} }
                                     td {
                                         if !role.built_in {
-                                            button {
-                                                class: "btn sm danger",
-                                                r#type: "button",
+                                            ConfirmButton {
+                                                label: "Delete",
+                                                warning: format!("Delete role `{}`? Members lose its permissions.", role.name),
                                                 disabled: u.busy,
-                                                onclick: {
+                                                onconfirm: {
                                                     let backend = backend.clone();
                                                     let rid = role.id.clone();
                                                     move |_| {
@@ -363,7 +380,6 @@ pub fn AuthOrgsTab() -> Element {
                                                         });
                                                     }
                                                 },
-                                                "Delete"
                                             }
                                         }
                                     }
@@ -372,9 +388,12 @@ pub fn AuthOrgsTab() -> Element {
                         }
                     }
                 }
-                AuthOrgsSsoSection { sso, ui }
+                AuthOrgsSsoSection { sso, error: sso_error, ui }
                 div { class: "ad-section",
-                    h4 { "SCIM Tokens ({scim_tokens.len()})" }
+                    h4 { "SCIM Tokens" }
+                    if let Some(e) = scim_error {
+                        p { class: "err-text", role: "alert", "SCIM tokens were not read: {e}" }
+                    }
                     div { class: "ad-toolbar",
                         input {
                             class: "input",
@@ -414,11 +433,11 @@ pub fn AuthOrgsTab() -> Element {
                                     }
                                     td {
                                         if tok.revoked_at.is_none() {
-                                            button {
-                                                class: "btn sm danger",
-                                                r#type: "button",
+                                            ConfirmButton {
+                                                label: "Revoke",
+                                                warning: format!("Revoke `{}`? A directory that uses it stops syncing.", tok.name),
                                                 disabled: u.busy,
-                                                onclick: {
+                                                onconfirm: {
                                                     let backend = backend.clone();
                                                     let tid = tok.id.clone();
                                                     move |_| {
@@ -439,7 +458,6 @@ pub fn AuthOrgsTab() -> Element {
                                                         });
                                                     }
                                                 },
-                                                "Revoke"
                                             }
                                         }
                                     }

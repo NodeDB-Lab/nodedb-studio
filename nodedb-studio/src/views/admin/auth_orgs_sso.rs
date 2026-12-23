@@ -6,44 +6,52 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
+use crate::components::confirm_button::ConfirmButton;
 use crate::models::admin::password::Secret;
 use crate::models::auth::{
     AuthSsoConnection, CreateOidcConnectionRequest, CreateSamlConnectionRequest,
 };
 use crate::services::backend::Backend;
-use crate::state::auth_admin::AuthOrgsUi;
+use crate::state::auth_admin::{AuthOrgsUi, OidcForm, SamlForm};
 use crate::state::events::feeds::Notice;
 
 #[component]
-pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi>) -> Element {
+pub fn AuthOrgsSsoSection(
+    sso: Vec<AuthSsoConnection>,
+    error: Option<String>,
+    mut ui: Signal<AuthOrgsUi>,
+) -> Element {
     let backend = use_context::<Rc<dyn Backend>>();
     let busy = ui.read().busy;
 
-    // Ephemeral local form state (OIDC client_secret is never persisted in AdminUi).
     let mut mode = use_signal(|| "saml");
-    let mut saml_name = use_signal(String::new);
-    let mut saml_entity_id = use_signal(String::new);
-    let mut saml_sso_url = use_signal(String::new);
-    let mut saml_cert_pem = use_signal(String::new);
-    let mut saml_email_attr = use_signal(String::new);
-
-    let mut oidc_slug = use_signal(String::new);
-    let mut oidc_display_name = use_signal(String::new);
-    let mut oidc_issuer = use_signal(String::new);
-    let mut oidc_client_id = use_signal(String::new);
-    let mut oidc_client_secret = use_signal(String::new);
-    let mut oidc_scopes = use_signal(String::new);
+    let SamlForm {
+        name,
+        entity_id,
+        sso_url,
+        cert_pem,
+        email_attr,
+    } = ui.read().saml.clone();
+    let OidcForm {
+        slug,
+        display_name,
+        issuer,
+        client_id,
+        client_secret,
+        scopes,
+    } = ui.read().oidc.clone();
 
     let on_create_saml = {
         let backend = backend.clone();
         move |_| {
             let backend = backend.clone();
-            let cert = saml_cert_pem.read().trim().to_string();
-            let email_attr = saml_email_attr.read().trim().to_string();
+            let sent = ui.peek().saml.clone();
+            let cert = sent.cert_pem.trim().to_string();
+            let email_attr = sent.email_attr.trim().to_string();
             let req = CreateSamlConnectionRequest {
-                name: saml_name.read().trim().to_string(),
-                idp_entity_id: saml_entity_id.read().trim().to_string(),
-                idp_sso_url: saml_sso_url.read().trim().to_string(),
+                name: sent.name.trim().to_string(),
+                idp_entity_id: sent.entity_id.trim().to_string(),
+                idp_sso_url: sent.sso_url.trim().to_string(),
                 idp_certificates_pem: if cert.is_empty() {
                     Vec::new()
                 } else {
@@ -60,11 +68,10 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                 w.busy = false;
                 match res {
                     Ok(conn) => {
-                        saml_name.set(String::new());
-                        saml_entity_id.set(String::new());
-                        saml_sso_url.set(String::new());
-                        saml_cert_pem.set(String::new());
-                        saml_email_attr.set(String::new());
+                        // Text typed while the server answered stays.
+                        if w.saml == sent {
+                            w.saml = SamlForm::default();
+                        }
                         w.notice = Some(Notice::ok(format!(
                             "Created SAML connection `{}`.",
                             conn.label
@@ -81,8 +88,9 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
         let backend = backend.clone();
         move |_| {
             let backend = backend.clone();
-            let raw_scopes = oidc_scopes.read().clone();
-            let scopes: Vec<String> = raw_scopes
+            let sent = ui.peek().oidc.clone();
+            let scopes: Vec<String> = sent
+                .scopes
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -94,11 +102,11 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                 scopes
             };
             let req = CreateOidcConnectionRequest {
-                slug: oidc_slug.read().trim().to_string(),
-                display_name: oidc_display_name.read().trim().to_string(),
-                issuer: oidc_issuer.read().trim().to_string(),
-                client_id: oidc_client_id.read().trim().to_string(),
-                client_secret: Secret::new(oidc_client_secret.read().clone()),
+                slug: sent.slug.trim().to_string(),
+                display_name: sent.display_name.trim().to_string(),
+                issuer: sent.issuer.trim().to_string(),
+                client_id: sent.client_id.trim().to_string(),
+                client_secret: sent.client_secret.clone(),
                 scopes,
                 use_discovery: true,
                 enabled: true,
@@ -110,12 +118,9 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                 w.busy = false;
                 match res {
                     Ok(conn) => {
-                        oidc_slug.set(String::new());
-                        oidc_display_name.set(String::new());
-                        oidc_issuer.set(String::new());
-                        oidc_client_id.set(String::new());
-                        oidc_client_secret.set(String::new());
-                        oidc_scopes.set(String::new());
+                        if w.oidc == sent {
+                            w.oidc = OidcForm::default();
+                        }
                         w.notice = Some(Notice::ok(format!(
                             "Created OIDC provider `{}`.",
                             conn.label
@@ -128,19 +133,17 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
         }
     };
 
-    let saml_ready = !saml_name.read().trim().is_empty()
-        && !saml_entity_id.read().trim().is_empty()
-        && !saml_sso_url.read().trim().is_empty()
-        && !saml_cert_pem.read().trim().is_empty();
-    let oidc_ready = !oidc_slug.read().trim().is_empty()
-        && !oidc_display_name.read().trim().is_empty()
-        && !oidc_issuer.read().trim().is_empty()
-        && !oidc_client_id.read().trim().is_empty()
-        && !oidc_client_secret.read().is_empty();
+    let filled = |fields: &[&str]| fields.iter().all(|f| !f.trim().is_empty());
+    let saml_ready = filled(&[&name, &entity_id, &sso_url, &cert_pem]);
+    let oidc_ready =
+        filled(&[&slug, &display_name, &issuer, &client_id]) && !client_secret.is_empty();
 
     rsx! {
         div { class: "ad-section",
-            h4 { "SAML / OIDC SSO ({sso.len()})" }
+            h4 { "SAML / OIDC SSO" }
+            if let Some(e) = error {
+                p { class: "err-text", role: "alert", "SSO connections were not read: {e}" }
+            }
             div { class: "ad-toolbar",
                 button {
                     class: if *mode.read() == "saml" { "btn sm primary" } else { "btn sm" },
@@ -160,26 +163,26 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                     input {
                         class: "input",
                         placeholder: "Connection name",
-                        value: "{saml_name}",
-                        oninput: move |e| saml_name.set(e.value()),
+                        value: "{name}",
+                        oninput: move |e| ui.write().saml.name = e.value(),
                     }
                     input {
                         class: "input mono",
                         placeholder: "IdP Entity ID",
-                        value: "{saml_entity_id}",
-                        oninput: move |e| saml_entity_id.set(e.value()),
+                        value: "{entity_id}",
+                        oninput: move |e| ui.write().saml.entity_id = e.value(),
                     }
                     input {
                         class: "input mono",
                         placeholder: "IdP SSO URL (https://...)",
-                        value: "{saml_sso_url}",
-                        oninput: move |e| saml_sso_url.set(e.value()),
+                        value: "{sso_url}",
+                        oninput: move |e| ui.write().saml.sso_url = e.value(),
                     }
                     input {
                         class: "input mono",
                         placeholder: "Email attr (default: email)",
-                        value: "{saml_email_attr}",
-                        oninput: move |e| saml_email_attr.set(e.value()),
+                        value: "{email_attr}",
+                        oninput: move |e| ui.write().saml.email_attr = e.value(),
                     }
                 }
                 div { class: "ad-toolbar",
@@ -187,8 +190,8 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                         class: "input mono",
                         placeholder: "IdP Certificate PEM (-----BEGIN CERTIFICATE-----...)",
                         rows: 2,
-                        value: "{saml_cert_pem}",
-                        oninput: move |e| saml_cert_pem.set(e.value()),
+                        value: "{cert_pem}",
+                        oninput: move |e| ui.write().saml.cert_pem = e.value(),
                     }
                     button {
                         class: "btn sm primary",
@@ -203,41 +206,41 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                     input {
                         class: "input mono",
                         placeholder: "Slug (e.g. okta-oidc)",
-                        value: "{oidc_slug}",
-                        oninput: move |e| oidc_slug.set(e.value()),
+                        value: "{slug}",
+                        oninput: move |e| ui.write().oidc.slug = e.value(),
                     }
                     input {
                         class: "input",
                         placeholder: "Display name",
-                        value: "{oidc_display_name}",
-                        oninput: move |e| oidc_display_name.set(e.value()),
+                        value: "{display_name}",
+                        oninput: move |e| ui.write().oidc.display_name = e.value(),
                     }
                     input {
                         class: "input mono",
                         placeholder: "Issuer URL (https://...)",
-                        value: "{oidc_issuer}",
-                        oninput: move |e| oidc_issuer.set(e.value()),
+                        value: "{issuer}",
+                        oninput: move |e| ui.write().oidc.issuer = e.value(),
                     }
                 }
                 div { class: "ad-toolbar",
                     input {
                         class: "input mono",
                         placeholder: "Client ID",
-                        value: "{oidc_client_id}",
-                        oninput: move |e| oidc_client_id.set(e.value()),
+                        value: "{client_id}",
+                        oninput: move |e| ui.write().oidc.client_id = e.value(),
                     }
                     input {
                         class: "input mono",
                         r#type: "password",
                         placeholder: "Client Secret",
-                        value: "{oidc_client_secret}",
-                        oninput: move |e| oidc_client_secret.set(e.value()),
+                        value: "{client_secret.expose()}",
+                        oninput: move |e| ui.write().oidc.client_secret = Secret::new(e.value()),
                     }
                     input {
                         class: "input mono",
                         placeholder: "Scopes (openid,email,profile)",
-                        value: "{oidc_scopes}",
-                        oninput: move |e| oidc_scopes.set(e.value()),
+                        value: "{scopes}",
+                        oninput: move |e| ui.write().oidc.scopes = e.value(),
                     }
                     button {
                         class: "btn sm primary",
@@ -263,11 +266,11 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                                     td { class: "mono", "{conn.issuer}" }
                                     td { "{state_label}" }
                                     td {
-                                        button {
-                                            class: "btn sm danger",
-                                            r#type: "button",
+                                        ConfirmButton {
+                                            label: "Delete",
+                                            warning: format!("Delete `{}`? People who sign in through it are locked out.", conn.label),
                                             disabled: busy,
-                                            onclick: {
+                                            onconfirm: {
                                                 let backend = backend.clone();
                                                 move |_| {
                                                     let backend = backend.clone();
@@ -294,7 +297,6 @@ pub fn AuthOrgsSsoSection(sso: Vec<AuthSsoConnection>, mut ui: Signal<AuthOrgsUi
                                                     });
                                                 }
                                             },
-                                            "Delete"
                                         }
                                     }
                                 }

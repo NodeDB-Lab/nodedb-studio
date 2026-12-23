@@ -89,7 +89,7 @@ pub fn AuthRlsPreviewTab() -> Element {
                 match res {
                     Ok(preview) => {
                         w.notice = Some(Notice::ok(if preview.executed_live {
-                            "Audited impersonated preview completed and session closed."
+                            "Audited impersonated preview completed."
                         } else {
                             "Claim JSON built without impersonation or database read."
                         }));
@@ -168,6 +168,9 @@ pub fn AuthRlsPreviewTab() -> Element {
                     "Live preview never auto-runs. Clicking \"Run Audited Impersonated Preview\" mints a short-lived impersonation token, runs `SELECT * FROM <collection> LIMIT 25` via a transient bearer connection, and closes the session immediately."
                 }
                 if let Some(preview) = u.last_result.clone() {
+                    for warning in preview.warnings {
+                        div { key: "{warning}", class: "ad-banner warn", role: "alert", "{warning}" }
+                    }
                     if !preview.none_fields.is_empty() {
                         div { class: "ad-banner warn",
                             strong { "Fail-closed (None) fields: " }
