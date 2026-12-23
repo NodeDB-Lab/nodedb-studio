@@ -11,6 +11,7 @@ use crate::models::admin::password::Secret;
 use crate::models::auth::{ImpersonateRequest, RlsPreviewRequest};
 use crate::models::connections::{AuthMethod, ConnectionDraft, ConnectionTarget, TlsConfig};
 use crate::services::auth_data::AuthData;
+use crate::services::connection_service::ConnectionService;
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::auth::tokens::AUTH_SESSION_KIND;
@@ -397,6 +398,14 @@ async fn each_connection_keeps_its_own_token_through_every_edit() {
     save(draft("b", one, true), typed("durable-b"), None).await;
     let a = save(draft("a", one, false), typed("run-only-a"), None).await;
     assert_eq!(values(&fake), ["durable-b"], "a is not in the keychain");
+
+    // A copy has the token of its source, in an item of its own.
+    let copy = svc.duplicate_connection("b").await.expect("copies");
+    assert_eq!(token(&copy).await.as_deref(), Some("durable-b"));
+    let mut off = draft(&copy.name, one, false);
+    off.name = "copy".into();
+    save(off, none(), Some(&copy.name)).await;
+    assert_eq!(values(&fake), ["durable-b"], "b keeps its item");
 
     // A rename types no token and moves none.
     let b = save(draft("b2", one, true), none(), Some("b")).await;

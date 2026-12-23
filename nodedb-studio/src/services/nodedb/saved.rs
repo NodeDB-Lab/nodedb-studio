@@ -23,7 +23,7 @@ use crate::models::connections::{
 use crate::services::error::StudioError;
 use crate::services::nodedb::NodeDbConnectionService;
 use crate::services::nodedb::auth::tokens::{
-    AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, auth_secret_key, to_file, to_release,
+    AUTH_OPERATOR_KIND, AUTH_SESSION_KIND, auth_secret_key, filed_accounts, to_file, to_release,
 };
 use crate::state::connections_registry::{Credentials, SavedConnection};
 use crate::state::persist::{CONNECTIONS, PersistError, PersistMode, config_dir};
@@ -388,7 +388,9 @@ fn commit(vault: &Vault, dir: &Path, save: &Save) -> Result<Written, StudioError
                 .set(key, secret.expose())
                 .map_err(|e| keychain_refused("The connection was not saved. ", &e, off))?;
         }
-        for (key, _) in &filed {
+        // Another window's new entry can have taken the number, and the account.
+        let taken: Vec<_> = others.iter().flat_map(filed_accounts).collect();
+        for (key, _) in filed.iter().filter(|(key, _)| !taken.contains(key)) {
             if let Err(e) = vault.delete(key) {
                 tracing::warn!("an unused auth token stays in the keychain: {e}");
             }

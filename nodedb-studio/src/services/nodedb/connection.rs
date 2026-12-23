@@ -382,12 +382,25 @@ impl ConnectionService for NodeDbConnectionService {
 
     async fn duplicate_connection(&self, name: &str) -> Result<SavedConnection, StudioError> {
         self.ensure_loaded()?;
+        let source = self
+            .saved
+            .borrow()
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or_else(|| StudioError::UnknownConnection(name.to_string()))?;
+        // The auth tokens belong to one connection, so the copy gets its own.
+        let creds = Credentials {
+            auth_operator_token: self
+                .auth_secret_for(&source, AUTH_OPERATOR_KIND, None)
+                .await?,
+            auth_session_token: self
+                .auth_secret_for(&source, AUTH_SESSION_KIND, None)
+                .await?,
+            ..Credentials::default()
+        };
         let draft = {
             let saved = self.saved.borrow();
-            let source = saved
-                .iter()
-                .find(|c| c.name == name)
-                .ok_or_else(|| StudioError::UnknownConnection(name.to_string()))?;
             ConnectionDraft {
                 name: free_copy_name(&saved, name),
                 target: source.target.clone(),
@@ -400,9 +413,9 @@ impl ConnectionService for NodeDbConnectionService {
                 auth_metrics_url: source.auth_metrics_url.clone(),
             }
         };
-        // The copy opens with the same keychain item: its key is the server
-        // and the user, not the name.
-        self.save(draft, Credentials::default(), None).await
+        // The password needs no copy: its keychain item is filed by the server
+        // and the user, not by the connection.
+        self.save(draft, creds, None).await
     }
 
     async fn mark_all_read(&self) -> Result<(), StudioError> {

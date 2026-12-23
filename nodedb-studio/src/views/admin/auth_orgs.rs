@@ -190,6 +190,7 @@ pub fn AuthOrgsTab() -> Element {
             } else {
                 permissions
             };
+            let minted_on = conn.peek().clone().unwrap_or_default();
             let req = CreateScimTokenRequest {
                 name: snap.new_scim_name.trim().to_string(),
                 permissions,
@@ -208,7 +209,7 @@ pub fn AuthOrgsTab() -> Element {
                         w.notice = Some(Notice::ok(
                             "SCIM token minted. Copy the secret now: it is shown once.",
                         ));
-                        shown_once.set(Some(minted));
+                        shown_once.set(Some((minted_on, minted)));
                         w.epoch += 1;
                     }
                     Err(e) => w.notice = Some(Notice::err(e.to_string())),
@@ -223,9 +224,9 @@ pub fn AuthOrgsTab() -> Element {
                 notice: u.notice.clone(),
                 on_dismiss: move |_| ui.write().notice = None,
             }
-            if let Some(minted) = shown_once.read().clone() {
+            if let Some((minted_on, minted)) = shown_once.read().clone() {
                 div { class: "ad-banner warn", role: "alert",
-                    strong { "Secret of SCIM token {minted.scim_token.name} (shown once): " }
+                    strong { "Secret of SCIM token {minted.scim_token.name} on {minted_on} (shown once): " }
                     code { class: "mono", "{minted.token.expose()}" }
                     button {
                         class: "btn sm",
@@ -417,7 +418,8 @@ pub fn AuthOrgsTab() -> Element {
                         button {
                             class: "btn sm primary",
                             r#type: "button",
-                            disabled: u.busy || u.new_scim_name.trim().is_empty(),
+                            // A new secret would replace one not copied yet.
+                            disabled: u.busy || shown_once.read().is_some() || u.new_scim_name.trim().is_empty(),
                             onclick: on_create_scim,
                             "Mint SCIM Token"
                         }

@@ -21,11 +21,11 @@ pub fn parse_secs(text: &str, what: &str) -> Result<Option<u64>, String> {
     }
 }
 
-/// The SCIM token just minted. The server shows it once, so it stays at the
+/// The SCIM token just minted, after the name of its connection. The server shows it once, so it stays at the
 /// app root until the user dismisses it: also past a page change, a database
 /// pick or a reconnect.
 #[derive(Clone, Copy)]
-pub struct MintedScim(pub Signal<Option<AuthMintedScimToken>>);
+pub struct MintedScim(pub Signal<Option<(String, AuthMintedScimToken)>>);
 
 /// The SAML form. It outlives its page, because the task that sends it does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

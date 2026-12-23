@@ -14,6 +14,7 @@ use crate::routes::tabs::AdminTab;
 use crate::services::backend::Backend;
 use crate::state::admin::AdminUi;
 use crate::state::auth_admin::parse_secs;
+use crate::state::connection::Stamp;
 use crate::state::events::feeds::Notice;
 use crate::state::workspace::{Surface, Workspace};
 use crate::views::events::common::{NoticeLine, StatusText};
@@ -362,8 +363,16 @@ pub fn AuthUsersTab() -> Element {
                                                             ttl_secs,
                                                         };
                                                         ui.write().busy = true;
+                                                        let stamp = Stamp::session();
                                                         spawn_forever(async move {
                                                             let res = backend.impersonate_user(&req).await;
+                                                            // The user disconnected meanwhile: no page lists this session.
+                                                            if res.is_ok() && !stamp.live() {
+                                                                if let Err(e) = backend.stop_impersonating().await {
+                                                                    tracing::warn!("an impersonation session stays open until its time limit: {e}");
+                                                                }
+                                                                return;
+                                                            }
                                                             let mut w = ui.write();
                                                             w.busy = false;
                                                             match res {

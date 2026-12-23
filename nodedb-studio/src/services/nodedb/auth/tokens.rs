@@ -37,20 +37,22 @@ pub(in crate::services::nodedb) fn to_file(
         .collect()
 }
 
+/// The accounts `entry` files its tokens in. None with its box unchecked.
+pub(in crate::services::nodedb) fn filed_accounts(entry: &SavedConnection) -> Vec<String> {
+    [AUTH_OPERATOR_KIND, AUTH_SESSION_KIND]
+        .into_iter()
+        .filter(|_| entry.keychain)
+        .filter_map(|kind| auth_secret_key(kind, entry))
+        .collect()
+}
+
 /// The accounts `old` files that `new`, the entry that replaces it, does not.
 pub(in crate::services::nodedb) fn to_release(
     old: Option<&SavedConnection>,
     new: &SavedConnection,
 ) -> Vec<String> {
-    let filed = |entry: &SavedConnection| -> Vec<String> {
-        [AUTH_OPERATOR_KIND, AUTH_SESSION_KIND]
-            .into_iter()
-            .filter(|_| entry.keychain)
-            .filter_map(|kind| auth_secret_key(kind, entry))
-            .collect()
-    };
-    let kept = filed(new);
-    let mut release = old.map(filed).unwrap_or_default();
+    let kept = filed_accounts(new);
+    let mut release = old.map(filed_accounts).unwrap_or_default();
     release.retain(|key| !kept.contains(key));
     release
 }
