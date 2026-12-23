@@ -19,4 +19,5 @@ pub mod sheet;
 pub mod sidebar;
 pub mod tabs;
 pub mod tx_badge;
+pub mod typing;
 pub mod view_menu;

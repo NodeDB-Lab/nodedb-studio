@@ -14,6 +14,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 
 use crate::components::icon::{Ico, Icon};
+use crate::components::typing::KEEP_TYPED;
 use crate::modals::ModalHost;
 use crate::models::notification::Notification;
 use crate::services::MockConnectionService;
@@ -380,6 +381,7 @@ pub fn App() -> Element {
         document::Stylesheet { href: ADMIN }
         document::Script { {NO_AUTOCORRECT} }
         document::Script { {FOCUS} }
+        document::Script { {KEEP_TYPED} }
         {scene_driver}
         div {
             class: "studio-root",
