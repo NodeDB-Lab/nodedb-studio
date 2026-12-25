@@ -25,11 +25,12 @@ NodeDB Studio is a **desktop GUI client for NodeDB**, built in Rust with
 
 This is a Cargo workspace; the app is the `nodedb-studio` member crate.
 
-## Setup — local NodeDB dependency (do this first)
+## Setup — local NodeDB dependency (optional)
 
-`Cargo.toml` pins `nodedb-client` / `nodedb-types` to a published version, but
-those crates are not on crates.io yet. Point them at a local NodeDB checkout with
-a **gitignored** Cargo patch — never hardcode machine paths in `Cargo.toml`.
+`Cargo.toml` pins `nodedb-client` / `nodedb-types` to a version published on
+crates.io, so a plain build needs no setup. To build against a local NodeDB
+checkout, use a **gitignored** Cargo patch — never hardcode machine paths in
+`Cargo.toml`.
 
 Create `.cargo/config.toml` at the workspace root (already gitignored):
 

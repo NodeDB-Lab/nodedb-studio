@@ -98,9 +98,9 @@ scripts/package.sh                                  # writes the app and a .dmg 
 
 Open the `.dmg` and drag NodeDB Studio to Applications. The app is not signed with an Apple Developer certificate yet, so macOS blocks it on a Mac that downloads it. Build it on the Mac that runs it.
 
-### Local NodeDB dependency
+### Local NodeDB dependency (optional)
 
-The crate depends on `nodedb-client` and `nodedb-types`. Until those crates are on crates.io, point them at a **local NodeDB checkout** with a Cargo patch.
+The crate depends on `nodedb-client` and `nodedb-types`. Cargo downloads both from crates.io, so a plain build needs no setup. To build against a **local NodeDB checkout** instead, use a Cargo patch.
 
 Create `.cargo/config.toml` at the workspace root. It is gitignored, so it stays machine-local:
 
